@@ -10,7 +10,8 @@ import {
   CONNECTION_GATEWAY_PLUGIN_DEBUG_CONSUMER_TYPE,
   CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
   ConnectionGatewayPluginDebugResponsePayloadSchema,
-  ConnectionGatewayPluginDebugStreamPayloadSchema
+  ConnectionGatewayPluginDebugStreamPayloadSchema,
+  createPluginDebugCancelPayload
 } from '@domain/value-objects/connection-gateway-debug.vo';
 import { createError } from '@domain/value-objects/error.vo';
 import type { PluginUniqueIdType } from '@domain/value-objects/plugin.vo';
@@ -232,6 +233,7 @@ export class ConnectionGatewayDebugRuntimeManager
         ...(signal ? { signal } : {}),
         body: JSON.stringify({
           timeoutMs,
+          cancelPayload: createPluginDebugCancelPayload('client_aborted'),
           envelope: {
             protocol: 'connection-gateway.v1',
             sessionId: session.id,

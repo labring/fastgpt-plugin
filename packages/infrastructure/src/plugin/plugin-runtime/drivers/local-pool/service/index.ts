@@ -263,7 +263,7 @@ export class PluginService {
         });
       } catch (error) {
         this.stats.recordFailed();
-        this.recordRequestFailed(request, error, getQueueEnqueueFailureKind(error));
+        this.recordRequestFailed(request, error, getRuntimeFailureKind(error));
         this.cleanupInvokeSession(request.options?.invocationId);
         request.reject(toError(error));
       }
@@ -333,7 +333,7 @@ export class PluginService {
       this.stats.recordFailed();
       getRuntimeMetrics().recordInvocationFailed({
         ...this.getRuntimeMetricAttributes(),
-        failureKind: getQueueEnqueueFailureKind(error)
+        failureKind: getRuntimeFailureKind(error)
       });
       this.cleanupInvokeSession(input.options?.invocationId);
       return Promise.reject(error);
@@ -537,10 +537,6 @@ export class PluginService {
 
     const handleAbort = () => {
       result.close();
-      if (!cleanup()) {
-        return;
-      }
-      this.recordRequestCompleted(request);
     };
 
     const cleanup = () => {
@@ -650,13 +646,6 @@ function toError(error: unknown): Error {
     return error;
   }
   return new Error(String(error));
-}
-
-function getQueueEnqueueFailureKind(error: unknown): RuntimeFailureKind {
-  if (isQueueFullError(error)) {
-    return 'queue_overflow';
-  }
-  return getRuntimeFailureKind(error);
 }
 
 function getRuntimeFailureKind(error: unknown): RuntimeFailureKind {

@@ -1,3 +1,5 @@
+import { bindAbortListener } from '@shared/utils/abort';
+
 import type { InvokeOptions } from '../types';
 
 import { createAbortError, createQueueFullError, createServiceRequest } from './request';
@@ -134,15 +136,7 @@ export class RequestQueue {
       request.reject(error);
     };
 
-    if (signal.aborted) {
-      queueMicrotask(handleAbort);
-      return;
-    }
-
-    signal.addEventListener('abort', handleAbort, { once: true });
-    this.abortCleanups.set(request.requestId, () => {
-      signal.removeEventListener('abort', handleAbort);
-    });
+    this.abortCleanups.set(request.requestId, bindAbortListener(signal, handleAbort));
   }
 
   private remove(requestId: string): boolean {

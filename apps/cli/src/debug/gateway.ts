@@ -232,8 +232,13 @@ async function connectSingleDebugGateway({
         envelope,
         onLog
       }).catch(async (error) => {
-        if (session && envelope.type === 'request') {
-          await sendEnvelope(socket, makeErrorEnvelope(session, envelope, error));
+        if (
+          session &&
+          envelope.type === 'request' &&
+          !closed &&
+          socket.readyState === WebSocket.OPEN
+        ) {
+          await sendEnvelope(socket, makeErrorEnvelope(session, envelope, error)).catch(() => {});
         }
       });
     }
@@ -432,6 +437,11 @@ async function handleGatewayEnvelope({
       }
       await sendStreamChunk(socket, session, envelope, message);
     }
+  } catch (error) {
+    if (abortController.signal.aborted) {
+      return;
+    }
+    throw error;
   } finally {
     activeRequests.delete(requestId);
     target.invokeBridge?.release(traceId);
@@ -441,21 +451,28 @@ async function handleGatewayEnvelope({
     return;
   }
 
-  await sendEnvelope(socket, {
-    protocol: 'connection-gateway.v1',
-    sessionId: session.id,
-    generation: session.generation,
-    requestId,
-    type: 'stream',
-    consumerType: session.consumerType,
-    capability: CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
-    traceId: envelope.traceId,
-    createdAt: Date.now(),
-    payload: {
-      kind: 'plugin-debug.stream',
-      event: 'end'
+  try {
+    await sendEnvelope(socket, {
+      protocol: 'connection-gateway.v1',
+      sessionId: session.id,
+      generation: session.generation,
+      requestId,
+      type: 'stream',
+      consumerType: session.consumerType,
+      capability: CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
+      traceId: envelope.traceId,
+      createdAt: Date.now(),
+      payload: {
+        kind: 'plugin-debug.stream',
+        event: 'end'
+      }
+    });
+  } catch (error) {
+    if (abortController.signal.aborted) {
+      return;
     }
-  });
+    throw error;
+  }
 }
 
 async function sendStreamChunk(

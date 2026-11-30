@@ -14,7 +14,6 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import z from 'zod';
 
 import type { ConnectionGatewaySessionStatusView } from '@domain/value-objects/connection-gateway.vo';
-import { createPluginDebugCancelPayload } from '@domain/value-objects/connection-gateway-debug.vo';
 import { RegisteredError } from '@domain/value-objects/error.vo';
 import { gatewayEnv } from '@infrastructure/env';
 import { createBearerHonoAuthMiddleware } from '@infrastructure/hono/middleware/auth';
@@ -176,12 +175,14 @@ export function createConnectionGatewayApp(
             return;
           }
           cancelPublished = true;
-          void deps.service.cancelRequest({
-            sessionId,
-            envelope: body.envelope,
-            requestId,
-            payload: createPluginDebugCancelPayload('client_aborted')
-          });
+          if (body.cancelPayload !== undefined) {
+            void deps.service.cancelRequest({
+              sessionId,
+              envelope: body.envelope,
+              requestId,
+              payload: body.cancelPayload
+            });
+          }
         };
 
         const cleanupAbortListener = bindAbortListener(requestSignal, triggerCancel);
