@@ -205,4 +205,113 @@ describe('metrics facade', () => {
     await shutdownError;
     vi.useRealTimers();
   });
+
+  it('forwards calls from a pre-captured recorder after configureMetrics and reverts to noop after destroyMetrics', async () => {
+    process.env.METRICS_ENABLE_OTEL = 'true';
+
+    const counterAdd = vi.fn();
+    const histogramRecord = vi.fn();
+    otelMetricsMock.getMeter.mockReturnValueOnce({
+      createCounter: vi.fn(() => ({
+        add: counterAdd
+      })),
+      createHistogram: vi.fn(() => ({
+        record: histogramRecord
+      })),
+      createObservableGauge: vi.fn(() => ({
+        addCallback: vi.fn()
+      }))
+    });
+
+    const metrics = await import('./index');
+    const recorder = metrics.getRuntimeMetrics();
+
+    recorder.recordInvocationStarted({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+    expect(counterAdd).not.toHaveBeenCalled();
+
+    await metrics.configureMetrics();
+    expect(metrics.getRuntimeMetrics()).toBe(recorder);
+
+    recorder.recordInvocationStarted({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+    recorder.recordInvocationCompleted({
+      runtimeMode: 'localPool',
+      pluginId: 'plugin-a',
+      durationMs: 42
+    });
+    recorder.recordInvocationFailed({
+      runtimeMode: 'localPool',
+      pluginId: 'plugin-a',
+      failureKind: 'unknown'
+    });
+    recorder.recordPodCrash({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+    recorder.recordPodStartup({
+      runtimeMode: 'localPool',
+      pluginId: 'plugin-a',
+      outcome: 'success'
+    });
+
+    expect(counterAdd).toHaveBeenCalledTimes(4);
+    expect(histogramRecord).toHaveBeenCalledTimes(1);
+    expect(histogramRecord).toHaveBeenCalledWith(42, {
+      'runtime.mode': 'localPool',
+      'plugin.id': 'plugin-a'
+    });
+
+    counterAdd.mockClear();
+    histogramRecord.mockClear();
+
+    await metrics.destroyMetrics();
+
+    recorder.recordInvocationStarted({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+    recorder.recordInvocationCompleted({
+      runtimeMode: 'localPool',
+      pluginId: 'plugin-a',
+      durationMs: 42
+    });
+    recorder.recordInvocationFailed({
+      runtimeMode: 'localPool',
+      pluginId: 'plugin-a',
+      failureKind: 'unknown'
+    });
+    recorder.recordPodCrash({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+    recorder.recordPodStartup({
+      runtimeMode: 'localPool',
+      pluginId: 'plugin-a',
+      outcome: 'success'
+    });
+
+    expect(counterAdd).not.toHaveBeenCalled();
+    expect(histogramRecord).not.toHaveBeenCalled();
+  });
+
+  it('delegates to test recorder set via __setRuntimeMetricsRecorderForTest for pre-captured and newly-fetched references', async () => {
+    const metrics = await import('./index');
+    const preCaptured = metrics.getRuntimeMetrics();
+    const testRecorder = {
+      recordInvocationStarted: vi.fn(),
+      recordInvocationCompleted: vi.fn(),
+      recordInvocationFailed: vi.fn(),
+      recordPodCrash: vi.fn(),
+      recordPodStartup: vi.fn()
+    };
+
+    const restore = metrics.__setRuntimeMetricsRecorderForTest(testRecorder);
+    const newlyFetched = metrics.getRuntimeMetrics();
+
+    preCaptured.recordInvocationStarted({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+    newlyFetched.recordPodCrash({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+
+    expect(testRecorder.recordInvocationStarted).toHaveBeenCalledTimes(1);
+    expect(testRecorder.recordPodCrash).toHaveBeenCalledTimes(1);
+
+    restore();
+    testRecorder.recordInvocationStarted.mockClear();
+    testRecorder.recordPodCrash.mockClear();
+
+    preCaptured.recordInvocationStarted({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+    newlyFetched.recordPodCrash({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+
+    expect(testRecorder.recordInvocationStarted).not.toHaveBeenCalled();
+    expect(testRecorder.recordPodCrash).not.toHaveBeenCalled();
+  });
 });

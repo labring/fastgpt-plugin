@@ -50,6 +50,24 @@ let configured = false;
 let configuredEnv: MetricsEnv = env;
 let runtimeMetricsRecorder: RuntimeMetricsRecorder = createNoopRuntimeMetricsRecorder();
 
+const delegatingRuntimeMetricsRecorder: RuntimeMetricsRecorder = {
+  recordInvocationStarted(attributes) {
+    runtimeMetricsRecorder.recordInvocationStarted(attributes);
+  },
+  recordInvocationCompleted(attributes) {
+    runtimeMetricsRecorder.recordInvocationCompleted(attributes);
+  },
+  recordInvocationFailed(attributes) {
+    runtimeMetricsRecorder.recordInvocationFailed(attributes);
+  },
+  recordPodCrash(attributes) {
+    runtimeMetricsRecorder.recordPodCrash(attributes);
+  },
+  recordPodStartup(attributes) {
+    runtimeMetricsRecorder.recordPodStartup(attributes);
+  }
+};
+
 export async function configureMetrics(runtimeEnv: MetricsEnv = env): Promise<void> {
   if (configured) {
     return;
@@ -112,7 +130,7 @@ export async function destroyMetrics(): Promise<void> {
 }
 
 export function getRuntimeMetrics(): RuntimeMetricsRecorder {
-  return runtimeMetricsRecorder;
+  return delegatingRuntimeMetricsRecorder;
 }
 
 export function registerRuntimeGaugeSource(source: RuntimeGaugeSource): () => void {
