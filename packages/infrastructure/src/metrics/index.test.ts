@@ -225,30 +225,34 @@ describe('metrics facade', () => {
 
     const metrics = await import('./index');
     const recorder = metrics.getRuntimeMetrics();
+    const recordAllEvents = () => {
+      recorder.recordInvocationStarted({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+      recorder.recordInvocationCompleted({
+        runtimeMode: 'localPool',
+        pluginId: 'plugin-a',
+        durationMs: 42
+      });
+      recorder.recordInvocationFailed({
+        runtimeMode: 'localPool',
+        pluginId: 'plugin-a',
+        failureKind: 'unknown'
+      });
+      recorder.recordPodCrash({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+      recorder.recordPodStartup({
+        runtimeMode: 'localPool',
+        pluginId: 'plugin-a',
+        outcome: 'success'
+      });
+    };
 
-    recorder.recordInvocationStarted({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+    recordAllEvents();
     expect(counterAdd).not.toHaveBeenCalled();
+    expect(histogramRecord).not.toHaveBeenCalled();
 
     await metrics.configureMetrics();
     expect(metrics.getRuntimeMetrics()).toBe(recorder);
 
-    recorder.recordInvocationStarted({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
-    recorder.recordInvocationCompleted({
-      runtimeMode: 'localPool',
-      pluginId: 'plugin-a',
-      durationMs: 42
-    });
-    recorder.recordInvocationFailed({
-      runtimeMode: 'localPool',
-      pluginId: 'plugin-a',
-      failureKind: 'unknown'
-    });
-    recorder.recordPodCrash({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
-    recorder.recordPodStartup({
-      runtimeMode: 'localPool',
-      pluginId: 'plugin-a',
-      outcome: 'success'
-    });
+    recordAllEvents();
 
     expect(counterAdd).toHaveBeenCalledTimes(4);
     expect(histogramRecord).toHaveBeenCalledTimes(1);
@@ -262,23 +266,7 @@ describe('metrics facade', () => {
 
     await metrics.destroyMetrics();
 
-    recorder.recordInvocationStarted({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
-    recorder.recordInvocationCompleted({
-      runtimeMode: 'localPool',
-      pluginId: 'plugin-a',
-      durationMs: 42
-    });
-    recorder.recordInvocationFailed({
-      runtimeMode: 'localPool',
-      pluginId: 'plugin-a',
-      failureKind: 'unknown'
-    });
-    recorder.recordPodCrash({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
-    recorder.recordPodStartup({
-      runtimeMode: 'localPool',
-      pluginId: 'plugin-a',
-      outcome: 'success'
-    });
+    recordAllEvents();
 
     expect(counterAdd).not.toHaveBeenCalled();
     expect(histogramRecord).not.toHaveBeenCalled();
