@@ -14,7 +14,7 @@ import { PluginChannelHostMethod } from '@infrastructure/plugin/plugin-runtime/p
 import type { PluginToolRunPayloadType } from '@infrastructure/plugin/tool.impl';
 import { getErrText } from '@shared/utils/err';
 
-import { InvokeClient } from './invoke.client';
+import { InvokeClient, type ToolInvokeClient } from './invoke.client';
 import type { UserToolManifestType } from './manifest.type';
 import { PluginFactory } from './plugin-factory';
 
@@ -39,10 +39,10 @@ type ToolSecretValue<TSecret extends ToolSecretSchema> = TSecret extends z.ZodTy
   ? z.output<NoInfer<TSecret>>
   : undefined;
 
-export type ToolHandlerContext<TSecret extends ToolSecretSchema> = {
+export type ToolHandlerContext<TSecret extends ToolSecretSchema = undefined> = {
   systemVar: SystemVarType;
   secrets?: ToolSecretValue<TSecret>;
-  invoke: InvokePort;
+  invoke: ToolInvokeClient;
   streamResponse: (msg: PluginStreamAnswerType) => void;
 };
 

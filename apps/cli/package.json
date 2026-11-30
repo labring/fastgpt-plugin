@@ -1,6 +1,6 @@
 {
   "name": "@fastgpt-plugin/cli",
-  "version": "0.2.2-alpha.6",
+  "version": "0.2.2-beta.1",
   "description": "CLI for creating, debugging, building, checking, and packaging FastGPT plugins.",
   "keywords": [
     "fastgpt",
