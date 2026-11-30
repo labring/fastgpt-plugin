@@ -6,7 +6,8 @@ import {
   type ToolDetailType,
   type ToolListInputType,
   type ToolListOutputType,
-  type ToolManagerPort
+  type ToolManagerPort,
+  type ToolRunOptions
 } from '@domain/ports/plugin/tool.port';
 import { createError } from '@domain/value-objects/error.vo';
 import type { PluginSourceType } from '@domain/value-objects/plugin.vo';
@@ -222,7 +223,7 @@ export class ToolManager implements ToolManagerPort {
       source,
       secrets
     }: ToolRunInputType,
-    runOptions?: { signal?: AbortSignal }
+    runOptions?: ToolRunOptions
   ): Promise<Result<StreamData<PluginStreamMessageType>>> {
     const [res, err] = await this.deps.pluginRepo.getPluginByUserPluginId({
       pluginId,

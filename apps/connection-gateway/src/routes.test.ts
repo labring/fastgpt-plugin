@@ -238,4 +238,49 @@ describe('connection gateway routes', () => {
       })
     );
   });
+
+  it('does not publish request when requests:stream arrives already aborted', async () => {
+    const publishRequestAndWait = vi.fn();
+    const cancelRequest = vi.fn();
+
+    const app = createConnectionGatewayApp({
+      nodeId: 'node-a',
+      service: {
+        publishRequestAndWait,
+        cancelRequest
+      } as never,
+      isSessionConnected: vi.fn(() => true),
+      disconnectSession: vi.fn(() => false)
+    });
+
+    const controller = new AbortController();
+    controller.abort();
+
+    const response = await app.request('/internal/sessions/session-1/requests:stream', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        Authorization: 'Bearer token',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        timeoutMs: 5_000,
+        envelope: {
+          protocol: 'connection-gateway.v1',
+          sessionId: 'session-1',
+          generation: 0,
+          requestId: 'req-pre-aborted',
+          type: 'request',
+          consumerType: 'plugin-debug',
+          capability: 'invoke',
+          createdAt: Date.now(),
+          payload: { kind: 'plugin-debug.run' }
+        }
+      })
+    });
+
+    expect(response.status).toBe(499);
+    expect(publishRequestAndWait).not.toHaveBeenCalled();
+    expect(cancelRequest).not.toHaveBeenCalled();
+  });
 });

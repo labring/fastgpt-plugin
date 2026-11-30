@@ -24,23 +24,12 @@ export class RequestQueue {
     input: ServiceRequestInput,
     onAbort?: (request: ServiceRequest, error: Error) => void
   ): Promise<unknown> {
-    const signal = input.options?.signal;
-    if (signal?.aborted) {
-      throw createAbortError(signal.reason);
-    }
-
-    if (this.requests.length >= this.options.maxSize()) {
-      throw new Error('Queue is full');
-    }
-
     const { request, promise } = createServiceRequest({
       ...input,
       queuedAt: Date.now()
     });
 
-    this.armTimeout(request);
-    this.armAbort(request, onAbort);
-    this.insertByPriority(request);
+    this.insert(request, onAbort);
     return promise;
   }
 
@@ -61,6 +50,13 @@ export class RequestQueue {
   }
 
   append(
+    request: ServiceRequest,
+    onAbort?: (request: ServiceRequest, error: Error) => void
+  ): void {
+    this.insert(request, onAbort);
+  }
+
+  private insert(
     request: ServiceRequest,
     onAbort?: (request: ServiceRequest, error: Error) => void
   ): void {

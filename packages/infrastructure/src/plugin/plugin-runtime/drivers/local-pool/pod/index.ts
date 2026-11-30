@@ -272,59 +272,6 @@ export class PluginPod {
     this.completeRequest();
   }
 
-  private readonly invocationAbortControllers = new Map<string, Set<AbortController>>();
-
-  protected registerInvocationAbortController(
-    invocationId: string | undefined,
-    controller: AbortController
-  ): () => void {
-    if (!invocationId) {
-      return () => {};
-    }
-
-    let controllers = this.invocationAbortControllers.get(invocationId);
-    if (!controllers) {
-      controllers = new Set();
-      this.invocationAbortControllers.set(invocationId, controllers);
-    }
-    controllers.add(controller);
-
-    return () => {
-      const current = this.invocationAbortControllers.get(invocationId);
-      if (!current) {
-        return;
-      }
-      current.delete(controller);
-      if (current.size === 0) {
-        this.invocationAbortControllers.delete(invocationId);
-      }
-    };
-  }
-
-  abortInvocation(invocationId?: string): void {
-    if (!invocationId) {
-      return;
-    }
-
-    const controllers = this.invocationAbortControllers.get(invocationId);
-    if (!controllers) {
-      return;
-    }
-
-    this.invocationAbortControllers.delete(invocationId);
-    for (const controller of controllers) {
-      if (!controller.signal.aborted) {
-        controller.abort();
-      }
-    }
-  }
-
-  private abortAllInvocations(): void {
-    for (const invocationId of [...this.invocationAbortControllers.keys()]) {
-      this.abortInvocation(invocationId);
-    }
-  }
-
   kill(signal: NodeJS.Signals = 'SIGTERM'): void {
     const child = this.process;
     if (!child) {
@@ -401,14 +348,12 @@ export class PluginPod {
 
   private handleError(error: Error): void {
     this.status = 'failed';
-    this.abortAllInvocations();
     void this.channel?.close(error);
     this.options.callbacks?.onError?.(error);
     this.kill();
   }
 
   private handleExit(code: number | null, signal: string | null): void {
-    this.abortAllInvocations();
     const child = this.process;
     const waitForProcessGroup =
       Boolean(this.forceKillTimer) && Boolean(child && this.isProcessGroupAlive(child));

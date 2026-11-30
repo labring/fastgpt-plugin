@@ -19,6 +19,7 @@ import { gatewayEnv } from '@infrastructure/env';
 import { createBearerHonoAuthMiddleware } from '@infrastructure/hono/middleware/auth';
 import { loggerHonoMiddleware } from '@infrastructure/hono/middleware/logger';
 import { createOpenAPIHono, createRoute, R } from '@infrastructure/hono/utils/response';
+import { bindAbortListener } from '@shared/utils/abort';
 
 import type { ConnectionGatewayDeps } from './deps';
 
@@ -150,8 +151,12 @@ export function createConnectionGatewayApp(
       try {
         const sessionId = requiredParam(c.req.param('sessionId'));
         const body = ConnectionGatewayStreamRequestDTOSchema.parse(c.req.valid('json'));
-        const abortController = new AbortController();
         const requestSignal = c.req.raw.signal;
+        if (requestSignal?.aborted) {
+          return new Response(null, { status: 499 });
+        }
+
+        const abortController = new AbortController();
         let completed = false;
         let cancelPublished = false;
         let streamClosed = false;
@@ -181,15 +186,7 @@ export function createConnectionGatewayApp(
           }
         };
 
-        if (requestSignal?.aborted) {
-          triggerCancel();
-        } else {
-          requestSignal?.addEventListener('abort', triggerCancel, { once: true });
-        }
-
-        const cleanupAbortListener = () => {
-          requestSignal?.removeEventListener('abort', triggerCancel);
-        };
+        const cleanupAbortListener = bindAbortListener(requestSignal, triggerCancel);
 
         const encoder = new TextEncoder();
 

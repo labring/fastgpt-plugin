@@ -268,6 +268,91 @@ describe('ConnectionGatewayDebugRuntimeManager', () => {
     });
     expect(messages).toEqual([]);
   });
+
+  it('does not abort the gateway fetch signal on normal stream end', async () => {
+    let streamFetchSignal: AbortSignal | undefined;
+
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        jsonResponse({
+          data: {
+            session: {
+              id: 'session-normal',
+              consumerType: 'plugin-debug',
+              generation: 0,
+              status: 'connected'
+            },
+            ownerAlive: true
+          }
+        })
+      )
+      .mockImplementationOnce(async (_url, init) => {
+        streamFetchSignal = init?.signal ?? undefined;
+        return ndjsonResponse([
+          {
+            protocol: 'connection-gateway.v1',
+            sessionId: 'session-normal',
+            generation: 0,
+            requestId: 'invoke-normal',
+            type: 'stream',
+            consumerType: 'plugin-debug',
+            capability: 'invoke',
+            createdAt: Date.now(),
+            payload: {
+              kind: 'plugin-debug.stream',
+              event: 'chunk',
+              data: { type: 'response', data: { ok: true } }
+            }
+          },
+          {
+            protocol: 'connection-gateway.v1',
+            sessionId: 'session-normal',
+            generation: 0,
+            requestId: 'invoke-normal',
+            type: 'stream',
+            consumerType: 'plugin-debug',
+            capability: 'invoke',
+            createdAt: Date.now(),
+            payload: {
+              kind: 'plugin-debug.stream',
+              event: 'end'
+            }
+          }
+        ]);
+      });
+
+    const manager = new ConnectionGatewayDebugRuntimeManager({
+      enabled: true,
+      baseUrl: 'http://gateway.local',
+      authToken: 'token',
+      requestTimeoutMs: 5_000
+    });
+
+    const [stream, err] = await manager.invoke<PluginStreamMessageType, true>({
+      uniqueId: {
+        pluginId: 'getTime',
+        version: '1.0.0',
+        etag: 'debug'
+      },
+      eventName: 'run',
+      payload: {},
+      returnStream: true,
+      options: {
+        invocationId: 'invoke-normal',
+        debug: {
+          tmbId: 'tmb-1'
+        }
+      }
+    });
+
+    expect(err).toBeNull();
+    const messages: PluginStreamMessageType[] = [];
+    await stream!.consume((msg) => {
+      messages.push(msg);
+    });
+    expect(messages).toHaveLength(1);
+    expect(streamFetchSignal?.aborted).toBe(false);
+  });
 });
 
 function jsonResponse(payload: unknown): Response {

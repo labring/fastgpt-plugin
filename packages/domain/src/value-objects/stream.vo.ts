@@ -25,6 +25,10 @@ export class StreamData<T> {
     return new StreamData<T>(initializer);
   }
 
+  get isClosed(): boolean {
+    return this.closed || this.stream.destroyed;
+  }
+
   write(data: T): void {
     this.ensureWritable();
     this.stream.push(data);

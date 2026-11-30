@@ -398,14 +398,18 @@ export class ConnectionGatewayService {
       }
 
       const remainingMs = Math.max(1, deadline - Date.now());
-      const messages = await this.deps.mailbox.read({
+      const readPromise = this.deps.mailbox.read({
         sessionId: replyMailboxId,
         afterId,
         blockMs: Math.min(this.deps.options.mailboxBlockMs, remainingMs),
         count: 10
       });
+      const messages: Awaited<typeof readPromise> | null = await readMailboxWithAbort(
+        readPromise,
+        input.signal
+      );
 
-      if (input.signal?.aborted) {
+      if (!messages || input.signal?.aborted) {
         return;
       }
 
@@ -465,6 +469,42 @@ export class ConnectionGatewayService {
     });
     this.logs.set(sessionId, logs.slice(-100));
   }
+}
+
+function readMailboxWithAbort<T>(
+  readPromise: Promise<T>,
+  signal?: AbortSignal
+): Promise<T | null> {
+  if (!signal) {
+    return readPromise;
+  }
+  if (signal.aborted) {
+    void readPromise.catch(() => {});
+    return Promise.resolve(null);
+  }
+
+  return new Promise<T | null>((resolve, reject) => {
+    const onAbort = () => {
+      void readPromise.catch(() => {});
+      resolve(null);
+    };
+
+    signal.addEventListener('abort', onAbort, { once: true });
+    readPromise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        if (signal.aborted) {
+          resolve(null);
+          return;
+        }
+        reject(error);
+      }
+    );
+  });
 }
 
 function isTerminalReplyEnvelope(envelope: ConnectionGatewayEnvelope): boolean {

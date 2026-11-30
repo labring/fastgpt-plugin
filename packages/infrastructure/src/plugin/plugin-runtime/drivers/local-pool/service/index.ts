@@ -5,6 +5,7 @@ import type { PluginInvokeEventNameType } from '@domain/ports/plugin/plugin-runt
 import type { PluginPermissionEnumType } from '@domain/value-objects/permission.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { getRuntimeMetrics, type RuntimeFailureKind } from '@infrastructure/metrics';
+import { bindAbortListener } from '@shared/utils/abort';
 
 import type { PluginPod } from '../pod';
 import type {
@@ -257,10 +258,12 @@ export class PluginService {
     for (const request of requests) {
       try {
         this.stats.recordRequest();
-        this.queue.append(request);
+        this.queue.append(request, (abortedRequest) => {
+          this.cleanupInvokeSession(abortedRequest.options?.invocationId);
+        });
       } catch (error) {
         this.stats.recordFailed();
-        this.recordRequestFailed(request, error, 'queue_overflow');
+        this.recordRequestFailed(request, error, getQueueEnqueueFailureKind(error));
         this.cleanupInvokeSession(request.options?.invocationId);
         request.reject(toError(error));
       }
@@ -330,7 +333,7 @@ export class PluginService {
       this.stats.recordFailed();
       getRuntimeMetrics().recordInvocationFailed({
         ...this.getRuntimeMetricAttributes(),
-        failureKind: 'queue_overflow'
+        failureKind: getQueueEnqueueFailureKind(error)
       });
       this.cleanupInvokeSession(input.options?.invocationId);
       return Promise.reject(error);
@@ -388,7 +391,6 @@ export class PluginService {
 
     const handlePreStreamAbort = () => {
       this.cleanupInvokeSession(invocationId);
-      pod.abortInvocation?.(invocationId);
     };
 
     if (signal?.aborted) {
@@ -398,7 +400,7 @@ export class PluginService {
       return;
     }
 
-    signal?.addEventListener('abort', handlePreStreamAbort, { once: true });
+    const cleanupPreStreamAbort = bindAbortListener(signal, handlePreStreamAbort);
 
     try {
       const result = await pod.invoke({
@@ -408,7 +410,7 @@ export class PluginService {
         options: request.options
       });
 
-      signal?.removeEventListener('abort', handlePreStreamAbort);
+      cleanupPreStreamAbort();
 
       // 普通结果可立即释放资源；流式结果需要等 stream end/error/close/abort 后再释放。
       if (result instanceof StreamData) {
@@ -430,7 +432,7 @@ export class PluginService {
       this.releasePod(pod);
       request.resolve(result);
     } catch (error) {
-      signal?.removeEventListener('abort', handlePreStreamAbort);
+      cleanupPreStreamAbort();
       const normalizedError = toError(error);
       this.stats.recordFailed();
       this.recordRequestFailed(request, normalizedError, getRuntimeFailureKind(normalizedError));
@@ -529,11 +531,11 @@ export class PluginService {
   }): void {
     let released = false;
     let timeout: NodeJS.Timeout | undefined;
+    let cleanupAbortListener: () => void = () => {};
     const signal = request.options?.signal;
     const invocationId = request.options?.invocationId;
 
     const handleAbort = () => {
-      pod.abortInvocation?.(invocationId);
       result.close();
       if (!cleanup()) {
         return;
@@ -547,7 +549,7 @@ export class PluginService {
       }
 
       released = true;
-      signal?.removeEventListener('abort', handleAbort);
+      cleanupAbortListener();
       if (timeout) {
         clearTimeout(timeout);
         timeout = undefined;
@@ -574,18 +576,13 @@ export class PluginService {
       });
 
     result.onClose(() => {
-      pod.abortInvocation?.(invocationId);
       if (!cleanup()) {
         return;
       }
       this.recordRequestCompleted(request);
     });
 
-    if (signal?.aborted) {
-      handleAbort();
-    } else {
-      signal?.addEventListener('abort', handleAbort, { once: true });
-    }
+    cleanupAbortListener = bindAbortListener(signal, handleAbort);
 
     if (released) {
       return;
@@ -653,6 +650,13 @@ function toError(error: unknown): Error {
     return error;
   }
   return new Error(String(error));
+}
+
+function getQueueEnqueueFailureKind(error: unknown): RuntimeFailureKind {
+  if (error instanceof Error && error.message === 'Queue is full') {
+    return 'queue_overflow';
+  }
+  return getRuntimeFailureKind(error);
 }
 
 function getRuntimeFailureKind(error: unknown): RuntimeFailureKind {

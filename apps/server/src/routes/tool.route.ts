@@ -7,6 +7,7 @@ import { makeToolRunUC, type ToolRunUCDeps } from '@usecase/tool/tool-run.uc';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 import { createRoute } from '@infrastructure/hono/utils/response';
 import { createOpenAPIHono, R } from '@infrastructure/hono/utils/response';
+import { bindAbortListener, linkAbortController } from '@shared/utils/abort';
 import { getErrText } from '@shared/utils/err';
 
 export type ToolRouteDeps = ToolRunUCDeps & ToolListUCDeps & ToolDetailUCDeps;
@@ -129,21 +130,7 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
       const requestSignal = c.req.raw.signal;
       let streamClosed = false;
 
-      const onRequestAbort = () => {
-        if (!abortController.signal.aborted) {
-          abortController.abort(requestSignal?.reason);
-        }
-      };
-
-      if (requestSignal?.aborted) {
-        onRequestAbort();
-      } else {
-        requestSignal?.addEventListener('abort', onRequestAbort, { once: true });
-      }
-
-      const cleanupAbortListener = () => {
-        requestSignal?.removeEventListener('abort', onRequestAbort);
-      };
+      const cleanupAbortListener = linkAbortController(requestSignal, abortController);
 
       const uc = makeToolRunUC(deps);
       const [result, err] = await uc(body, { signal: abortController.signal });
@@ -152,18 +139,13 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
         return R.fail(c, 400, err.error);
       }
 
-      const onStreamAbort = () => {
+      const cleanupStreamAbort = bindAbortListener(abortController.signal, () => {
         result.close();
-      };
-      if (abortController.signal.aborted) {
-        onStreamAbort();
-      } else {
-        abortController.signal.addEventListener('abort', onStreamAbort, { once: true });
-      }
+      });
 
       const cleanupAll = () => {
         cleanupAbortListener();
-        abortController.signal.removeEventListener('abort', onStreamAbort);
+        cleanupStreamAbort();
       };
 
       const stream = new ReadableStream<Uint8Array>({

@@ -18,6 +18,7 @@ import { makePluginDebugSessionSource } from '@domain/value-objects/plugin-debug
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
+import { linkAbortController } from '@shared/utils/abort';
 
 export type ConnectionGatewayDebugRuntimeManagerOptions = {
   enabled: boolean;
@@ -123,12 +124,7 @@ export class ConnectionGatewayDebugRuntimeManager
           requestAbortController.abort(options?.signal?.reason);
         }
       };
-
-      if (options?.signal?.aborted) {
-        abortRequest();
-      } else {
-        options?.signal?.addEventListener('abort', abortRequest, { once: true });
-      }
+      const cleanupListeners = linkAbortController(options?.signal, requestAbortController);
 
       const responses = this.publishRequestAndReadStream({
         session,
@@ -143,17 +139,21 @@ export class ConnectionGatewayDebugRuntimeManager
 
       return successResult(
         StreamData.create<R>((stream) => {
-          const cleanupListeners = () => {
-            options?.signal?.removeEventListener('abort', abortRequest);
-          };
+          let producerEnded = false;
 
           stream.onClose(() => {
             cleanupListeners();
-            abortRequest();
+            // 仅消费端提前关闭流时才中止网关请求，避免正常结束（end 帧）误触发 plugin-debug.cancel。
+            if (!producerEnded) {
+              abortRequest();
+            }
           });
 
-          void consumeGatewayResponses(responses, stream, requestAbortController.signal)
+          void consumeGatewayResponses(responses, stream, requestAbortController.signal, () => {
+            producerEnded = true;
+          })
             .catch((error) => {
+              producerEnded = true;
               if (requestAbortController.signal.aborted) {
                 stream.close();
                 return;
@@ -323,10 +323,12 @@ type GatewayStatusResponse = {
 async function consumeGatewayResponses<R>(
   responses: AsyncIterable<ConnectionGatewayEnvelope>,
   stream: StreamData<R>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onProducerEnd?: () => void
 ): Promise<void> {
   for await (const envelope of responses) {
     if (signal?.aborted) {
+      onProducerEnd?.();
       stream.close();
       return;
     }
@@ -353,10 +355,12 @@ async function consumeGatewayResponses<R>(
       throw new Error(frame.message);
     }
 
+    onProducerEnd?.();
     stream.close();
     return;
   }
 
+  onProducerEnd?.();
   stream.close();
 }
 

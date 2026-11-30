@@ -873,8 +873,6 @@ describe('PluginService', () => {
     );
 
     await service.initialize();
-    const abortInvocation = vi.fn();
-    podMock.pods[0].abortInvocation = abortInvocation;
 
     const controller = new AbortController();
     const stream = await service.invoke<Record<string, never>, unknown, true>({
@@ -893,8 +891,86 @@ describe('PluginService', () => {
     controller.abort();
 
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(abortInvocation).toHaveBeenCalledWith('inv-stream-abort');
     expect(podMock.pods[0].activeRequests).toBe(0);
     await service.destroy();
+  });
+
+  it('cleans up activeInvokeSessions when a queued request transferred via drainTo is aborted', async () => {
+    let releaseBusy!: () => void;
+    let releaseReplacementBusy!: () => void;
+    podMock.invokeHandlers.push(
+      () =>
+        new Promise((resolve) => {
+          releaseBusy = () => resolve({ done: true });
+        }),
+      () =>
+        new Promise((resolve) => {
+          releaseReplacementBusy = () => resolve({ done: true });
+        })
+    );
+
+    const original = createService(
+      makeConfig({
+        minPods: 1,
+        maxPods: 1,
+        maxConcurrentRequestsPerPod: 1
+      })
+    );
+    const replacement = createService(
+      makeConfig({
+        minPods: 1,
+        maxPods: 1,
+        maxConcurrentRequestsPerPod: 1
+      })
+    );
+
+    await original.initialize();
+    await replacement.initialize();
+
+    const busyOriginal = original.invoke({
+      eventName: 'run',
+      payload: { block: true },
+      returnStream: false
+    });
+    const busyReplacement = replacement.invoke({
+      eventName: 'run',
+      payload: { block: true },
+      returnStream: false
+    });
+
+    const controller = new AbortController();
+    const queued = original.invoke({
+      eventName: 'run',
+      payload: { value: 2 },
+      returnStream: false,
+      options: {
+        invocationId: 'inv-transferred-abort',
+        invoke: {
+          uploadFile: vi.fn(),
+          userInfo: vi.fn(),
+          getWecomCorpToken: vi.fn()
+        },
+        signal: controller.signal
+      }
+    });
+
+    await waitFor(() => expect(original.getMetrics().queueLength).toBe(1));
+    const drainPromise = original.drainTo(replacement);
+    await waitFor(() => expect(replacement.getMetrics().queueLength).toBe(1));
+
+    const replacementSessions = (replacement as unknown as { activeInvokeSessions: Map<string, unknown> })
+      .activeInvokeSessions;
+    expect(replacementSessions.has('inv-transferred-abort')).toBe(true);
+
+    controller.abort();
+    await expect(queued).rejects.toMatchObject({ name: 'AbortError' });
+    expect(replacementSessions.has('inv-transferred-abort')).toBe(false);
+
+    releaseBusy();
+    releaseReplacementBusy();
+    await expect(busyOriginal).resolves.toEqual({ done: true });
+    await expect(busyReplacement).resolves.toEqual({ done: true });
+    await drainPromise;
+    await replacement.destroy();
   });
 });

@@ -15,6 +15,7 @@ import { PluginStreamMessageSchema, type PluginStreamMessageType } from '@domain
 import { successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { SystemVarSchema, type SystemVarType } from '@domain/value-objects/system-var.vo';
+import { bindAbortListener } from '@shared/utils/abort';
 
 import {
   createLocalDebugRuntime,
@@ -179,6 +180,15 @@ export async function runDebugPlugin({
     throw new Error(`Unsupported plugin type for local debugging: ${snapshot.type}`);
   }
 
+  if (signal?.aborted) {
+    return {
+      systemVar: mergedSystemVar,
+      response: undefined,
+      error: undefined,
+      streamMessages: []
+    };
+  }
+
   const response = await runtime.invokePlugin<
     {
       input: Record<string, unknown>;
@@ -210,15 +220,19 @@ export async function runDebugPlugin({
   let finalResponse: Record<string, unknown> | undefined;
   let finalError: string | undefined;
 
-  const onAbort = () => {
-    response.output?.stream.close();
-  };
-
   if (signal?.aborted) {
-    onAbort();
-  } else {
-    signal?.addEventListener('abort', onAbort, { once: true });
+    response.output.stream.close();
+    return {
+      systemVar: mergedSystemVar,
+      response: finalResponse,
+      error: finalError,
+      streamMessages
+    };
   }
+
+  const cleanupAbort = bindAbortListener(signal, () => {
+    response.output?.stream.close();
+  });
 
   try {
     await response.output.stream.consume(async (chunk) => {
@@ -237,7 +251,7 @@ export async function runDebugPlugin({
       }
     });
   } finally {
-    signal?.removeEventListener('abort', onAbort);
+    cleanupAbort();
   }
 
   return {
