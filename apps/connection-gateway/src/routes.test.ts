@@ -234,9 +234,61 @@ describe('connection gateway routes', () => {
       expect.objectContaining({
         sessionId: 'session-1',
         requestId: 'req-cancel-1',
-        reason: 'client_aborted'
+        payload: {
+          kind: 'plugin-debug.cancel',
+          reason: 'client_aborted'
+        }
       })
     );
+  });
+
+  it('errors the response stream cleanly without throwing on close when responses fails', async () => {
+    const publishRequestAndWait = vi.fn(async () => ({
+      requestId: 'req-err-1',
+      responses: {
+        [Symbol.asyncIterator]: () => ({
+          next: async () => {
+            throw new Error('Gateway request timed out waiting for response');
+          }
+        })
+      }
+    }));
+
+    const app = createConnectionGatewayApp({
+      nodeId: 'node-a',
+      service: {
+        publishRequestAndWait,
+        cancelRequest: vi.fn(async () => undefined)
+      } as never,
+      isSessionConnected: vi.fn(() => true),
+      disconnectSession: vi.fn(() => false)
+    });
+
+    const response = await app.request('/internal/sessions/session-1/requests:stream', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer token',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        timeoutMs: 5_000,
+        envelope: {
+          protocol: 'connection-gateway.v1',
+          sessionId: 'session-1',
+          generation: 0,
+          requestId: 'req-err-1',
+          type: 'request',
+          consumerType: 'plugin-debug',
+          capability: 'invoke',
+          createdAt: Date.now(),
+          payload: { kind: 'plugin-debug.run' }
+        }
+      })
+    });
+
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    await expect(reader.read()).rejects.toThrow('Gateway request timed out waiting for response');
   });
 
   it('does not publish request when requests:stream arrives already aborted', async () => {

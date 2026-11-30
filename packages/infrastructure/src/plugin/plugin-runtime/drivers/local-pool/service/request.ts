@@ -2,6 +2,18 @@ import { randomUUID } from 'node:crypto';
 
 import type { CreatedServiceRequest, ServiceRequestInput } from './types';
 
+export type QueueFullError = Error & { code: 'QUEUE_FULL' };
+
+export function createQueueFullError(): QueueFullError {
+  return Object.assign(new Error('Queue is full'), {
+    code: 'QUEUE_FULL' as const
+  });
+}
+
+export function isQueueFullError(error: unknown): error is QueueFullError {
+  return error instanceof Error && (error as { code?: unknown }).code === 'QUEUE_FULL';
+}
+
 export function createAbortError(reason?: unknown): Error {
   if (reason instanceof Error) {
     return reason;

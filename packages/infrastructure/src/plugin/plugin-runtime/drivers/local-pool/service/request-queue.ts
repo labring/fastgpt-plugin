@@ -1,6 +1,6 @@
 import type { InvokeOptions } from '../types';
 
-import { createAbortError, createServiceRequest } from './request';
+import { createAbortError, createQueueFullError, createServiceRequest } from './request';
 import type { ServiceRequest, ServiceRequestInput } from './types';
 
 const DEFAULT_QUEUE_TIMEOUT_MS = 30_000;
@@ -66,7 +66,7 @@ export class RequestQueue {
     }
 
     if (this.requests.length >= this.options.maxSize()) {
-      throw new Error('Queue is full');
+      throw createQueueFullError();
     }
 
     this.armTimeout(request);

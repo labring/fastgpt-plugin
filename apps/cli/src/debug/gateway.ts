@@ -377,21 +377,6 @@ async function handleGatewayEnvelope({
   const traceId = envelope.traceId ?? requestId;
   onLog?.(`收到远程调试请求: ${source} ${pluginId} ${envelope.requestId ?? '-'}`);
 
-  await sendEnvelope(socket, {
-    protocol: 'connection-gateway.v1',
-    sessionId: session.id,
-    generation: session.generation,
-    requestId,
-    type: 'response',
-    consumerType: session.consumerType,
-    capability: CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
-    traceId: envelope.traceId,
-    createdAt: Date.now(),
-    payload: {
-      kind: 'plugin-debug.accepted'
-    }
-  });
-
   const abortController = new AbortController();
   const cancelRequest = () => {
     if (!abortController.signal.aborted) {
@@ -401,11 +386,30 @@ async function handleGatewayEnvelope({
   };
   activeRequests.set(requestId, cancelRequest);
 
-  target.invokeBridge?.bind(traceId, {
-    invokeToken: request.payload.systemVar.invokeToken
-  });
-
   try {
+    await sendEnvelope(socket, {
+      protocol: 'connection-gateway.v1',
+      sessionId: session.id,
+      generation: session.generation,
+      requestId,
+      type: 'response',
+      consumerType: session.consumerType,
+      capability: CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
+      traceId: envelope.traceId,
+      createdAt: Date.now(),
+      payload: {
+        kind: 'plugin-debug.accepted'
+      }
+    });
+
+    if (abortController.signal.aborted) {
+      return;
+    }
+
+    target.invokeBridge?.bind(traceId, {
+      invokeToken: request.payload.systemVar.invokeToken
+    });
+
     const result = await runDebugPlugin({
       runtime: target.runtime,
       snapshot: target.snapshot,

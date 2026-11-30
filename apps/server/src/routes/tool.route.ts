@@ -7,7 +7,11 @@ import { makeToolRunUC, type ToolRunUCDeps } from '@usecase/tool/tool-run.uc';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 import { createRoute } from '@infrastructure/hono/utils/response';
 import { createOpenAPIHono, R } from '@infrastructure/hono/utils/response';
-import { bindAbortListener, linkAbortController } from '@shared/utils/abort';
+import {
+  bindAbortListener,
+  createAbortableByteStream,
+  linkAbortController
+} from '@shared/utils/abort';
 import { getErrText } from '@shared/utils/err';
 
 export type ToolRouteDeps = ToolRunUCDeps & ToolListUCDeps & ToolDetailUCDeps;
@@ -128,7 +132,6 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
       const body = c.req.valid('json');
       const abortController = new AbortController();
       const requestSignal = c.req.raw.signal;
-      let streamClosed = false;
 
       const cleanupAbortListener = linkAbortController(requestSignal, abortController);
 
@@ -148,43 +151,16 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
         cleanupStreamAbort();
       };
 
-      const stream = new ReadableStream<Uint8Array>({
-        start: async (controller) => {
-          const safeEnqueue = (chunk: Uint8Array) => {
-            if (streamClosed || abortController.signal.aborted) {
+      const stream = createAbortableByteStream({
+        signal: abortController.signal,
+        start: async ({ enqueue, isClosed }) => {
+          await result.consume(async (message) => {
+            if (isClosed()) {
               return;
             }
-            controller.enqueue(chunk);
-          };
-
-          try {
-            await result.consume(async (message) => {
-              if (streamClosed || abortController.signal.aborted) {
-                return;
-              }
-              if (message.type === 'error') {
-                deps.logger.debug('Tool Returned Error', {
-                  message: message.data,
-                  data: {
-                    pluginId: body.pluginId,
-                    source: body.source ?? 'system',
-                    ...(body.version ? { version: body.version } : {}),
-                    ...(body.childId ? { childId: body.childId } : {}),
-                    input: body.input
-                  }
-                });
-              }
-              safeEnqueue(encoder.encode(`${JSON.stringify(message)}\n\n`));
-            });
-          } catch (streamErr) {
-            if (!streamClosed && !abortController.signal.aborted) {
-              const errorMessage: PluginStreamMessageType = {
-                type: 'error',
-                data: getErrText(streamErr, 'Tool stream failed')
-              };
-              deps.logger.error('Tool Stream Consume Error', {
-                code: ErrorCode.pluginInvokeFailed,
-                error: streamErr,
+            if (message.type === 'error') {
+              deps.logger.debug('Tool Returned Error', {
+                message: message.data,
                 data: {
                   pluginId: body.pluginId,
                   source: body.source ?? 'system',
@@ -193,24 +169,35 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
                   input: body.input
                 }
               });
-              safeEnqueue(encoder.encode(`${JSON.stringify(errorMessage)}\n\n`));
             }
-          } finally {
-            cleanupAll();
-            if (!streamClosed) {
-              streamClosed = true;
-              controller.close();
-            }
-          }
+            enqueue(encoder.encode(`${JSON.stringify(message)}\n\n`));
+          });
         },
-        cancel: () => {
-          streamClosed = true;
-          cleanupAll();
+        onError: (streamErr, { enqueue }) => {
+          const errorMessage: PluginStreamMessageType = {
+            type: 'error',
+            data: getErrText(streamErr, 'Tool stream failed')
+          };
+          deps.logger.error('Tool Stream Consume Error', {
+            code: ErrorCode.pluginInvokeFailed,
+            error: streamErr,
+            data: {
+              pluginId: body.pluginId,
+              source: body.source ?? 'system',
+              ...(body.version ? { version: body.version } : {}),
+              ...(body.childId ? { childId: body.childId } : {}),
+              input: body.input
+            }
+          });
+          enqueue(encoder.encode(`${JSON.stringify(errorMessage)}\n\n`));
+        },
+        onCancel: () => {
           if (!abortController.signal.aborted) {
             abortController.abort();
           }
           result.close();
-        }
+        },
+        onFinally: cleanupAll
       });
 
       return new Response(stream, {

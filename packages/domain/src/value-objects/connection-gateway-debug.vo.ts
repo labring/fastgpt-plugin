@@ -33,6 +33,15 @@ export type ConnectionGatewayPluginDebugCancelPayload = z.infer<
   typeof ConnectionGatewayPluginDebugCancelPayloadSchema
 >;
 
+export function createPluginDebugCancelPayload(
+  reason?: string
+): ConnectionGatewayPluginDebugCancelPayload {
+  return {
+    kind: 'plugin-debug.cancel',
+    ...(reason ? { reason } : {})
+  };
+}
+
 export const ConnectionGatewayPluginDebugResponsePayloadSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('plugin-debug.accepted')

@@ -1,0 +1,90 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import {
+  bindAbortListener,
+  createAbortableByteStream,
+  linkAbortController
+} from './abort';
+
+describe('abort utils', () => {
+  it('bindAbortListener invokes immediately when signal is already aborted', () => {
+    const controller = new AbortController();
+    controller.abort();
+    const onAbort = vi.fn();
+
+    const cleanup = bindAbortListener(controller.signal, onAbort);
+    expect(onAbort).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    expect(onAbort).toHaveBeenCalledTimes(1);
+  });
+
+  it('bindAbortListener invokes once on abort and supports cleanup before abort', () => {
+    const controllerA = new AbortController();
+    const onAbortA = vi.fn();
+    bindAbortListener(controllerA.signal, onAbortA);
+    controllerA.abort();
+    expect(onAbortA).toHaveBeenCalledTimes(1);
+
+    const controllerB = new AbortController();
+    const onAbortB = vi.fn();
+    const cleanup = bindAbortListener(controllerB.signal, onAbortB);
+    cleanup();
+    controllerB.abort();
+    expect(onAbortB).not.toHaveBeenCalled();
+  });
+
+  it('linkAbortController forwards abort reason and unsubscribes on cleanup', () => {
+    const source = new AbortController();
+    const target = new AbortController();
+    linkAbortController(source.signal, target);
+
+    const reason = new Error('upstream stopped');
+    source.abort(reason);
+    expect(target.signal.aborted).toBe(true);
+    expect(target.signal.reason).toBe(reason);
+
+    const source2 = new AbortController();
+    const target2 = new AbortController();
+    const cleanup = linkAbortController(source2.signal, target2);
+    cleanup();
+    source2.abort();
+    expect(target2.signal.aborted).toBe(false);
+  });
+
+  it('createAbortableByteStream errors cleanly without double-closing the controller', async () => {
+    const controller = new AbortController();
+    const onFinally = vi.fn();
+
+    const stream = createAbortableByteStream({
+      signal: controller.signal,
+      start: async () => {
+        throw new Error('upstream failed');
+      },
+      onFinally
+    });
+
+    const reader = stream.getReader();
+    await expect(reader.read()).rejects.toThrow('upstream failed');
+    expect(onFinally).toHaveBeenCalledTimes(1);
+  });
+
+  it('createAbortableByteStream runs onCancel and onFinally when cancelled', async () => {
+    const controller = new AbortController();
+    const onCancel = vi.fn();
+    const onFinally = vi.fn();
+
+    const stream = createAbortableByteStream({
+      signal: controller.signal,
+      start: async () => {
+        await new Promise<void>(() => {});
+      },
+      onCancel,
+      onFinally
+    });
+
+    await stream.cancel();
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onFinally).toHaveBeenCalledTimes(1);
+  });
+});

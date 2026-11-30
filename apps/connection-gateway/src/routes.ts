@@ -14,12 +14,13 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import z from 'zod';
 
 import type { ConnectionGatewaySessionStatusView } from '@domain/value-objects/connection-gateway.vo';
+import { createPluginDebugCancelPayload } from '@domain/value-objects/connection-gateway-debug.vo';
 import { RegisteredError } from '@domain/value-objects/error.vo';
 import { gatewayEnv } from '@infrastructure/env';
 import { createBearerHonoAuthMiddleware } from '@infrastructure/hono/middleware/auth';
 import { loggerHonoMiddleware } from '@infrastructure/hono/middleware/logger';
 import { createOpenAPIHono, createRoute, R } from '@infrastructure/hono/utils/response';
-import { bindAbortListener } from '@shared/utils/abort';
+import { bindAbortListener, createAbortableByteStream } from '@shared/utils/abort';
 
 import type { ConnectionGatewayDeps } from './deps';
 
@@ -159,7 +160,6 @@ export function createConnectionGatewayApp(
         const abortController = new AbortController();
         let completed = false;
         let cancelPublished = false;
-        let streamClosed = false;
 
         const { requestId, responses } = await deps.service.publishRequestAndWait({
           sessionId,
@@ -176,14 +176,12 @@ export function createConnectionGatewayApp(
             return;
           }
           cancelPublished = true;
-          if (typeof deps.service.cancelRequest === 'function') {
-            void deps.service.cancelRequest({
-              sessionId,
-              envelope: body.envelope,
-              requestId,
-              reason: 'client_aborted'
-            });
-          }
+          void deps.service.cancelRequest({
+            sessionId,
+            envelope: body.envelope,
+            requestId,
+            payload: createPluginDebugCancelPayload('client_aborted')
+          });
         };
 
         const cleanupAbortListener = bindAbortListener(requestSignal, triggerCancel);
@@ -191,35 +189,21 @@ export function createConnectionGatewayApp(
         const encoder = new TextEncoder();
 
         return new Response(
-          new ReadableStream<Uint8Array>({
-            start: async (controller) => {
-              try {
-                for await (const envelope of responses) {
-                  if (streamClosed || abortController.signal.aborted) {
-                    return;
-                  }
-                  controller.enqueue(encoder.encode(`${JSON.stringify(envelope)}\n`));
+          createAbortableByteStream({
+            signal: abortController.signal,
+            start: async ({ enqueue, isClosed }) => {
+              for await (const envelope of responses) {
+                if (isClosed()) {
+                  return;
                 }
-                if (!abortController.signal.aborted) {
-                  completed = true;
-                }
-              } catch (error) {
-                if (!streamClosed && !abortController.signal.aborted) {
-                  controller.error(error);
-                }
-              } finally {
-                cleanupAbortListener();
-                if (!streamClosed) {
-                  streamClosed = true;
-                  controller.close();
-                }
+                enqueue(encoder.encode(`${JSON.stringify(envelope)}\n`));
+              }
+              if (!abortController.signal.aborted) {
+                completed = true;
               }
             },
-            cancel: () => {
-              streamClosed = true;
-              cleanupAbortListener();
-              triggerCancel();
-            }
+            onCancel: triggerCancel,
+            onFinally: cleanupAbortListener
           }),
           {
             status: 200,

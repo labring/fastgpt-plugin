@@ -416,4 +416,68 @@ describe('ConnectionGatewayService', () => {
       code: 'connection_gateway.capability_denied'
     });
   });
+
+  it('publishes cancel event payload via cancelRequest and ignores closed sessions', async () => {
+    const { service, token } = makeService();
+    const session = await service.bindConnection({
+      token: await signDebugToken(token),
+      now
+    });
+    const request = makeEnvelope(session.id, session.generation);
+
+    await service.cancelRequest({
+      sessionId: session.id,
+      envelope: request,
+      requestId: request.requestId!,
+      payload: { kind: 'plugin-debug.cancel', reason: 'client_aborted' }
+    });
+
+    const messages = await service.readSessionRequests({
+      sessionId: session.id,
+      afterId: '0-0',
+      blockMs: 10
+    });
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.envelope).toMatchObject({
+      type: 'event',
+      requestId: request.requestId,
+      payload: {
+        kind: 'plugin-debug.cancel',
+        reason: 'client_aborted'
+      }
+    });
+
+    await service.closeSession(session.id, 'done');
+    await expect(
+      service.cancelRequest({
+        sessionId: session.id,
+        envelope: request,
+        requestId: request.requestId!,
+        payload: { kind: 'plugin-debug.cancel', reason: 'client_aborted' }
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('exits publishRequestAndWait reply iterator immediately when signal aborts', async () => {
+    const { service, token } = makeService();
+    const session = await service.bindConnection({
+      token: await signDebugToken(token),
+      now
+    });
+    const request = makeEnvelope(session.id, session.generation);
+    const controller = new AbortController();
+
+    const { responses } = await service.publishRequestAndWait({
+      sessionId: session.id,
+      envelope: request,
+      timeoutMs: 10_000,
+      signal: controller.signal
+    });
+
+    const iterator = responses[Symbol.asyncIterator]();
+    const nextPromise = iterator.next();
+    controller.abort();
+
+    await expect(nextPromise).resolves.toMatchObject({ done: true });
+  });
 });

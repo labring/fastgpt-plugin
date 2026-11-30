@@ -11,6 +11,7 @@ import {
   type ConnectionGatewaySessionStatusView,
 } from '@domain/value-objects/connection-gateway.vo';
 import { createError } from '@domain/value-objects/error.vo';
+import { bindAbortListener } from '@shared/utils/abort';
 
 import { ErrorCode } from '../errors/error.registry';
 
@@ -190,7 +191,7 @@ export class ConnectionGatewayService {
     sessionId: string;
     envelope: ConnectionGatewayEnvelope;
     requestId: string;
-    reason?: string;
+    payload: unknown;
   }): Promise<void> {
     try {
       await this.publishRequest({
@@ -205,10 +206,7 @@ export class ConnectionGatewayService {
           capability: input.envelope.capability,
           ...(input.envelope.traceId ? { traceId: input.envelope.traceId } : {}),
           createdAt: Date.now(),
-          payload: {
-            kind: 'plugin-debug.cancel',
-            ...(input.reason ? { reason: input.reason } : {})
-          }
+          payload: input.payload
         }
       });
     } catch {
@@ -478,31 +476,37 @@ function readMailboxWithAbort<T>(
   if (!signal) {
     return readPromise;
   }
-  if (signal.aborted) {
-    void readPromise.catch(() => {});
-    return Promise.resolve(null);
-  }
 
   return new Promise<T | null>((resolve, reject) => {
-    const onAbort = () => {
-      void readPromise.catch(() => {});
-      resolve(null);
+    let settled = false;
+    const finish = (cb: () => void) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanupAbort();
+      cb();
     };
 
-    signal.addEventListener('abort', onAbort, { once: true });
+    const cleanupAbort = bindAbortListener(signal, () => {
+      void readPromise.catch(() => {});
+      finish(() => resolve(null));
+    });
+
+    if (settled) {
+      return;
+    }
+
     readPromise.then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener('abort', onAbort);
-        if (signal.aborted) {
-          resolve(null);
-          return;
-        }
-        reject(error);
-      }
+      (value) => finish(() => resolve(value)),
+      (error) =>
+        finish(() => {
+          if (signal.aborted) {
+            resolve(null);
+            return;
+          }
+          reject(error);
+        })
     );
   });
 }

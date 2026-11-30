@@ -33,3 +33,69 @@ export function linkAbortController(
     }
   });
 }
+
+/**
+ * 创建支持 AbortSignal 与消费者 cancel 的字节流，统一防护重复关闭及错误后误调 close。
+ */
+export function createAbortableByteStream(options: {
+  signal: AbortSignal;
+  start: (ctx: {
+    enqueue: (chunk: Uint8Array) => void;
+    isClosed: () => boolean;
+  }) => Promise<void>;
+  onError?: (
+    error: unknown,
+    ctx: {
+      enqueue: (chunk: Uint8Array) => void;
+      error: (err: unknown) => void;
+    }
+  ) => void;
+  onCancel?: () => void;
+  onFinally?: () => void;
+}): ReadableStream<Uint8Array> {
+  let closed = false;
+
+  const isClosed = () => closed || options.signal.aborted;
+
+  return new ReadableStream<Uint8Array>({
+    start: async (controller) => {
+      const enqueue = (chunk: Uint8Array) => {
+        if (isClosed()) {
+          return;
+        }
+        controller.enqueue(chunk);
+      };
+
+      const fail = (err: unknown) => {
+        if (closed) {
+          return;
+        }
+        closed = true;
+        controller.error(err);
+      };
+
+      try {
+        await options.start({ enqueue, isClosed });
+      } catch (err) {
+        if (!isClosed()) {
+          if (options.onError) {
+            options.onError(err, { enqueue, error: fail });
+          } else {
+            fail(err);
+          }
+        }
+      } finally {
+        options.onFinally?.();
+        if (!closed) {
+          closed = true;
+          controller.close();
+        }
+      }
+    },
+    cancel: () => {
+      closed = true;
+      options.onFinally?.();
+      options.onCancel?.();
+    }
+  });
+}

@@ -18,7 +18,7 @@ import { makePluginDebugSessionSource } from '@domain/value-objects/plugin-debug
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
-import { linkAbortController } from '@shared/utils/abort';
+import { bindAbortListener, linkAbortController } from '@shared/utils/abort';
 
 export type ConnectionGatewayDebugRuntimeManagerOptions = {
   enabled: boolean;
@@ -372,15 +372,9 @@ async function* readNdjsonEnvelopes(
   const decoder = new TextDecoder();
   let buffer = '';
 
-  const onAbort = () => {
+  const cleanupAbort = bindAbortListener(signal, () => {
     void reader.cancel().catch(() => {});
-  };
-
-  if (signal?.aborted) {
-    onAbort();
-    return;
-  }
-  signal?.addEventListener('abort', onAbort, { once: true });
+  });
 
   try {
     while (true) {
@@ -417,7 +411,7 @@ async function* readNdjsonEnvelopes(
       }
     }
   } finally {
-    signal?.removeEventListener('abort', onAbort);
+    cleanupAbort();
     reader.releaseLock();
   }
 }

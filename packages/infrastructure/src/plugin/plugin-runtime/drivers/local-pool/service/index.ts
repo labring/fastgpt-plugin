@@ -18,7 +18,7 @@ import type {
 import { LocalPoolServiceConfigSchema } from '../types';
 
 import { PodFleet } from './pod-fleet';
-import { createAbortError, createServiceRequest } from './request';
+import { createAbortError, createServiceRequest, isQueueFullError } from './request';
 import { RequestQueue } from './request-queue';
 import { ServiceStats } from './stats';
 import type { ServiceRequest } from './types';
@@ -653,7 +653,7 @@ function toError(error: unknown): Error {
 }
 
 function getQueueEnqueueFailureKind(error: unknown): RuntimeFailureKind {
-  if (error instanceof Error && error.message === 'Queue is full') {
+  if (isQueueFullError(error)) {
     return 'queue_overflow';
   }
   return getRuntimeFailureKind(error);
@@ -669,7 +669,7 @@ function getRuntimeFailureKind(error: unknown): RuntimeFailureKind {
     return 'pod_invoke_error';
   }
 
-  if (error.message === 'Queue is full') {
+  if (isQueueFullError(error)) {
     return 'queue_overflow';
   }
 
