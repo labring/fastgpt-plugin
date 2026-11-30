@@ -485,9 +485,14 @@ function readMailboxWithAbort<T>(
   if (!signal) {
     return readPromise;
   }
+  if (signal.aborted) {
+    void readPromise.catch(() => {});
+    return Promise.resolve(null);
+  }
 
   return new Promise<T | null>((resolve, reject) => {
     let settled = false;
+    let cleanupAbort: () => void = () => {};
     const finish = (cb: () => void) => {
       if (settled) {
         return;
@@ -497,7 +502,7 @@ function readMailboxWithAbort<T>(
       cb();
     };
 
-    const cleanupAbort = bindAbortListener(signal, () => {
+    cleanupAbort = bindAbortListener(signal, () => {
       void readPromise.catch(() => {});
       finish(() => resolve(null));
     });

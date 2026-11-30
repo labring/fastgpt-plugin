@@ -147,7 +147,10 @@ export function createConnectionGatewayApp(
         404: errorResponse(),
         409: errorResponse(),
         413: errorResponse(),
-        429: errorResponse()
+        429: errorResponse(),
+        499: {
+          description: 'Client closed request before streaming began'
+        }
       }
     }),
     async (c) => {
@@ -156,7 +159,7 @@ export function createConnectionGatewayApp(
         const body = ConnectionGatewayStreamRequestDTOSchema.parse(c.req.valid('json'));
         const requestSignal = c.req.raw.signal;
         if (requestSignal?.aborted) {
-          return new Response(null, { status: 499 });
+          return createClientClosedResponse();
         }
 
         const abortController = new AbortController();
@@ -165,9 +168,7 @@ export function createConnectionGatewayApp(
         let activeRequestId: string | undefined;
 
         const triggerCancel = () => {
-          if (!abortController.signal.aborted) {
-            abortController.abort(requestSignal?.reason);
-          }
+          abortController.abort(requestSignal?.reason);
           if (completed || cancelPublished || !activeRequestId) {
             return;
           }
@@ -197,7 +198,7 @@ export function createConnectionGatewayApp(
         } catch (error) {
           cleanupAbortListener();
           if (abortController.signal.aborted) {
-            return new Response(null, { status: 499 });
+            return createClientClosedResponse();
           }
           throw error;
         }
@@ -205,7 +206,7 @@ export function createConnectionGatewayApp(
         if (abortController.signal.aborted) {
           cleanupAbortListener();
           triggerCancel();
-          return new Response(null, { status: 499 });
+          return createClientClosedResponse();
         }
 
         const encoder = new TextEncoder();
@@ -399,6 +400,10 @@ function errorResponse() {
       }
     }
   };
+}
+
+function createClientClosedResponse(): Response {
+  return new Response(null, { status: 499 });
 }
 
 function normalizeError(error: unknown): Error {

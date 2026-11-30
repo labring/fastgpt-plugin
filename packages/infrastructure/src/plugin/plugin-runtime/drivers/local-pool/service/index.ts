@@ -71,13 +71,11 @@ export class PluginService {
       maxSize: () => this.config.maxQueueSize,
       timeoutMs: () => this.config.queueTimeout,
       onTimeout: (request, error) => {
-        this.stats.recordFailed();
-        this.recordRequestFailed(request, error, 'queue_timeout');
+        this.recordRequestFailure(request, error, 'queue_timeout');
         this.cleanupInvokeSession(request.options?.invocationId);
       },
       onAbort: (request, error) => {
-        this.stats.recordFailed();
-        this.recordRequestFailed(request, error, getRuntimeFailureKind(error));
+        this.recordRequestFailure(request, error);
         this.cleanupInvokeSession(request.options?.invocationId);
       }
     });
@@ -397,8 +395,7 @@ export class PluginService {
     if (signal?.aborted) {
       const abortError = createAbortError(signal.reason);
       handlePreStreamAbort();
-      this.stats.recordFailed();
-      this.recordRequestFailed(request, abortError, getRuntimeFailureKind(abortError));
+      this.recordRequestFailure(request, abortError);
       request.reject(abortError);
       this.releasePod(pod);
       return;
@@ -571,8 +568,7 @@ export class PluginService {
         if (!cleanup()) {
           return;
         }
-        this.stats.recordFailed();
-        this.recordRequestFailed(request, error, getRuntimeFailureKind(error));
+        this.recordRequestFailure(request, error);
       });
 
     result.onClose(() => {
@@ -580,9 +576,7 @@ export class PluginService {
         return;
       }
       if (signal?.aborted) {
-        const abortError = createAbortError(signal.reason);
-        this.stats.recordFailed();
-        this.recordRequestFailed(request, abortError, getRuntimeFailureKind(abortError));
+        this.recordRequestFailure(request, createAbortError(signal.reason));
         return;
       }
       this.recordRequestCompleted(request);
@@ -608,6 +602,15 @@ export class PluginService {
       result.fail(error);
     }, remainingMs);
     timeout.unref?.();
+  }
+
+  private recordRequestFailure(
+    request: ServiceRequest,
+    error: Error,
+    failureKind: RuntimeFailureKind = getRuntimeFailureKind(error)
+  ): void {
+    this.stats.recordFailed();
+    this.recordRequestFailed(request, error, failureKind);
   }
 
   private cleanupInvokeSession(invocationId?: string): void {

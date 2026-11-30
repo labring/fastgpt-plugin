@@ -22,14 +22,15 @@ function makeService(overrides: { maxSessionsPerSubject?: number } = {}) {
     slowConsumerBufferBytes: 4096
   };
   const metrics = new InMemoryConnectionGatewayMetrics('node-a', limits);
+  const mailbox = new InMemoryConnectionGatewayMailbox();
 
   return {
     token: new HmacConnectionGatewayToken('secret'),
-    mailbox: new InMemoryConnectionGatewayMailbox(),
+    mailbox,
     service: new ConnectionGatewayService({
       tokenVerifier: new HmacConnectionGatewayToken('secret'),
       sessionRegistry: new InMemoryConnectionGatewaySessionRegistry(),
-      mailbox: new InMemoryConnectionGatewayMailbox(),
+      mailbox,
       metrics,
       limiter: new ConnectionGatewayResourceLimiter(limits),
       options: {
@@ -479,5 +480,31 @@ describe('ConnectionGatewayService', () => {
     controller.abort();
 
     await expect(nextPromise).resolves.toMatchObject({ done: true });
+  });
+
+  it('exits reply iterator cleanly without TDZ error when signal aborts synchronously during mailbox.read', async () => {
+    const controller = new AbortController();
+    const { service, token, mailbox } = makeService();
+    const session = await service.bindConnection({
+      token: await signDebugToken(token),
+      now
+    });
+    const request = makeEnvelope(session.id, session.generation);
+
+    const originalRead = mailbox.read.bind(mailbox);
+    mailbox.read = (input) => {
+      controller.abort();
+      return originalRead(input);
+    };
+
+    const { responses } = await service.publishRequestAndWait({
+      sessionId: session.id,
+      envelope: request,
+      timeoutMs: 10_000,
+      signal: controller.signal
+    });
+
+    const iterator = responses[Symbol.asyncIterator]();
+    await expect(iterator.next()).resolves.toMatchObject({ done: true });
   });
 });

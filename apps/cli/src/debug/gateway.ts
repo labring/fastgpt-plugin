@@ -384,9 +384,7 @@ async function handleGatewayEnvelope({
 
   const abortController = new AbortController();
   const cancelRequest = () => {
-    if (!abortController.signal.aborted) {
-      abortController.abort();
-    }
+    abortController.abort();
     target.invokeBridge?.release(traceId);
   };
   activeRequests.set(requestId, cancelRequest);
