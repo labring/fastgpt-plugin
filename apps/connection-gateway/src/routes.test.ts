@@ -171,4 +171,71 @@ describe('connection gateway routes', () => {
       }
     });
   });
+
+  it('publishes cancelRequest and aborts wait signal when requests:stream consumer disconnects', async () => {
+    let waitSignal: AbortSignal | undefined;
+    const cancelRequest = vi.fn(async () => undefined);
+    const publishRequestAndWait = vi.fn(async (input: { signal?: AbortSignal }) => {
+      waitSignal = input.signal;
+      return {
+        requestId: 'req-cancel-1',
+        responses: {
+          [Symbol.asyncIterator]: () => ({
+            next: async () => {
+              await new Promise<void>((resolve) => {
+                input.signal?.addEventListener('abort', () => resolve(), { once: true });
+              });
+              return { done: true as const, value: undefined };
+            }
+          })
+        }
+      };
+    });
+
+    const app = createConnectionGatewayApp({
+      nodeId: 'node-a',
+      service: {
+        publishRequestAndWait,
+        cancelRequest
+      } as never,
+      isSessionConnected: vi.fn(() => true),
+      disconnectSession: vi.fn(() => false)
+    });
+
+    const response = await app.request('/internal/sessions/session-1/requests:stream', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer token',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        timeoutMs: 5_000,
+        envelope: {
+          protocol: 'connection-gateway.v1',
+          sessionId: 'session-1',
+          generation: 0,
+          requestId: 'req-cancel-1',
+          type: 'request',
+          consumerType: 'plugin-debug',
+          capability: 'invoke',
+          createdAt: Date.now(),
+          payload: { kind: 'plugin-debug.run' }
+        }
+      })
+    });
+
+    expect(response.status).toBe(200);
+    expect(waitSignal?.aborted).toBe(false);
+
+    await response.body?.cancel();
+
+    expect(waitSignal?.aborted).toBe(true);
+    expect(cancelRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: 'session-1',
+        requestId: 'req-cancel-1',
+        reason: 'client_aborted'
+      })
+    );
+  });
 });

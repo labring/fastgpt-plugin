@@ -813,4 +813,88 @@ describe('PluginService', () => {
     expect(service.getMetrics().pods.total).toBe(0);
     expect(podMock.pods[0].killedWith).toBe('SIGTERM');
   });
+
+  it('rejects a queued request immediately when its AbortSignal aborts', async () => {
+    let releaseBusy!: () => void;
+    podMock.invokeHandlers.push(
+      () =>
+        new Promise((resolve) => {
+          releaseBusy = () => resolve({ done: true });
+        }),
+      (args) => args.payload
+    );
+
+    const service = createService(
+      makeConfig({
+        minPods: 1,
+        maxPods: 1,
+        maxConcurrentRequestsPerPod: 1
+      })
+    );
+
+    await service.initialize();
+    const busy = service.invoke({
+      eventName: 'run',
+      payload: { block: true },
+      returnStream: false
+    });
+
+    const controller = new AbortController();
+    const queued = service.invoke({
+      eventName: 'run',
+      payload: { value: 2 },
+      returnStream: false,
+      options: {
+        signal: controller.signal
+      }
+    });
+
+    await waitFor(() => expect(service.getMetrics().queueLength).toBe(1));
+    controller.abort();
+
+    await expect(queued).rejects.toMatchObject({ name: 'AbortError' });
+    expect(service.getMetrics().queueLength).toBe(0);
+
+    releaseBusy();
+    await expect(busy).resolves.toEqual({ done: true });
+    await service.destroy();
+  });
+
+  it('releases the pod and closes the stream when a running stream request is aborted', async () => {
+    const activeStream = StreamData.create();
+    podMock.invokeHandlers.push(() => activeStream);
+
+    const service = createService(
+      makeConfig({
+        minPods: 1,
+        maxPods: 1,
+        maxConcurrentRequestsPerPod: 1
+      })
+    );
+
+    await service.initialize();
+    const abortInvocation = vi.fn();
+    podMock.pods[0].abortInvocation = abortInvocation;
+
+    const controller = new AbortController();
+    const stream = await service.invoke<Record<string, never>, unknown, true>({
+      eventName: 'run',
+      payload: {},
+      returnStream: true,
+      options: {
+        invocationId: 'inv-stream-abort',
+        signal: controller.signal
+      }
+    });
+
+    const onClose = vi.fn();
+    stream.onClose(onClose);
+
+    controller.abort();
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(abortInvocation).toHaveBeenCalledWith('inv-stream-abort');
+    expect(podMock.pods[0].activeRequests).toBe(0);
+    await service.destroy();
+  });
 });

@@ -1,6 +1,6 @@
 import type { InvokeOptions } from '../types';
 
-import { createServiceRequest } from './request';
+import { createAbortError, createServiceRequest } from './request';
 import type { ServiceRequest, ServiceRequestInput } from './types';
 
 const DEFAULT_QUEUE_TIMEOUT_MS = 30_000;
@@ -20,7 +20,15 @@ export class RequestQueue {
     return this.requests.length;
   }
 
-  enqueue(input: ServiceRequestInput): Promise<unknown> {
+  enqueue(
+    input: ServiceRequestInput,
+    onAbort?: (request: ServiceRequest, error: Error) => void
+  ): Promise<unknown> {
+    const signal = input.options?.signal;
+    if (signal?.aborted) {
+      throw createAbortError(signal.reason);
+    }
+
     if (this.requests.length >= this.options.maxSize()) {
       throw new Error('Queue is full');
     }
@@ -31,15 +39,15 @@ export class RequestQueue {
     });
 
     this.armTimeout(request);
+    this.armAbort(request, onAbort);
     this.insertByPriority(request);
     return promise;
   }
 
   shift(): ServiceRequest | undefined {
     const request = this.requests.shift();
-    if (request?.timeout) {
-      clearTimeout(request.timeout);
-      request.timeout = undefined;
+    if (request) {
+      this.clearQueuedGuards(request);
     }
     return request;
   }
@@ -47,20 +55,26 @@ export class RequestQueue {
   drain(): ServiceRequest[] {
     const requests = this.requests.splice(0);
     for (const request of requests) {
-      if (request.timeout) {
-        clearTimeout(request.timeout);
-        request.timeout = undefined;
-      }
+      this.clearQueuedGuards(request);
     }
     return requests;
   }
 
-  append(request: ServiceRequest): void {
+  append(
+    request: ServiceRequest,
+    onAbort?: (request: ServiceRequest, error: Error) => void
+  ): void {
+    const signal = request.options?.signal;
+    if (signal?.aborted) {
+      throw createAbortError(signal.reason);
+    }
+
     if (this.requests.length >= this.options.maxSize()) {
       throw new Error('Queue is full');
     }
 
     this.armTimeout(request);
+    this.armAbort(request, onAbort);
     this.insertByPriority(request);
   }
 
@@ -91,6 +105,50 @@ export class RequestQueue {
     this.requests.splice(insertIndex, 0, request);
   }
 
+  private readonly abortCleanups = new Map<string, () => void>();
+
+  private clearQueuedGuards(request: ServiceRequest): void {
+    if (request.timeout) {
+      clearTimeout(request.timeout);
+      request.timeout = undefined;
+    }
+    const cleanupAbort = this.abortCleanups.get(request.requestId);
+    if (cleanupAbort) {
+      this.abortCleanups.delete(request.requestId);
+      cleanupAbort();
+    }
+  }
+
+  private armAbort(
+    request: ServiceRequest,
+    onAbort?: (request: ServiceRequest, error: Error) => void
+  ): void {
+    const signal = request.options?.signal;
+    if (!signal) {
+      return;
+    }
+
+    const handleAbort = () => {
+      if (!this.remove(request.requestId)) {
+        return;
+      }
+
+      const error = createAbortError(signal.reason);
+      onAbort?.(request, error);
+      request.reject(error);
+    };
+
+    if (signal.aborted) {
+      queueMicrotask(handleAbort);
+      return;
+    }
+
+    signal.addEventListener('abort', handleAbort, { once: true });
+    this.abortCleanups.set(request.requestId, () => {
+      signal.removeEventListener('abort', handleAbort);
+    });
+  }
+
   private remove(requestId: string): boolean {
     const index = this.requests.findIndex((request) => request.requestId === requestId);
     if (index < 0) {
@@ -98,9 +156,8 @@ export class RequestQueue {
     }
 
     const [request] = this.requests.splice(index, 1);
-    if (request?.timeout) {
-      clearTimeout(request.timeout);
-      request.timeout = undefined;
+    if (request) {
+      this.clearQueuedGuards(request);
     }
     return true;
   }

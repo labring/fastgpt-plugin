@@ -159,7 +159,8 @@ export async function runDebugPlugin({
   input,
   secrets,
   systemVar,
-  traceId
+  traceId,
+  signal
 }: {
   runtime: LocalDebugRuntime;
   snapshot: DebugPluginSnapshot;
@@ -169,6 +170,7 @@ export async function runDebugPlugin({
   secrets?: Record<string, unknown>;
   systemVar?: Partial<SystemVarType>;
   traceId?: string;
+  signal?: AbortSignal;
 }): Promise<DebugPluginRunResult> {
   const targetTool = snapshot.type === 'tool' ? pickTargetTool(snapshot, toolId) : undefined;
   const mergedSystemVar = createDebugSystemVar(snapshot, targetTool?.id ?? '', systemVar);
@@ -208,17 +210,35 @@ export async function runDebugPlugin({
   let finalResponse: Record<string, unknown> | undefined;
   let finalError: string | undefined;
 
-  await response.output.stream.consume(async (chunk) => {
-    const parsed = PluginStreamMessageSchema.parse(chunk);
-    streamMessages.push(parsed);
+  const onAbort = () => {
+    response.output?.stream.close();
+  };
 
-    if (parsed.type === 'response') {
-      finalResponse = parsed.data;
-    }
-    if (parsed.type === 'error') {
-      finalError = parsed.data;
-    }
-  });
+  if (signal?.aborted) {
+    onAbort();
+  } else {
+    signal?.addEventListener('abort', onAbort, { once: true });
+  }
+
+  try {
+    await response.output.stream.consume(async (chunk) => {
+      if (signal?.aborted) {
+        return;
+      }
+
+      const parsed = PluginStreamMessageSchema.parse(chunk);
+      streamMessages.push(parsed);
+
+      if (parsed.type === 'response') {
+        finalResponse = parsed.data;
+      }
+      if (parsed.type === 'error') {
+        finalError = parsed.data;
+      }
+    });
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
 
   return {
     systemVar: mergedSystemVar,

@@ -125,16 +125,61 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
     async (c) => {
       const encoder = new TextEncoder();
       const body = c.req.valid('json');
+      const abortController = new AbortController();
+      const requestSignal = c.req.raw.signal;
+      let streamClosed = false;
+
+      const onRequestAbort = () => {
+        if (!abortController.signal.aborted) {
+          abortController.abort(requestSignal?.reason);
+        }
+      };
+
+      if (requestSignal?.aborted) {
+        onRequestAbort();
+      } else {
+        requestSignal?.addEventListener('abort', onRequestAbort, { once: true });
+      }
+
+      const cleanupAbortListener = () => {
+        requestSignal?.removeEventListener('abort', onRequestAbort);
+      };
+
       const uc = makeToolRunUC(deps);
-      const [result, err] = await uc(body);
+      const [result, err] = await uc(body, { signal: abortController.signal });
       if (err) {
+        cleanupAbortListener();
         return R.fail(c, 400, err.error);
       }
 
+      const onStreamAbort = () => {
+        result.close();
+      };
+      if (abortController.signal.aborted) {
+        onStreamAbort();
+      } else {
+        abortController.signal.addEventListener('abort', onStreamAbort, { once: true });
+      }
+
+      const cleanupAll = () => {
+        cleanupAbortListener();
+        abortController.signal.removeEventListener('abort', onStreamAbort);
+      };
+
       const stream = new ReadableStream<Uint8Array>({
         start: async (controller) => {
+          const safeEnqueue = (chunk: Uint8Array) => {
+            if (streamClosed || abortController.signal.aborted) {
+              return;
+            }
+            controller.enqueue(chunk);
+          };
+
           try {
             await result.consume(async (message) => {
+              if (streamClosed || abortController.signal.aborted) {
+                return;
+              }
               if (message.type === 'error') {
                 deps.logger.debug('Tool Returned Error', {
                   message: message.data,
@@ -147,30 +192,41 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
                   }
                 });
               }
-              controller.enqueue(encoder.encode(`${JSON.stringify(message)}\n\n`));
+              safeEnqueue(encoder.encode(`${JSON.stringify(message)}\n\n`));
             });
           } catch (streamErr) {
-            const errorMessage: PluginStreamMessageType = {
-              type: 'error',
-              data: getErrText(streamErr, 'Tool stream failed')
-            };
-            deps.logger.error('Tool Stream Consume Error', {
-              code: ErrorCode.pluginInvokeFailed,
-              error: streamErr,
-              data: {
-                pluginId: body.pluginId,
-                source: body.source ?? 'system',
-                ...(body.version ? { version: body.version } : {}),
-                ...(body.childId ? { childId: body.childId } : {}),
-                input: body.input
-              }
-            });
-            controller.enqueue(encoder.encode(`${JSON.stringify(errorMessage)}\n\n`));
+            if (!streamClosed && !abortController.signal.aborted) {
+              const errorMessage: PluginStreamMessageType = {
+                type: 'error',
+                data: getErrText(streamErr, 'Tool stream failed')
+              };
+              deps.logger.error('Tool Stream Consume Error', {
+                code: ErrorCode.pluginInvokeFailed,
+                error: streamErr,
+                data: {
+                  pluginId: body.pluginId,
+                  source: body.source ?? 'system',
+                  ...(body.version ? { version: body.version } : {}),
+                  ...(body.childId ? { childId: body.childId } : {}),
+                  input: body.input
+                }
+              });
+              safeEnqueue(encoder.encode(`${JSON.stringify(errorMessage)}\n\n`));
+            }
           } finally {
-            controller.close();
+            cleanupAll();
+            if (!streamClosed) {
+              streamClosed = true;
+              controller.close();
+            }
           }
         },
         cancel: () => {
+          streamClosed = true;
+          cleanupAll();
+          if (!abortController.signal.aborted) {
+            abortController.abort();
+          }
           result.close();
         }
       });

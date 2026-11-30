@@ -196,6 +196,78 @@ describe('ConnectionGatewayDebugRuntimeManager', () => {
     });
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('aborts the gateway stream fetch when options.signal aborts', async () => {
+    let streamFetchSignal: AbortSignal | undefined;
+    const controller = new AbortController();
+
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        jsonResponse({
+          data: {
+            session: {
+              id: 'session-abort',
+              consumerType: 'plugin-debug',
+              generation: 0,
+              status: 'connected'
+            },
+            ownerAlive: true
+          }
+        })
+      )
+      .mockImplementationOnce(async (_url, init) => {
+        streamFetchSignal = init?.signal ?? undefined;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start() {}
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/x-ndjson' }
+          }
+        );
+      });
+
+    const manager = new ConnectionGatewayDebugRuntimeManager({
+      enabled: true,
+      baseUrl: 'http://gateway.local',
+      authToken: 'token',
+      requestTimeoutMs: 5_000
+    });
+
+    const [stream, err] = await manager.invoke<PluginStreamMessageType, true>({
+      uniqueId: {
+        pluginId: 'getTime',
+        version: '1.0.0',
+        etag: 'debug'
+      },
+      eventName: 'run',
+      payload: {},
+      returnStream: true,
+      options: {
+        invocationId: 'invoke-abort',
+        signal: controller.signal,
+        debug: {
+          tmbId: 'tmb-1'
+        }
+      }
+    });
+
+    expect(err).toBeNull();
+    await vi.waitFor(() => {
+      expect(streamFetchSignal).toBeDefined();
+    });
+    expect(streamFetchSignal?.aborted).toBe(false);
+
+    controller.abort();
+
+    expect(streamFetchSignal?.aborted).toBe(true);
+    const messages: PluginStreamMessageType[] = [];
+    await stream!.consume((msg) => {
+      messages.push(msg);
+    });
+    expect(messages).toEqual([]);
+  });
 });
 
 function jsonResponse(payload: unknown): Response {

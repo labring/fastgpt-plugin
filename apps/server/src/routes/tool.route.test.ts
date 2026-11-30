@@ -59,6 +59,40 @@ describe('tool route', () => {
       })
     );
   });
+
+  it('aborts tool execution signal and closes stream when the response stream is cancelled', async () => {
+    const stream = StreamData.create<PluginStreamMessageType>();
+    let capturedSignal: AbortSignal | undefined;
+    const onClose = vi.fn();
+    stream.onClose(onClose);
+
+    const run = vi.fn().mockImplementation(async (_input, options?: { signal?: AbortSignal }) => {
+      capturedSignal = options?.signal;
+      return [stream, null];
+    });
+
+    const logger = createLogger();
+    const app = makeToolRoute({
+      logger,
+      toolManager: createToolManager(run)
+    });
+
+    const response = await app.request('/tool/runStream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(createToolInput())
+    });
+
+    expect(response.status).toBe(200);
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await response.body?.cancel();
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
 });
 
 function createToolInput() {

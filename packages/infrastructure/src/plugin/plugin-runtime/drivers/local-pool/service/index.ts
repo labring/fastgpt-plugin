@@ -17,7 +17,7 @@ import type {
 import { LocalPoolServiceConfigSchema } from '../types';
 
 import { PodFleet } from './pod-fleet';
-import { createServiceRequest } from './request';
+import { createAbortError, createServiceRequest } from './request';
 import { RequestQueue } from './request-queue';
 import { ServiceStats } from './stats';
 import type { ServiceRequest } from './types';
@@ -111,6 +111,10 @@ export class PluginService {
     }
 
     this.assertReady();
+    if (options?.signal?.aborted) {
+      throw createAbortError(options.signal.reason);
+    }
+
     this.stats.recordRequest();
 
     const startedAt = Date.now();
@@ -317,7 +321,9 @@ export class PluginService {
 
   private queueAndWait(input: Parameters<typeof createServiceRequest>[0]): Promise<unknown> {
     try {
-      const promise = this.queue.enqueue(input);
+      const promise = this.queue.enqueue(input, (request) => {
+        this.cleanupInvokeSession(request.options?.invocationId);
+      });
       this.processQueue();
       return promise;
     } catch (error) {
@@ -377,6 +383,22 @@ export class PluginService {
 
   private async runRequest(request: ServiceRequest, pod: PluginPod): Promise<void> {
     const executionStartedAt = Date.now();
+    const signal = request.options?.signal;
+    const invocationId = request.options?.invocationId;
+
+    const handlePreStreamAbort = () => {
+      this.cleanupInvokeSession(invocationId);
+      pod.abortInvocation?.(invocationId);
+    };
+
+    if (signal?.aborted) {
+      handlePreStreamAbort();
+      request.reject(createAbortError(signal.reason));
+      this.releasePod(pod);
+      return;
+    }
+
+    signal?.addEventListener('abort', handlePreStreamAbort, { once: true });
 
     try {
       const result = await pod.invoke({
@@ -386,7 +408,9 @@ export class PluginService {
         options: request.options
       });
 
-      // 普通结果可立即释放资源；流式结果需要等 stream end/error 后再释放。
+      signal?.removeEventListener('abort', handlePreStreamAbort);
+
+      // 普通结果可立即释放资源；流式结果需要等 stream end/error/close/abort 后再释放。
       if (result instanceof StreamData) {
         this.bindStreamLifecycle({
           request,
@@ -394,20 +418,24 @@ export class PluginService {
           result,
           executionStartedAt
         });
+        if (signal?.aborted) {
+          result.close();
+        }
         request.resolve(result);
         return;
       }
 
       this.recordRequestCompleted(request);
-      this.cleanupInvokeSession(request.options?.invocationId);
+      this.cleanupInvokeSession(invocationId);
       this.releasePod(pod);
       request.resolve(result);
     } catch (error) {
+      signal?.removeEventListener('abort', handlePreStreamAbort);
       const normalizedError = toError(error);
       this.stats.recordFailed();
       this.recordRequestFailed(request, normalizedError, getRuntimeFailureKind(normalizedError));
       this.releasePod(pod);
-      this.cleanupInvokeSession(request.options?.invocationId);
+      this.cleanupInvokeSession(invocationId);
       request.reject(normalizedError);
     }
   }
@@ -501,6 +529,17 @@ export class PluginService {
   }): void {
     let released = false;
     let timeout: NodeJS.Timeout | undefined;
+    const signal = request.options?.signal;
+    const invocationId = request.options?.invocationId;
+
+    const handleAbort = () => {
+      pod.abortInvocation?.(invocationId);
+      result.close();
+      if (!cleanup()) {
+        return;
+      }
+      this.recordRequestCompleted(request);
+    };
 
     const cleanup = () => {
       if (released) {
@@ -508,11 +547,12 @@ export class PluginService {
       }
 
       released = true;
+      signal?.removeEventListener('abort', handleAbort);
       if (timeout) {
         clearTimeout(timeout);
         timeout = undefined;
       }
-      this.cleanupInvokeSession(request.options?.invocationId);
+      this.cleanupInvokeSession(invocationId);
       pod.completeStreamRequest();
       this.releasePod(pod);
       return true;
@@ -532,6 +572,20 @@ export class PluginService {
         this.stats.recordFailed();
         this.recordRequestFailed(request, error, getRuntimeFailureKind(error));
       });
+
+    result.onClose(() => {
+      pod.abortInvocation?.(invocationId);
+      if (!cleanup()) {
+        return;
+      }
+      this.recordRequestCompleted(request);
+    });
+
+    if (signal?.aborted) {
+      handleAbort();
+    } else {
+      signal?.addEventListener('abort', handleAbort, { once: true });
+    }
 
     if (released) {
       return;
