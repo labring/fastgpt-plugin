@@ -5,6 +5,21 @@ const models: ProviderConfigType = {
   list: [
     {
       type: ModelTypeEnum.llm,
+      model: 'step-5',
+      maxContext: 1000000,
+      maxTokens: 64000,
+      quoteMaxToken: 936000,
+      maxTemperature: 2,
+      vision: true,
+      video: true,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['low', 'medium', 'high', 'xhigh'],
+      toolChoice: true,
+      responseFormatList: ['text', 'json_object', 'json_schema']
+    },
+    {
+      type: ModelTypeEnum.llm,
       model: 'step-3.7-flash',
       maxContext: 256000,
       maxTokens: 8000,
