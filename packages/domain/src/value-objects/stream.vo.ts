@@ -6,6 +6,7 @@ type StreamInitializer<T> = (stream: StreamData<T>) => void;
 export class StreamData<T> {
   private readonly stream: Readable;
   private closed = false;
+  private closeNotified = false;
   private readonly closeListeners = new Set<() => void>();
 
   constructor(initializer?: StreamInitializer<T>) {
@@ -77,7 +78,7 @@ export class StreamData<T> {
   }
 
   onClose(listener: () => void): () => void {
-    if (this.closed || this.stream.destroyed) {
+    if (this.closeNotified) {
       listener();
       return () => {};
     }
@@ -101,6 +102,11 @@ export class StreamData<T> {
   }
 
   private notifyClose(): void {
+    if (this.closeNotified) {
+      return;
+    }
+
+    this.closeNotified = true;
     if (this.closeListeners.size === 0) {
       return;
     }

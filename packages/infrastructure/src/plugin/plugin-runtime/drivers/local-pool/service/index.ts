@@ -5,7 +5,7 @@ import type { PluginInvokeEventNameType } from '@domain/ports/plugin/plugin-runt
 import type { PluginPermissionEnumType } from '@domain/value-objects/permission.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { getRuntimeMetrics, type RuntimeFailureKind } from '@infrastructure/metrics';
-import { bindAbortListener } from '@shared/utils/abort';
+import { bindAbortListener, createAbortError } from '@shared/utils/abort';
 
 import type { PluginPod } from '../pod';
 import type {
@@ -18,7 +18,7 @@ import type {
 import { LocalPoolServiceConfigSchema } from '../types';
 
 import { PodFleet } from './pod-fleet';
-import { createAbortError, createServiceRequest, isQueueFullError } from './request';
+import { createServiceRequest, isQueueFullError } from './request';
 import { RequestQueue } from './request-queue';
 import { ServiceStats } from './stats';
 import type { ServiceRequest } from './types';

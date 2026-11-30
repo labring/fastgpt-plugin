@@ -1,8 +1,8 @@
-import { bindAbortListener } from '@shared/utils/abort';
+import { bindAbortListener, createAbortError } from '@shared/utils/abort';
 
 import type { InvokeOptions } from '../types';
 
-import { createAbortError, createQueueFullError, createServiceRequest } from './request';
+import { createQueueFullError, createServiceRequest } from './request';
 import type { ServiceRequest, ServiceRequestInput } from './types';
 
 const DEFAULT_QUEUE_TIMEOUT_MS = 30_000;

@@ -1,4 +1,19 @@
 /**
+ * 将 AbortSignal.reason 规范化为 Error（若非 Error 则构造成 name='AbortError' 的错误）。
+ */
+export function createAbortError(reason?: unknown): Error {
+  if (reason instanceof Error) {
+    return reason;
+  }
+
+  const error = new Error(
+    typeof reason === 'string' && reason.length > 0 ? reason : 'Request aborted'
+  );
+  error.name = 'AbortError';
+  return error;
+}
+
+/**
  * 绑定 AbortSignal 监听器：若已中止则立即执行一次回调，返回清理函数用于解绑监听。
  */
 export function bindAbortListener(
@@ -47,7 +62,6 @@ export function createAbortableByteStream(options: {
     error: unknown,
     ctx: {
       enqueue: (chunk: Uint8Array) => void;
-      error: (err: unknown) => void;
     }
   ) => void;
   onCancel?: () => void;
@@ -87,7 +101,7 @@ export function createAbortableByteStream(options: {
       } catch (err) {
         if (!isClosed()) {
           if (options.onError) {
-            options.onError(err, { enqueue, error: fail });
+            options.onError(err, { enqueue });
           } else {
             fail(err);
           }

@@ -11,7 +11,7 @@ import {
   type ConnectionGatewaySessionStatusView,
 } from '@domain/value-objects/connection-gateway.vo';
 import { createError } from '@domain/value-objects/error.vo';
-import { bindAbortListener } from '@shared/utils/abort';
+import { bindAbortListener, createAbortError } from '@shared/utils/abort';
 
 import { ErrorCode } from '../errors/error.registry';
 
@@ -171,13 +171,13 @@ export class ConnectionGatewayService {
     const replyMailboxId = this.getReplyMailboxId(input.sessionId, requestId);
 
     if (input.signal?.aborted) {
-      throw createGatewayAbortError(input.signal.reason);
+      throw createAbortError(input.signal.reason);
     }
 
     await this.deps.mailbox.expire(replyMailboxId, this.deps.options.sessionTtlMs);
 
     if (input.signal?.aborted) {
-      throw createGatewayAbortError(input.signal.reason);
+      throw createAbortError(input.signal.reason);
     }
 
     await this.publishRequest({
@@ -476,18 +476,6 @@ export class ConnectionGatewayService {
     });
     this.logs.set(sessionId, logs.slice(-100));
   }
-}
-
-function createGatewayAbortError(reason?: unknown): Error {
-  if (reason instanceof Error) {
-    return reason;
-  }
-
-  const error = new Error(
-    typeof reason === 'string' && reason.length > 0 ? reason : 'Request aborted'
-  );
-  error.name = 'AbortError';
-  return error;
 }
 
 function readMailboxWithAbort<T>(

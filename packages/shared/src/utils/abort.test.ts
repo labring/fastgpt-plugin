@@ -3,10 +3,26 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   bindAbortListener,
   createAbortableByteStream,
+  createAbortError,
   linkAbortController
 } from './abort';
 
 describe('abort utils', () => {
+  it('createAbortError preserves Error instances and wraps string or empty reasons as AbortError', () => {
+    const existing = new Error('custom reason');
+    expect(createAbortError(existing)).toBe(existing);
+
+    const fromString = createAbortError('client disconnected');
+    expect(fromString).toBeInstanceOf(Error);
+    expect(fromString.name).toBe('AbortError');
+    expect(fromString.message).toBe('client disconnected');
+
+    const fallback = createAbortError();
+    expect(fallback).toBeInstanceOf(Error);
+    expect(fallback.name).toBe('AbortError');
+    expect(fallback.message).toBe('Request aborted');
+  });
+
   it('bindAbortListener invokes immediately when signal is already aborted', () => {
     const controller = new AbortController();
     controller.abort();

@@ -14,18 +14,6 @@ export function isQueueFullError(error: unknown): error is QueueFullError {
   return error instanceof Error && (error as { code?: unknown }).code === 'QUEUE_FULL';
 }
 
-export function createAbortError(reason?: unknown): Error {
-  if (reason instanceof Error) {
-    return reason;
-  }
-
-  const error = new Error(
-    typeof reason === 'string' && reason.length > 0 ? reason : 'Request aborted'
-  );
-  error.name = 'AbortError';
-  return error;
-}
-
 export function createServiceRequest(input: ServiceRequestInput): CreatedServiceRequest {
   let resolve!: (value: unknown) => void;
   let reject!: (error: Error) => void;

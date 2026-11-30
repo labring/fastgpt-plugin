@@ -50,4 +50,27 @@ describe('StreamData', () => {
       expect(events).toEqual(['error:boom', 'close']);
     });
   });
+
+  it('keeps onError before onClose when onClose is registered immediately after fail()', async () => {
+    const stream = StreamData.create<string>();
+    const events: string[] = [];
+
+    stream.onError((err) => {
+      events.push(`error:${err.message}`);
+    });
+
+    stream.fail(new Error('boom'));
+    stream.onClose(() => {
+      events.push('close');
+    });
+
+    expect(events).toEqual([]);
+    await vi.waitFor(() => {
+      expect(events).toEqual(['error:boom', 'close']);
+    });
+
+    const lateListener = vi.fn();
+    stream.onClose(lateListener);
+    expect(lateListener).toHaveBeenCalledTimes(1);
+  });
 });
