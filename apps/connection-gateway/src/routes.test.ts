@@ -398,4 +398,58 @@ describe('connection gateway routes', () => {
     expect(publishRequestAndWait).not.toHaveBeenCalled();
     expect(cancelRequest).not.toHaveBeenCalled();
   });
+
+  it('returns 499 and propagates abort signal if client disconnects while publishRequestAndWait is pending', async () => {
+    const controller = new AbortController();
+    let capturedSignal: AbortSignal | undefined;
+    const cancelRequest = vi.fn(async () => undefined);
+    const publishRequestAndWait = vi.fn(async (input: { signal?: AbortSignal }) => {
+      capturedSignal = input.signal;
+      controller.abort();
+      const abortError = new Error('Request aborted');
+      abortError.name = 'AbortError';
+      throw abortError;
+    });
+
+    const app = createConnectionGatewayApp({
+      nodeId: 'node-a',
+      service: {
+        publishRequestAndWait,
+        cancelRequest
+      } as never,
+      isSessionConnected: vi.fn(() => true),
+      disconnectSession: vi.fn(() => false)
+    });
+
+    const response = await app.request('/internal/sessions/session-1/requests:stream', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        Authorization: 'Bearer token',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        timeoutMs: 5_000,
+        cancelPayload: {
+          kind: 'plugin-debug.cancel',
+          reason: 'client_aborted'
+        },
+        envelope: {
+          protocol: 'connection-gateway.v1',
+          sessionId: 'session-1',
+          generation: 0,
+          requestId: 'req-inflight-abort',
+          type: 'request',
+          consumerType: 'plugin-debug',
+          capability: 'invoke',
+          createdAt: Date.now(),
+          payload: { kind: 'plugin-debug.run' }
+        }
+      })
+    });
+
+    expect(response.status).toBe(499);
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(cancelRequest).not.toHaveBeenCalled();
+  });
 });

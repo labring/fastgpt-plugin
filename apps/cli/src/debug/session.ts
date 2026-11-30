@@ -180,13 +180,15 @@ export async function runDebugPlugin({
     throw new Error(`Unsupported plugin type for local debugging: ${snapshot.type}`);
   }
 
+  const createEmptyResult = (): DebugPluginRunResult => ({
+    systemVar: mergedSystemVar,
+    response: undefined,
+    error: undefined,
+    streamMessages: []
+  });
+
   if (signal?.aborted) {
-    return {
-      systemVar: mergedSystemVar,
-      response: undefined,
-      error: undefined,
-      streamMessages: []
-    };
+    return createEmptyResult();
   }
 
   const response = await runtime.invokePlugin<
@@ -222,12 +224,7 @@ export async function runDebugPlugin({
 
   if (signal?.aborted) {
     response.output.stream.close();
-    return {
-      systemVar: mergedSystemVar,
-      response: finalResponse,
-      error: finalError,
-      streamMessages
-    };
+    return createEmptyResult();
   }
 
   const cleanupAbort = bindAbortListener(signal, () => {

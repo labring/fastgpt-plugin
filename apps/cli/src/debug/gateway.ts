@@ -437,21 +437,11 @@ async function handleGatewayEnvelope({
       }
       await sendStreamChunk(socket, session, envelope, message);
     }
-  } catch (error) {
+
     if (abortController.signal.aborted) {
       return;
     }
-    throw error;
-  } finally {
-    activeRequests.delete(requestId);
-    target.invokeBridge?.release(traceId);
-  }
 
-  if (abortController.signal.aborted) {
-    return;
-  }
-
-  try {
     await sendEnvelope(socket, {
       protocol: 'connection-gateway.v1',
       sessionId: session.id,
@@ -472,6 +462,9 @@ async function handleGatewayEnvelope({
       return;
     }
     throw error;
+  } finally {
+    activeRequests.delete(requestId);
+    target.invokeBridge?.release(traceId);
   }
 }
 

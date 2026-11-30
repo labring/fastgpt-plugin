@@ -150,9 +150,11 @@ export class ConnectionGatewayDebugRuntimeManager
             }
           });
 
-          void consumeGatewayResponses(responses, stream, requestAbortController.signal, () => {
-            producerEnded = true;
-          })
+          void consumeGatewayResponses(responses, stream, requestAbortController.signal)
+            .then(() => {
+              producerEnded = true;
+              stream.close();
+            })
             .catch((error) => {
               producerEnded = true;
               if (requestAbortController.signal.aborted) {
@@ -325,13 +327,10 @@ type GatewayStatusResponse = {
 async function consumeGatewayResponses<R>(
   responses: AsyncIterable<ConnectionGatewayEnvelope>,
   stream: StreamData<R>,
-  signal?: AbortSignal,
-  onProducerEnd?: () => void
+  signal?: AbortSignal
 ): Promise<void> {
   for await (const envelope of responses) {
     if (signal?.aborted) {
-      onProducerEnd?.();
-      stream.close();
       return;
     }
 
@@ -357,13 +356,8 @@ async function consumeGatewayResponses<R>(
       throw new Error(frame.message);
     }
 
-    onProducerEnd?.();
-    stream.close();
     return;
   }
-
-  onProducerEnd?.();
-  stream.close();
 }
 
 async function* readNdjsonEnvelopes(

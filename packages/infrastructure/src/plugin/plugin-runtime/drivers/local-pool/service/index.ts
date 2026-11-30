@@ -74,6 +74,11 @@ export class PluginService {
         this.stats.recordFailed();
         this.recordRequestFailed(request, error, 'queue_timeout');
         this.cleanupInvokeSession(request.options?.invocationId);
+      },
+      onAbort: (request, error) => {
+        this.stats.recordFailed();
+        this.recordRequestFailed(request, error, getRuntimeFailureKind(error));
+        this.cleanupInvokeSession(request.options?.invocationId);
       }
     });
   }
@@ -258,9 +263,7 @@ export class PluginService {
     for (const request of requests) {
       try {
         this.stats.recordRequest();
-        this.queue.append(request, (abortedRequest) => {
-          this.cleanupInvokeSession(abortedRequest.options?.invocationId);
-        });
+        this.queue.append(request);
       } catch (error) {
         this.stats.recordFailed();
         this.recordRequestFailed(request, error, getRuntimeFailureKind(error));
@@ -324,9 +327,7 @@ export class PluginService {
 
   private queueAndWait(input: Parameters<typeof createServiceRequest>[0]): Promise<unknown> {
     try {
-      const promise = this.queue.enqueue(input, (request) => {
-        this.cleanupInvokeSession(request.options?.invocationId);
-      });
+      const promise = this.queue.enqueue(input);
       this.processQueue();
       return promise;
     } catch (error) {
@@ -394,8 +395,11 @@ export class PluginService {
     };
 
     if (signal?.aborted) {
+      const abortError = createAbortError(signal.reason);
       handlePreStreamAbort();
-      request.reject(createAbortError(signal.reason));
+      this.stats.recordFailed();
+      this.recordRequestFailed(request, abortError, getRuntimeFailureKind(abortError));
+      request.reject(abortError);
       this.releasePod(pod);
       return;
     }
@@ -573,6 +577,12 @@ export class PluginService {
 
     result.onClose(() => {
       if (!cleanup()) {
+        return;
+      }
+      if (signal?.aborted) {
+        const abortError = createAbortError(signal.reason);
+        this.stats.recordFailed();
+        this.recordRequestFailed(request, abortError, getRuntimeFailureKind(abortError));
         return;
       }
       this.recordRequestCompleted(request);

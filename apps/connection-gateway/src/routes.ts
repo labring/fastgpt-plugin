@@ -13,7 +13,10 @@ import { requestId } from 'hono/request-id';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import z from 'zod';
 
-import type { ConnectionGatewaySessionStatusView } from '@domain/value-objects/connection-gateway.vo';
+import type {
+  ConnectionGatewayEnvelope,
+  ConnectionGatewaySessionStatusView
+} from '@domain/value-objects/connection-gateway.vo';
 import { RegisteredError } from '@domain/value-objects/error.vo';
 import { gatewayEnv } from '@infrastructure/env';
 import { createBearerHonoAuthMiddleware } from '@infrastructure/hono/middleware/auth';
@@ -159,19 +162,13 @@ export function createConnectionGatewayApp(
         const abortController = new AbortController();
         let completed = false;
         let cancelPublished = false;
-
-        const { requestId, responses } = await deps.service.publishRequestAndWait({
-          sessionId,
-          envelope: body.envelope,
-          timeoutMs: body.timeoutMs,
-          signal: abortController.signal
-        });
+        let activeRequestId: string | undefined;
 
         const triggerCancel = () => {
           if (!abortController.signal.aborted) {
             abortController.abort(requestSignal?.reason);
           }
-          if (completed || cancelPublished) {
+          if (completed || cancelPublished || !activeRequestId) {
             return;
           }
           cancelPublished = true;
@@ -179,13 +176,37 @@ export function createConnectionGatewayApp(
             void deps.service.cancelRequest({
               sessionId,
               envelope: body.envelope,
-              requestId,
+              requestId: activeRequestId,
               payload: body.cancelPayload
             });
           }
         };
 
         const cleanupAbortListener = bindAbortListener(requestSignal, triggerCancel);
+
+        let responses: AsyncIterable<ConnectionGatewayEnvelope>;
+        try {
+          const published = await deps.service.publishRequestAndWait({
+            sessionId,
+            envelope: body.envelope,
+            timeoutMs: body.timeoutMs,
+            signal: abortController.signal
+          });
+          activeRequestId = published.requestId;
+          responses = published.responses;
+        } catch (error) {
+          cleanupAbortListener();
+          if (abortController.signal.aborted) {
+            return new Response(null, { status: 499 });
+          }
+          throw error;
+        }
+
+        if (abortController.signal.aborted) {
+          cleanupAbortListener();
+          triggerCancel();
+          return new Response(null, { status: 499 });
+        }
 
         const encoder = new TextEncoder();
 

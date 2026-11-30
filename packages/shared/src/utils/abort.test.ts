@@ -69,21 +69,26 @@ describe('abort utils', () => {
     expect(onFinally).toHaveBeenCalledTimes(1);
   });
 
-  it('createAbortableByteStream runs onCancel and onFinally when cancelled', async () => {
+  it('createAbortableByteStream runs onCancel and onFinally once when cancelled and start finishes', async () => {
     const controller = new AbortController();
+    let releaseStart!: () => void;
     const onCancel = vi.fn();
     const onFinally = vi.fn();
 
     const stream = createAbortableByteStream({
       signal: controller.signal,
       start: async () => {
-        await new Promise<void>(() => {});
+        await new Promise<void>((resolve) => {
+          releaseStart = resolve;
+        });
       },
       onCancel,
       onFinally
     });
 
     await stream.cancel();
+    releaseStart();
+    await Promise.resolve();
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(onFinally).toHaveBeenCalledTimes(1);
   });

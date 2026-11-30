@@ -170,7 +170,16 @@ export class ConnectionGatewayService {
     });
     const replyMailboxId = this.getReplyMailboxId(input.sessionId, requestId);
 
+    if (input.signal?.aborted) {
+      throw createGatewayAbortError(input.signal.reason);
+    }
+
     await this.deps.mailbox.expire(replyMailboxId, this.deps.options.sessionTtlMs);
+
+    if (input.signal?.aborted) {
+      throw createGatewayAbortError(input.signal.reason);
+    }
+
     await this.publishRequest({
       sessionId: input.sessionId,
       envelope
@@ -467,6 +476,18 @@ export class ConnectionGatewayService {
     });
     this.logs.set(sessionId, logs.slice(-100));
   }
+}
+
+function createGatewayAbortError(reason?: unknown): Error {
+  if (reason instanceof Error) {
+    return reason;
+  }
+
+  const error = new Error(
+    typeof reason === 'string' && reason.length > 0 ? reason : 'Request aborted'
+  );
+  error.name = 'AbortError';
+  return error;
 }
 
 function readMailboxWithAbort<T>(

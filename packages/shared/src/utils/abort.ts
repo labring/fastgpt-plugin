@@ -54,8 +54,16 @@ export function createAbortableByteStream(options: {
   onFinally?: () => void;
 }): ReadableStream<Uint8Array> {
   let closed = false;
+  let finallyCalled = false;
 
   const isClosed = () => closed || options.signal.aborted;
+  const runFinally = () => {
+    if (finallyCalled) {
+      return;
+    }
+    finallyCalled = true;
+    options.onFinally?.();
+  };
 
   return new ReadableStream<Uint8Array>({
     start: async (controller) => {
@@ -85,7 +93,7 @@ export function createAbortableByteStream(options: {
           }
         }
       } finally {
-        options.onFinally?.();
+        runFinally();
         if (!closed) {
           closed = true;
           controller.close();
@@ -94,7 +102,7 @@ export function createAbortableByteStream(options: {
     },
     cancel: () => {
       closed = true;
-      options.onFinally?.();
+      runFinally();
       options.onCancel?.();
     }
   });

@@ -892,6 +892,12 @@ describe('PluginService', () => {
 
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(podMock.pods[0].activeRequests).toBe(0);
+    expect(service.getMetrics().errorRate).toBe(1);
+    expect(runtimeMetricsMock.recorder.recordInvocationFailed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        failureKind: 'pod_invoke_error'
+      })
+    );
     await service.destroy();
   });
 
@@ -965,6 +971,7 @@ describe('PluginService', () => {
     controller.abort();
     await expect(queued).rejects.toMatchObject({ name: 'AbortError' });
     expect(replacementSessions.has('inv-transferred-abort')).toBe(false);
+    expect(replacement.getMetrics().errorRate).toBe(0.5);
 
     releaseBusy();
     releaseReplacementBusy();

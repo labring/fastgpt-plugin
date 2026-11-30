@@ -11,6 +11,7 @@ export interface RequestQueueOptions {
   maxSize: () => number;
   timeoutMs: () => number;
   onTimeout: (request: ServiceRequest, error: Error) => void;
+  onAbort?: (request: ServiceRequest, error: Error) => void;
 }
 
 export class RequestQueue {
@@ -22,16 +23,13 @@ export class RequestQueue {
     return this.requests.length;
   }
 
-  enqueue(
-    input: ServiceRequestInput,
-    onAbort?: (request: ServiceRequest, error: Error) => void
-  ): Promise<unknown> {
+  enqueue(input: ServiceRequestInput): Promise<unknown> {
     const { request, promise } = createServiceRequest({
       ...input,
       queuedAt: Date.now()
     });
 
-    this.insert(request, onAbort);
+    this.insert(request);
     return promise;
   }
 
@@ -51,17 +49,11 @@ export class RequestQueue {
     return requests;
   }
 
-  append(
-    request: ServiceRequest,
-    onAbort?: (request: ServiceRequest, error: Error) => void
-  ): void {
-    this.insert(request, onAbort);
+  append(request: ServiceRequest): void {
+    this.insert(request);
   }
 
-  private insert(
-    request: ServiceRequest,
-    onAbort?: (request: ServiceRequest, error: Error) => void
-  ): void {
+  private insert(request: ServiceRequest): void {
     const signal = request.options?.signal;
     if (signal?.aborted) {
       throw createAbortError(signal.reason);
@@ -72,7 +64,7 @@ export class RequestQueue {
     }
 
     this.armTimeout(request);
-    this.armAbort(request, onAbort);
+    this.armAbort(request);
     this.insertByPriority(request);
   }
 
@@ -117,10 +109,7 @@ export class RequestQueue {
     }
   }
 
-  private armAbort(
-    request: ServiceRequest,
-    onAbort?: (request: ServiceRequest, error: Error) => void
-  ): void {
+  private armAbort(request: ServiceRequest): void {
     const signal = request.options?.signal;
     if (!signal) {
       return;
@@ -132,7 +121,7 @@ export class RequestQueue {
       }
 
       const error = createAbortError(signal.reason);
-      onAbort?.(request, error);
+      this.options.onAbort?.(request, error);
       request.reject(error);
     };
 
