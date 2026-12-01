@@ -185,6 +185,7 @@ Supported permissions:
 - `userInfo:read`: read user information, for example through `ctx.invoke.userInfo()`.
 - `teamInfo:read`: read team information.
 - `model:read`: read model information.
+- `model:invoke`: invoke host models via `ctx.invoke.createModelClient()` or `ctx.invoke.chatCompletion()` (pair with `Model` schema helper).
 - `dataset:read`: read dataset information.
 - `file-upload:allow`: upload files, for example through `ctx.invoke.uploadFile()`.
 

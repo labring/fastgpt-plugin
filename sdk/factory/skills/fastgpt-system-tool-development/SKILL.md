@@ -96,6 +96,7 @@ manifest 至少包含：
 - `userInfo:read`: 读取用户信息，例如调用 `ctx.invoke.userInfo()`。
 - `teamInfo:read`: 读取团队信息。
 - `model:read`: 读取模型信息。
+- `model:invoke`: 反向调用宿主模型，例如 `ctx.invoke.createModelClient()` 或 `ctx.invoke.chatCompletion()`，配合 `Model` schema helper 渲染模型选择器。
 - `dataset:read`: 读取知识库信息。
 - `file-upload:allow`: 上传文件，例如调用 `ctx.invoke.uploadFile()`。
 
