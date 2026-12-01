@@ -6,7 +6,8 @@ import {
   type ToolDetailType,
   type ToolListInputType,
   type ToolListOutputType,
-  type ToolManagerPort
+  type ToolManagerPort,
+  type ToolRunOptions
 } from '@domain/ports/plugin/tool.port';
 import { createError } from '@domain/value-objects/error.vo';
 import type { PluginSourceType } from '@domain/value-objects/plugin.vo';
@@ -212,15 +213,18 @@ export class ToolManager implements ToolManagerPort {
     );
   }
 
-  async run({
-    input,
-    pluginId,
-    systemVar,
-    version,
-    childId,
-    source,
-    secrets
-  }: ToolRunInputType): Promise<Result<StreamData<PluginStreamMessageType>>> {
+  async run(
+    {
+      input,
+      pluginId,
+      systemVar,
+      version,
+      childId,
+      source,
+      secrets
+    }: ToolRunInputType,
+    runOptions?: ToolRunOptions
+  ): Promise<Result<StreamData<PluginStreamMessageType>>> {
     const [res, err] = await this.deps.pluginRepo.getPluginByUserPluginId({
       pluginId,
       source: source ?? 'system',
@@ -259,7 +263,8 @@ export class ToolManager implements ToolManagerPort {
     const options = createPluginInvokeOptions({
       systemVar,
       source,
-      fastgptBaseUrl: this.deps.fastgptBaseUrl
+      fastgptBaseUrl: this.deps.fastgptBaseUrl,
+      signal: runOptions?.signal
     });
 
     const [invokeRes, invokeErr] = await this.deps.pluginRuntimeManager.invoke<

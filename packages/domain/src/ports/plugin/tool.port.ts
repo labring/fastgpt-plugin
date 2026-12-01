@@ -62,8 +62,15 @@ export const ToolDetailInputSchema = UserPluginIdSchema.extend({
 export type ToolDetailInputType = z.infer<typeof ToolDetailInputSchema>;
 export type ToolDetailType = z.infer<typeof ToolDetailSchema>;
 
+export type ToolRunOptions = {
+  signal?: AbortSignal;
+};
+
 export interface ToolManagerPort {
   list(arg0: ToolListInputType): Promise<Result<ToolListOutputType>>;
   detail(arg0: ToolDetailInputType): Promise<Result<ToolDetailType>>;
-  run(arg0: ToolRunInputType): Promise<Result<StreamData<PluginStreamMessageType>>>;
+  run(
+    arg0: ToolRunInputType,
+    options?: ToolRunOptions
+  ): Promise<Result<StreamData<PluginStreamMessageType>>>;
 }

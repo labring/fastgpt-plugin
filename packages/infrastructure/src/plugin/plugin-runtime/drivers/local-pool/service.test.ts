@@ -9,10 +9,12 @@ const podMock = vi.hoisted(() => ({
   startupTimeoutCode: 'POD_STARTUP_TIMEOUT',
   pods: [] as any[],
   startErrors: [] as Error[],
+  startHandlers: [] as Array<() => Promise<void>>,
   invokeHandlers: [] as Array<(args: any) => unknown>,
   reset() {
     this.pods.length = 0;
     this.startErrors.length = 0;
+    this.startHandlers.length = 0;
     this.invokeHandlers.length = 0;
   }
 }));
@@ -50,6 +52,10 @@ vi.mock('./pod', () => {
     }
 
     async start(): Promise<void> {
+      const startHandler = podMock.startHandlers.shift();
+      if (startHandler) {
+        await startHandler();
+      }
       const error = podMock.startErrors.shift();
       if (error) {
         this.status = 'failed';
@@ -812,5 +818,334 @@ describe('PluginService', () => {
 
     expect(service.getMetrics().pods.total).toBe(0);
     expect(podMock.pods[0].killedWith).toBe('SIGTERM');
+  });
+
+  it('rejects a queued request immediately when its AbortSignal aborts', async () => {
+    let releaseBusy!: () => void;
+    podMock.invokeHandlers.push(
+      () =>
+        new Promise((resolve) => {
+          releaseBusy = () => resolve({ done: true });
+        }),
+      (args) => args.payload
+    );
+
+    const service = createService(
+      makeConfig({
+        minPods: 1,
+        maxPods: 1,
+        maxConcurrentRequestsPerPod: 1
+      })
+    );
+
+    await service.initialize();
+    const busy = service.invoke({
+      eventName: 'run',
+      payload: { block: true },
+      returnStream: false
+    });
+
+    const controller = new AbortController();
+    const queued = service.invoke({
+      eventName: 'run',
+      payload: { value: 2 },
+      returnStream: false,
+      options: {
+        signal: controller.signal
+      }
+    });
+
+    await waitFor(() => expect(service.getMetrics().queueLength).toBe(1));
+    controller.abort();
+
+    await expect(queued).rejects.toMatchObject({ name: 'AbortError' });
+    expect(service.getMetrics().queueLength).toBe(0);
+
+    releaseBusy();
+    await expect(busy).resolves.toEqual({ done: true });
+    await service.destroy();
+  });
+
+  it('releases the pod and closes the stream when a running stream request is aborted', async () => {
+    const activeStream = StreamData.create();
+    podMock.invokeHandlers.push(() => activeStream);
+
+    const service = createService(
+      makeConfig({
+        minPods: 1,
+        maxPods: 1,
+        maxConcurrentRequestsPerPod: 1
+      })
+    );
+
+    await service.initialize();
+
+    const controller = new AbortController();
+    const stream = await service.invoke<Record<string, never>, unknown, true>({
+      eventName: 'run',
+      payload: {},
+      returnStream: true,
+      options: {
+        invocationId: 'inv-stream-abort',
+        signal: controller.signal
+      }
+    });
+
+    const onClose = vi.fn();
+    stream.onClose(onClose);
+
+    controller.abort();
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(podMock.pods[0].activeRequests).toBe(0);
+    expect(service.getMetrics().errorRate).toBe(1);
+    expect(runtimeMetricsMock.recorder.recordInvocationFailed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        failureKind: 'request_aborted'
+      })
+    );
+    await service.destroy();
+  });
+
+  it('cleans up activeInvokeSessions when a queued request transferred via drainTo is aborted', async () => {
+    let releaseBusy!: () => void;
+    let releaseReplacementBusy!: () => void;
+    podMock.invokeHandlers.push(
+      () =>
+        new Promise((resolve) => {
+          releaseBusy = () => resolve({ done: true });
+        }),
+      () =>
+        new Promise((resolve) => {
+          releaseReplacementBusy = () => resolve({ done: true });
+        })
+    );
+
+    const original = createService(
+      makeConfig({
+        minPods: 1,
+        maxPods: 1,
+        maxConcurrentRequestsPerPod: 1
+      })
+    );
+    const replacement = createService(
+      makeConfig({
+        minPods: 1,
+        maxPods: 1,
+        maxConcurrentRequestsPerPod: 1
+      })
+    );
+
+    await original.initialize();
+    await replacement.initialize();
+
+    const busyOriginal = original.invoke({
+      eventName: 'run',
+      payload: { block: true },
+      returnStream: false
+    });
+    const busyReplacement = replacement.invoke({
+      eventName: 'run',
+      payload: { block: true },
+      returnStream: false
+    });
+
+    const controller = new AbortController();
+    const queued = original.invoke({
+      eventName: 'run',
+      payload: { value: 2 },
+      returnStream: false,
+      options: {
+        invocationId: 'inv-transferred-abort',
+        invoke: {
+          uploadFile: vi.fn(),
+          userInfo: vi.fn(),
+          getWecomCorpToken: vi.fn()
+        },
+        signal: controller.signal
+      }
+    });
+
+    await waitFor(() => expect(original.getMetrics().queueLength).toBe(1));
+    const drainPromise = original.drainTo(replacement);
+    await waitFor(() => expect(replacement.getMetrics().queueLength).toBe(1));
+
+    const replacementSessions = (replacement as unknown as { activeInvokeSessions: Map<string, unknown> })
+      .activeInvokeSessions;
+    expect(replacementSessions.has('inv-transferred-abort')).toBe(true);
+
+    controller.abort();
+    await expect(queued).rejects.toMatchObject({ name: 'AbortError' });
+    expect(replacementSessions.has('inv-transferred-abort')).toBe(false);
+    expect(replacement.getMetrics().errorRate).toBe(0.5);
+
+    releaseBusy();
+    releaseReplacementBusy();
+    await expect(busyOriginal).resolves.toEqual({ done: true });
+    await expect(busyReplacement).resolves.toEqual({ done: true });
+    await drainPromise;
+    await replacement.destroy();
+  });
+
+  it('rejects with AbortError and records failure when a non-stream request aborts while pod.invoke is in flight', async () => {
+    let releaseInvoke!: () => void;
+    podMock.invokeHandlers.push(
+      () =>
+        new Promise((resolve) => {
+          releaseInvoke = () => resolve({ ok: true });
+        })
+    );
+
+    const service = createService(
+      makeConfig({
+        minPods: 1,
+        maxPods: 1,
+        maxConcurrentRequestsPerPod: 1
+      })
+    );
+
+    await service.initialize();
+
+    const controller = new AbortController();
+    const pending = service.invoke({
+      eventName: 'run',
+      payload: { value: 1 },
+      returnStream: false,
+      options: {
+        invocationId: 'inv-non-stream-abort',
+        signal: controller.signal
+      }
+    });
+
+    await waitFor(() => expect(releaseInvoke).toBeDefined());
+    controller.abort();
+    releaseInvoke();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(service.getMetrics().errorRate).toBe(1);
+    expect(podMock.pods[0].activeRequests).toBe(0);
+    await service.destroy();
+  });
+
+  it('rejects with AbortError, closes the stream, and releases the pod when a stream request aborts while pod.invoke is in flight', async () => {
+    const activeStream = StreamData.create();
+    let releaseInvoke!: () => void;
+    podMock.invokeHandlers.push(
+      () =>
+        new Promise((resolve) => {
+          releaseInvoke = () => resolve(activeStream);
+        })
+    );
+
+    const service = createService(
+      makeConfig({
+        minPods: 1,
+        maxPods: 1,
+        maxConcurrentRequestsPerPod: 1
+      })
+    );
+
+    await service.initialize();
+
+    const controller = new AbortController();
+    const pending = service.invoke({
+      eventName: 'run',
+      payload: { value: 1 },
+      returnStream: true,
+      options: {
+        invocationId: 'inv-stream-inflight-abort',
+        invoke: {
+          uploadFile: vi.fn(),
+          userInfo: vi.fn(),
+          getWecomCorpToken: vi.fn()
+        },
+        signal: controller.signal
+      }
+    });
+
+    await waitFor(() => expect(releaseInvoke).toBeDefined());
+    controller.abort();
+    releaseInvoke();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(activeStream.isClosed).toBe(true);
+    expect(service.getMetrics().errorRate).toBe(1);
+    expect(runtimeMetricsMock.recorder.recordInvocationFailed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        failureKind: 'request_aborted'
+      })
+    );
+    expect(podMock.pods[0].activeRequests).toBe(0);
+    expect(
+      (service as unknown as { activeInvokeSessions: Map<string, unknown> }).activeInvokeSessions.has(
+        'inv-stream-inflight-abort'
+      )
+    ).toBe(false);
+    await service.destroy();
+  });
+
+  it('rejects immediately with AbortError during cold-start pod creation and lets the started pod serve queued work', async () => {
+    let releaseStart!: () => void;
+    podMock.startHandlers.push(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseStart = resolve;
+        })
+    );
+
+    const service = createService(
+      makeConfig({
+        minPods: 0,
+        maxPods: 1,
+        maxConcurrentRequestsPerPod: 1
+      })
+    );
+
+    await service.initialize();
+
+    const controller = new AbortController();
+    const abortedCall = service.invoke({
+      eventName: 'run',
+      payload: { value: 'aborted' },
+      returnStream: false,
+      options: {
+        invocationId: 'inv-cold-start-abort',
+        invoke: {
+          uploadFile: vi.fn(),
+          userInfo: vi.fn(),
+          getWecomCorpToken: vi.fn()
+        },
+        signal: controller.signal
+      }
+    });
+
+    await waitFor(() => expect(releaseStart).toBeDefined());
+
+    // 第二个请求排队等待正在冷启动的 Pod
+    const queuedCall = service.invoke({
+      eventName: 'run',
+      payload: { value: 'queued' },
+      returnStream: false
+    });
+
+    controller.abort();
+
+    // 不必等待 pod.start() 完成，已中止请求应立刻拒绝并记为 request_aborted
+    await expect(abortedCall).rejects.toMatchObject({ name: 'AbortError' });
+    expect(runtimeMetricsMock.recorder.recordInvocationFailed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        failureKind: 'request_aborted'
+      })
+    );
+    expect(
+      (service as unknown as { activeInvokeSessions: Map<string, unknown> }).activeInvokeSessions.has(
+        'inv-cold-start-abort'
+      )
+    ).toBe(false);
+
+    // 后台冷启动完成后，新 Pod 自动消费排队中的请求
+    releaseStart();
+    await expect(queuedCall).resolves.toEqual({ value: 'queued' });
+    await service.destroy();
   });
 });

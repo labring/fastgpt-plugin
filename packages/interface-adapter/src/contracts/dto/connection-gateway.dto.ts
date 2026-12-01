@@ -32,7 +32,8 @@ export type ConnectionGatewayRequestDTO = z.infer<typeof ConnectionGatewayReques
 
 export const ConnectionGatewayStreamRequestDTOSchema = z.object({
   envelope: ConnectionGatewayEnvelopeSchema,
-  timeoutMs: z.number().int().positive().optional()
+  timeoutMs: z.number().int().positive().optional(),
+  cancelPayload: z.unknown().optional()
 });
 export type ConnectionGatewayStreamRequestDTO = z.infer<
   typeof ConnectionGatewayStreamRequestDTOSchema

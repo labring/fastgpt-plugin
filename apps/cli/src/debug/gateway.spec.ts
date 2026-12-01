@@ -867,6 +867,233 @@ describe('connectDebugGateway', () => {
     secondSocket.close();
     await client.closed;
   });
+
+  it('releases invokeBridge and stops forwarding chunks when plugin-debug.cancel event arrives', async () => {
+    const socket = new FakeWebSocket();
+    vi.stubGlobal('WebSocket', makeWebSocketConstructor(socket));
+
+    const outputStream = StreamData.create();
+    const release = vi.fn();
+    const bind = vi.fn();
+    const target = {
+      ...makeTarget(),
+      runtime: {
+        invokePlugin: vi.fn(async () => ({
+          result: undefined,
+          output: {
+            streamId: 'stream-cancel',
+            streamName: 'output',
+            stream: outputStream
+          }
+        }))
+      } as never,
+      invokeBridge: {
+        bind,
+        release
+      }
+    };
+
+    const clientPromise = connectDebugGateway({
+      targets: [target],
+      options: makeOptions()
+    });
+
+    socket.open();
+    await vi.waitFor(() => {
+      expect(socket.sent).toHaveLength(1);
+    });
+    const session = makeSession();
+    socket.receive({
+      protocol: 'connection-gateway.ws.v1',
+      type: 'bound',
+      requestId: (socket.sent[0] as { requestId: string }).requestId,
+      session
+    });
+    const client = await clientPromise;
+
+    socket.receive({
+      protocol: 'connection-gateway.ws.v1',
+      type: 'envelope',
+      envelope: {
+        protocol: 'connection-gateway.v1',
+        sessionId: session.id,
+        generation: session.generation,
+        requestId: 'req-cancel-debug',
+        traceId: 'trace-cancel-debug',
+        type: 'request',
+        consumerType: 'plugin-debug',
+        capability: 'invoke',
+        createdAt: Date.now(),
+        payload: {
+          kind: 'plugin-debug.run',
+          eventName: 'run',
+          payload: {
+            pluginId: 'getTime',
+            source: 'debug:tmbId:tmb-1',
+            input: {},
+            systemVar: {
+              app: { id: 'app', name: 'app' },
+              chat: { chatId: 'chat' },
+              invokeToken: 'invoke-token',
+              time: '2026-01-01T00:00:00Z'
+            }
+          }
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(bind).toHaveBeenCalledWith('trace-cancel-debug', { invokeToken: 'invoke-token' });
+    });
+
+    socket.receive({
+      protocol: 'connection-gateway.ws.v1',
+      type: 'envelope',
+      envelope: {
+        protocol: 'connection-gateway.v1',
+        sessionId: session.id,
+        generation: session.generation,
+        requestId: 'req-cancel-debug',
+        traceId: 'trace-cancel-debug',
+        type: 'event',
+        consumerType: 'plugin-debug',
+        capability: 'invoke',
+        createdAt: Date.now(),
+        payload: {
+          kind: 'plugin-debug.cancel',
+          reason: 'client_aborted'
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(release).toHaveBeenCalledWith('trace-cancel-debug');
+    });
+
+    const sentStreamEnvelopes = socket.sent.filter(
+      (msg) =>
+        (msg as { type?: string; envelope?: { type?: string } }).type === 'envelope' &&
+        (msg as { envelope?: { type?: string } }).envelope?.type === 'stream'
+    );
+    expect(sentStreamEnvelopes).toHaveLength(0);
+
+    client.close();
+    await client.closed;
+  });
+
+  it('suppresses error frames when an aborted debug invocation rejects after cancel', async () => {
+    const socket = new FakeWebSocket();
+    vi.stubGlobal('WebSocket', makeWebSocketConstructor(socket));
+
+    let rejectInvoke!: (error: Error) => void;
+    const release = vi.fn(() => {
+      rejectInvoke?.(new Error('invoke bridge released'));
+    });
+    const bind = vi.fn();
+    const target = {
+      ...makeTarget(),
+      runtime: {
+        invokePlugin: vi.fn(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectInvoke = reject;
+            })
+        )
+      } as never,
+      invokeBridge: {
+        bind,
+        release
+      }
+    };
+
+    const clientPromise = connectDebugGateway({
+      targets: [target],
+      options: makeOptions()
+    });
+
+    socket.open();
+    await vi.waitFor(() => {
+      expect(socket.sent).toHaveLength(1);
+    });
+    const session = makeSession();
+    socket.receive({
+      protocol: 'connection-gateway.ws.v1',
+      type: 'bound',
+      requestId: (socket.sent[0] as { requestId: string }).requestId,
+      session
+    });
+    const client = await clientPromise;
+
+    socket.receive({
+      protocol: 'connection-gateway.ws.v1',
+      type: 'envelope',
+      envelope: {
+        protocol: 'connection-gateway.v1',
+        sessionId: session.id,
+        generation: session.generation,
+        requestId: 'req-cancel-reject',
+        traceId: 'trace-cancel-reject',
+        type: 'request',
+        consumerType: 'plugin-debug',
+        capability: 'invoke',
+        createdAt: Date.now(),
+        payload: {
+          kind: 'plugin-debug.run',
+          eventName: 'run',
+          payload: {
+            pluginId: 'getTime',
+            source: 'debug:tmbId:tmb-1',
+            input: {},
+            systemVar: {
+              app: { id: 'app', name: 'app' },
+              chat: { chatId: 'chat' },
+              invokeToken: 'invoke-token',
+              time: '2026-01-01T00:00:00Z'
+            }
+          }
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(bind).toHaveBeenCalledWith('trace-cancel-reject', { invokeToken: 'invoke-token' });
+    });
+
+    socket.receive({
+      protocol: 'connection-gateway.ws.v1',
+      type: 'envelope',
+      envelope: {
+        protocol: 'connection-gateway.v1',
+        sessionId: session.id,
+        generation: session.generation,
+        requestId: 'req-cancel-reject',
+        traceId: 'trace-cancel-reject',
+        type: 'event',
+        consumerType: 'plugin-debug',
+        capability: 'invoke',
+        createdAt: Date.now(),
+        payload: {
+          kind: 'plugin-debug.cancel',
+          reason: 'client_aborted'
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(release).toHaveBeenCalledWith('trace-cancel-reject');
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const sentStreamEnvelopes = socket.sent.filter(
+      (msg) =>
+        (msg as { type?: string; envelope?: { type?: string } }).type === 'envelope' &&
+        (msg as { envelope?: { type?: string } }).envelope?.type === 'stream'
+    );
+    expect(sentStreamEnvelopes).toHaveLength(0);
+
+    client.close();
+    await client.closed;
+  });
 });
 
 class FakeWebSocket extends EventTarget {
