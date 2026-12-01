@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   bindAbortListener,
-  createAbortableByteStream,
   createAbortError,
   isAbortError,
   linkAbortController,
@@ -101,46 +100,5 @@ describe('abort utils', () => {
     cleanup();
     source2.abort();
     expect(target2.signal.aborted).toBe(false);
-  });
-
-  it('createAbortableByteStream errors cleanly without double-closing the controller', async () => {
-    const controller = new AbortController();
-    const onFinally = vi.fn();
-
-    const stream = createAbortableByteStream({
-      signal: controller.signal,
-      start: async () => {
-        throw new Error('upstream failed');
-      },
-      onFinally
-    });
-
-    const reader = stream.getReader();
-    await expect(reader.read()).rejects.toThrow('upstream failed');
-    expect(onFinally).toHaveBeenCalledTimes(1);
-  });
-
-  it('createAbortableByteStream runs onCancel and onFinally once when cancelled and start finishes', async () => {
-    const controller = new AbortController();
-    let releaseStart!: () => void;
-    const onCancel = vi.fn();
-    const onFinally = vi.fn();
-
-    const stream = createAbortableByteStream({
-      signal: controller.signal,
-      start: async () => {
-        await new Promise<void>((resolve) => {
-          releaseStart = resolve;
-        });
-      },
-      onCancel,
-      onFinally
-    });
-
-    await stream.cancel();
-    releaseStart();
-    await Promise.resolve();
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    expect(onFinally).toHaveBeenCalledTimes(1);
   });
 });

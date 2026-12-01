@@ -419,14 +419,10 @@ async function handleGatewayEnvelope({
     }
 
     for (const message of result.streamMessages) {
+      await sendStreamChunk(socket, session, envelope, message);
       if (abortController.signal.aborted) {
         return;
       }
-      await sendStreamChunk(socket, session, envelope, message);
-    }
-
-    if (abortController.signal.aborted) {
-      return;
     }
 
     await sendEnvelope(socket, {

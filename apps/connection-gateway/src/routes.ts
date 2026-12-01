@@ -22,12 +22,13 @@ import { gatewayEnv } from '@infrastructure/env';
 import { createBearerHonoAuthMiddleware } from '@infrastructure/hono/middleware/auth';
 import { loggerHonoMiddleware } from '@infrastructure/hono/middleware/logger';
 import {
+  createAbortableByteStream,
   createClientClosedResponse,
   createOpenAPIHono,
   createRoute,
   R
 } from '@infrastructure/hono/utils/response';
-import { bindAbortListener, createAbortableByteStream } from '@shared/utils/abort';
+import { bindAbortListener } from '@shared/utils/abort';
 
 import type { ConnectionGatewayDeps } from './deps';
 

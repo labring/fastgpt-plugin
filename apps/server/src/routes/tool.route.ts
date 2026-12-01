@@ -6,16 +6,13 @@ import { makeToolListUC, type ToolListUCDeps } from '@usecase/tool/tool-list.uc'
 import { makeToolRunUC, type ToolRunUCDeps } from '@usecase/tool/tool-run.uc';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 import {
+  createAbortableByteStream,
   createClientClosedResponse,
   createOpenAPIHono,
   createRoute,
   R
 } from '@infrastructure/hono/utils/response';
-import {
-  bindAbortListener,
-  createAbortableByteStream,
-  linkAbortController
-} from '@shared/utils/abort';
+import { bindAbortListener, linkAbortController } from '@shared/utils/abort';
 import { getErrText } from '@shared/utils/err';
 
 export type ToolRouteDeps = ToolRunUCDeps & ToolListUCDeps & ToolDetailUCDeps;
