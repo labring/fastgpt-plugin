@@ -124,14 +124,20 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
               schema: ToolContract.RunStream.response[400]
             }
           }
+        },
+        499: {
+          description: 'Client closed request before streaming began'
         }
       }
     }),
     async (c) => {
       const encoder = new TextEncoder();
       const body = c.req.valid('json');
-      const abortController = new AbortController();
       const requestSignal = c.req.raw.signal;
+      if (requestSignal?.aborted) {
+        return createClientClosedResponse();
+      }
+      const abortController = new AbortController();
 
       const cleanupAbortListener = linkAbortController(requestSignal, abortController);
 
@@ -139,7 +145,16 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
       const [result, err] = await uc(body, { signal: abortController.signal });
       if (err) {
         cleanupAbortListener();
+        if (abortController.signal.aborted) {
+          return createClientClosedResponse();
+        }
         return R.fail(c, 400, err.error);
+      }
+
+      if (abortController.signal.aborted) {
+        cleanupAbortListener();
+        result.close();
+        return createClientClosedResponse();
       }
 
       const cleanupStreamAbort = bindAbortListener(abortController.signal, () => {
@@ -192,9 +207,7 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
           enqueue(encoder.encode(`${JSON.stringify(errorMessage)}\n\n`));
         },
         onCancel: () => {
-          if (!abortController.signal.aborted) {
-            abortController.abort();
-          }
+          abortController.abort();
           result.close();
         },
         onFinally: cleanupAll
@@ -213,3 +226,7 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
 
   return route;
 };
+
+function createClientClosedResponse(): Response {
+  return new Response(null, { status: 499 });
+}

@@ -263,10 +263,10 @@ export class PluginService {
         this.stats.recordRequest();
         this.queue.append(request);
       } catch (error) {
-        this.stats.recordFailed();
-        this.recordRequestFailed(request, error, getRuntimeFailureKind(error));
+        const normalizedError = toError(error);
+        this.recordRequestFailure(request, normalizedError);
         this.cleanupInvokeSession(request.options?.invocationId);
-        request.reject(toError(error));
+        request.reject(normalizedError);
       }
     }
     this.processQueue();
@@ -392,12 +392,15 @@ export class PluginService {
       this.cleanupInvokeSession(invocationId);
     };
 
-    if (signal?.aborted) {
-      const abortError = createAbortError(signal.reason);
-      handlePreStreamAbort();
-      this.recordRequestFailure(request, abortError);
-      request.reject(abortError);
+    const failRequest = (error: Error) => {
+      this.recordRequestFailure(request, error);
+      this.cleanupInvokeSession(invocationId);
       this.releasePod(pod);
+      request.reject(error);
+    };
+
+    if (signal?.aborted) {
+      failRequest(createAbortError(signal.reason));
       return;
     }
 
@@ -421,10 +424,12 @@ export class PluginService {
           result,
           executionStartedAt
         });
-        if (signal?.aborted) {
-          result.close();
-        }
         request.resolve(result);
+        return;
+      }
+
+      if (signal?.aborted) {
+        failRequest(createAbortError(signal.reason));
         return;
       }
 
@@ -434,12 +439,7 @@ export class PluginService {
       request.resolve(result);
     } catch (error) {
       cleanupPreStreamAbort();
-      const normalizedError = toError(error);
-      this.stats.recordFailed();
-      this.recordRequestFailed(request, normalizedError, getRuntimeFailureKind(normalizedError));
-      this.releasePod(pod);
-      this.cleanupInvokeSession(invocationId);
-      request.reject(normalizedError);
+      failRequest(toError(error));
     }
   }
 

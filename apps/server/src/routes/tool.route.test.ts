@@ -93,6 +93,53 @@ describe('tool route', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(logger.error).not.toHaveBeenCalled();
   });
+
+  it('returns 499 immediately without running toolManager when request is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    const run = vi.fn();
+    const logger = createLogger();
+    const app = makeToolRoute({
+      logger,
+      toolManager: createToolManager(run)
+    });
+
+    const response = await app.request('/tool/runStream', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(createToolInput())
+    });
+
+    expect(response.status).toBe(499);
+    expect(run).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('returns 499 without logging an error if request aborts while toolManager.run is pending', async () => {
+    const controller = new AbortController();
+    const run = vi.fn().mockImplementation(async () => {
+      controller.abort();
+      return [null, { code: 'plugin.invoke.failed', error: new Error('Request aborted') }];
+    });
+
+    const logger = createLogger();
+    const app = makeToolRoute({
+      logger,
+      toolManager: createToolManager(run)
+    });
+
+    const response = await app.request('/tool/runStream', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(createToolInput())
+    });
+
+    expect(response.status).toBe(499);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
 });
 
 function createToolInput() {

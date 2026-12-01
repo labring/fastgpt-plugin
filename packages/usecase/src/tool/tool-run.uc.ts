@@ -27,6 +27,10 @@ export const makeToolRunUC =
     logger.debug('Tool Run', { input: toToolRunLogInput(input) });
     const [result, error] = await toolManager.run(input, options);
     if (error) {
+      if (options?.signal?.aborted) {
+        logger.debug('Tool Run Aborted', { input: toToolRunLogInput(input) });
+        return failureResult(error);
+      }
       logger.error('Tool Run Error', toUsecaseErrorLog(error, { input: toToolRunLogInput(input) }));
       return failureResult(error);
     }

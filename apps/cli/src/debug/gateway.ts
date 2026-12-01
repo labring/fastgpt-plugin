@@ -346,18 +346,7 @@ async function handleGatewayEnvelope({
   onLog?: (message: string) => void;
 }): Promise<void> {
   if (envelope.type === 'event') {
-    const cancelPayload = ConnectionGatewayPluginDebugCancelPayloadSchema.safeParse(
-      envelope.payload
-    );
-    if (!cancelPayload.success || !envelope.requestId) {
-      return;
-    }
-
-    const cancel = activeRequests.get(envelope.requestId);
-    if (cancel) {
-      onLog?.(`收到远程调试取消请求: ${envelope.requestId}`);
-      cancel();
-    }
+    handleCancelEvent(envelope, activeRequests, onLog);
     return;
   }
 
@@ -463,6 +452,23 @@ async function handleGatewayEnvelope({
   } finally {
     activeRequests.delete(requestId);
     target.invokeBridge?.release(traceId);
+  }
+}
+
+function handleCancelEvent(
+  envelope: ConnectionGatewayEnvelope,
+  activeRequests: Map<string, () => void>,
+  onLog?: (message: string) => void
+): void {
+  const cancelPayload = ConnectionGatewayPluginDebugCancelPayloadSchema.safeParse(envelope.payload);
+  if (!cancelPayload.success || !envelope.requestId) {
+    return;
+  }
+
+  const cancel = activeRequests.get(envelope.requestId);
+  if (cancel) {
+    onLog?.(`收到远程调试取消请求: ${envelope.requestId}`);
+    cancel();
   }
 }
 

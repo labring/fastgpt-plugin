@@ -980,4 +980,44 @@ describe('PluginService', () => {
     await drainPromise;
     await replacement.destroy();
   });
+
+  it('rejects with AbortError and records failure when a non-stream request aborts while pod.invoke is in flight', async () => {
+    let releaseInvoke!: () => void;
+    podMock.invokeHandlers.push(
+      () =>
+        new Promise((resolve) => {
+          releaseInvoke = () => resolve({ ok: true });
+        })
+    );
+
+    const service = createService(
+      makeConfig({
+        minPods: 1,
+        maxPods: 1,
+        maxConcurrentRequestsPerPod: 1
+      })
+    );
+
+    await service.initialize();
+
+    const controller = new AbortController();
+    const pending = service.invoke({
+      eventName: 'run',
+      payload: { value: 1 },
+      returnStream: false,
+      options: {
+        invocationId: 'inv-non-stream-abort',
+        signal: controller.signal
+      }
+    });
+
+    await waitFor(() => expect(releaseInvoke).toBeDefined());
+    controller.abort();
+    releaseInvoke();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(service.getMetrics().errorRate).toBe(1);
+    expect(podMock.pods[0].activeRequests).toBe(0);
+    await service.destroy();
+  });
 });
