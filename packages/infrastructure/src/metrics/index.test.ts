@@ -37,6 +37,8 @@ function resetEnv() {
 }
 
 describe('metrics facade', () => {
+  const baseAttributes = { runtimeMode: 'localPool', pluginId: 'plugin-a' } as const;
+
   beforeEach(() => {
     vi.resetModules();
     resetEnv();
@@ -223,21 +225,18 @@ describe('metrics facade', () => {
     const metrics = await import('./index');
     const recorder = metrics.getRuntimeMetrics();
     const recordAllEvents = () => {
-      recorder.recordInvocationStarted({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+      recorder.recordInvocationStarted(baseAttributes);
       recorder.recordInvocationCompleted({
-        runtimeMode: 'localPool',
-        pluginId: 'plugin-a',
+        ...baseAttributes,
         durationMs: 42
       });
       recorder.recordInvocationFailed({
-        runtimeMode: 'localPool',
-        pluginId: 'plugin-a',
+        ...baseAttributes,
         failureKind: 'unknown'
       });
-      recorder.recordPodCrash({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+      recorder.recordPodCrash(baseAttributes);
       recorder.recordPodStartup({
-        runtimeMode: 'localPool',
-        pluginId: 'plugin-a',
+        ...baseAttributes,
         outcome: 'success'
       });
     };
@@ -283,8 +282,8 @@ describe('metrics facade', () => {
     const restore = metrics.__setRuntimeMetricsRecorderForTest(testRecorder);
     const newlyFetched = metrics.getRuntimeMetrics();
     const recordEvents = () => {
-      preCaptured.recordInvocationStarted({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
-      newlyFetched.recordPodCrash({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+      preCaptured.recordInvocationStarted(baseAttributes);
+      newlyFetched.recordPodCrash(baseAttributes);
     };
 
     recordEvents();
@@ -300,5 +299,15 @@ describe('metrics facade', () => {
 
     expect(testRecorder.recordInvocationStarted).not.toHaveBeenCalled();
     expect(testRecorder.recordPodCrash).not.toHaveBeenCalled();
+  });
+
+  it('rejects setting the delegating facade as its own test recorder', async () => {
+    const metrics = await import('./index');
+    const facade = metrics.getRuntimeMetrics();
+
+    expect(() => metrics.__setRuntimeMetricsRecorderForTest(facade)).toThrow(
+      'Cannot set the delegating runtime metrics recorder as its own target'
+    );
+    expect(() => facade.recordInvocationStarted(baseAttributes)).not.toThrow();
   });
 });
