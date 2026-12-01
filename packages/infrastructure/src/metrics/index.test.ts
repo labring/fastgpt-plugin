@@ -1,21 +1,28 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const originalEnv = process.env;
-const otelMetricsMock = vi.hoisted(() => ({
-  configureMetrics: vi.fn(async () => {}),
-  disposeMetrics: vi.fn(async () => {}),
-  getMeter: vi.fn(() => ({
+const { createMockMeter, otelMetricsMock } = vi.hoisted(() => {
+  const createMockMeter = (counterAdd = vi.fn(), histogramRecord = vi.fn()) => ({
     createCounter: vi.fn(() => ({
-      add: vi.fn()
+      add: counterAdd
     })),
     createHistogram: vi.fn(() => ({
-      record: vi.fn()
+      record: histogramRecord
     })),
     createObservableGauge: vi.fn(() => ({
       addCallback: vi.fn()
     }))
-  }))
-}));
+  });
+
+  return {
+    createMockMeter,
+    otelMetricsMock: {
+      configureMetrics: vi.fn(async () => {}),
+      disposeMetrics: vi.fn(async () => {}),
+      getMeter: vi.fn(() => createMockMeter())
+    }
+  };
+});
 
 vi.mock('@fastgpt-sdk/otel/metrics', () => otelMetricsMock);
 
@@ -211,17 +218,7 @@ describe('metrics facade', () => {
 
     const counterAdd = vi.fn();
     const histogramRecord = vi.fn();
-    otelMetricsMock.getMeter.mockReturnValueOnce({
-      createCounter: vi.fn(() => ({
-        add: counterAdd
-      })),
-      createHistogram: vi.fn(() => ({
-        record: histogramRecord
-      })),
-      createObservableGauge: vi.fn(() => ({
-        addCallback: vi.fn()
-      }))
-    });
+    otelMetricsMock.getMeter.mockReturnValueOnce(createMockMeter(counterAdd, histogramRecord));
 
     const metrics = await import('./index');
     const recorder = metrics.getRuntimeMetrics();
@@ -285,9 +282,12 @@ describe('metrics facade', () => {
 
     const restore = metrics.__setRuntimeMetricsRecorderForTest(testRecorder);
     const newlyFetched = metrics.getRuntimeMetrics();
+    const recordEvents = () => {
+      preCaptured.recordInvocationStarted({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+      newlyFetched.recordPodCrash({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+    };
 
-    preCaptured.recordInvocationStarted({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
-    newlyFetched.recordPodCrash({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+    recordEvents();
 
     expect(testRecorder.recordInvocationStarted).toHaveBeenCalledTimes(1);
     expect(testRecorder.recordPodCrash).toHaveBeenCalledTimes(1);
@@ -296,8 +296,7 @@ describe('metrics facade', () => {
     testRecorder.recordInvocationStarted.mockClear();
     testRecorder.recordPodCrash.mockClear();
 
-    preCaptured.recordInvocationStarted({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
-    newlyFetched.recordPodCrash({ runtimeMode: 'localPool', pluginId: 'plugin-a' });
+    recordEvents();
 
     expect(testRecorder.recordInvocationStarted).not.toHaveBeenCalled();
     expect(testRecorder.recordPodCrash).not.toHaveBeenCalled();
