@@ -14,6 +14,7 @@ import { PluginRuntimeModeEnum } from '@domain/value-objects/plugin.vo';
 import { failureResult, successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { env } from '@infrastructure/env';
+import { bindAbortListener } from '@shared/utils/abort';
 import { getProxyEnv } from '@shared/utils/proxy';
 
 import {
@@ -197,6 +198,32 @@ export class PluginPod {
     const requestId = randomUUID();
     const startedAt = Date.now();
     let streamTransferred = false;
+    let cancelSent = false;
+
+    const sendCancel = () => {
+      if (cancelSent || !this.channel) {
+        return;
+      }
+      cancelSent = true;
+      const reason =
+        options?.signal?.reason instanceof Error
+          ? options.signal.reason.message
+          : options?.signal?.reason !== undefined
+            ? String(options.signal.reason)
+            : undefined;
+      void this.channel
+        .notify(
+          PluginChannelHostMethod.cancel,
+          {
+            requestId,
+            ...(reason !== undefined ? { reason } : {})
+          },
+          { traceId: options?.invocationId }
+        )
+        .catch(() => {});
+    };
+
+    const cleanupCancelListener = bindAbortListener(options?.signal, sendCancel);
 
     this.activeRequests++;
     this.status = 'running';
@@ -253,6 +280,11 @@ export class PluginPod {
 
       if (result instanceof StreamData) {
         streamTransferred = true;
+        result.onClose(cleanupCancelListener);
+        if (options?.signal?.aborted) {
+          sendCancel();
+          cleanupCancelListener();
+        }
         return result as S extends true ? StreamData<R> : R;
       }
 
@@ -270,6 +302,7 @@ export class PluginPod {
       throw err;
     } finally {
       if (!streamTransferred) {
+        cleanupCancelListener();
         this.completeRequest();
       }
     }

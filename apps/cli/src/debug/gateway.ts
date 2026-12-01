@@ -172,7 +172,7 @@ async function connectSingleDebugGateway({
 }): Promise<DebugGatewayClient> {
   const socket = await openWebSocket(options.gatewayUrl);
   let targetsByPluginId = createTargetsByPluginId(targets);
-  const activeRequests = new Map<string, () => void>();
+  const activeRequests = new Map<string, (reason?: string) => void>();
   let closed = false;
   let session: ConnectionGatewaySession | null = null;
   let stopHeartbeat: () => void = () => undefined;
@@ -345,7 +345,7 @@ async function handleGatewayEnvelope({
   socket: WebSocket;
   session: ConnectionGatewaySession;
   targetsByPluginId: Map<string, DebugGatewayTarget>;
-  activeRequests: Map<string, () => void>;
+  activeRequests: Map<string, (reason?: string) => void>;
   envelope: ConnectionGatewayEnvelope;
   onLog?: (message: string) => void;
 }): Promise<void> {
@@ -376,8 +376,8 @@ async function handleGatewayEnvelope({
   onLog?.(`收到远程调试请求: ${source} ${pluginId} ${envelope.requestId ?? '-'}`);
 
   const abortController = new AbortController();
-  const cancelRequest = () => {
-    abortController.abort();
+  const cancelRequest = (reason?: string) => {
+    abortController.abort(reason);
     target.invokeBridge?.release(traceId);
   };
   activeRequests.set(requestId, cancelRequest);
@@ -406,7 +406,7 @@ async function handleGatewayEnvelope({
       invokeToken: request.payload.systemVar.invokeToken
     });
 
-    const result = await runDebugPlugin({
+    await runDebugPlugin({
       runtime: target.runtime,
       snapshot: target.snapshot,
       toolId: request.payload.childId,
@@ -414,19 +414,19 @@ async function handleGatewayEnvelope({
       input: request.payload.input,
       secrets: request.payload.secrets,
       systemVar: request.payload.systemVar,
+      requestId,
       traceId,
-      signal: abortController.signal
+      signal: abortController.signal,
+      onStreamMessage: async (message) => {
+        if (abortController.signal.aborted) {
+          return;
+        }
+        await sendStreamChunk(socket, session, envelope, message);
+      }
     });
 
     if (abortController.signal.aborted) {
       return;
-    }
-
-    for (const message of result.streamMessages) {
-      await sendStreamChunk(socket, session, envelope, message);
-      if (abortController.signal.aborted) {
-        return;
-      }
     }
 
     await sendEnvelope(socket, {
@@ -457,7 +457,7 @@ async function handleGatewayEnvelope({
 
 function handleCancelEvent(
   envelope: ConnectionGatewayEnvelope,
-  activeRequests: Map<string, () => void>,
+  activeRequests: Map<string, (reason?: string) => void>,
   onLog?: (message: string) => void
 ): void {
   const cancelPayload = ConnectionGatewayPluginDebugCancelPayloadSchema.safeParse(envelope.payload);
@@ -468,7 +468,7 @@ function handleCancelEvent(
   const cancel = activeRequests.get(envelope.requestId);
   if (cancel) {
     onLog?.(`收到远程调试取消请求: ${envelope.requestId}`);
-    cancel();
+    cancel(cancelPayload.data.reason);
   }
 }
 
