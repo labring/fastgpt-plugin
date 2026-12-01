@@ -1020,4 +1020,56 @@ describe('PluginService', () => {
     expect(podMock.pods[0].activeRequests).toBe(0);
     await service.destroy();
   });
+
+  it('rejects with AbortError, closes the stream, and releases the pod when a stream request aborts while pod.invoke is in flight', async () => {
+    const activeStream = StreamData.create();
+    let releaseInvoke!: () => void;
+    podMock.invokeHandlers.push(
+      () =>
+        new Promise((resolve) => {
+          releaseInvoke = () => resolve(activeStream);
+        })
+    );
+
+    const service = createService(
+      makeConfig({
+        minPods: 1,
+        maxPods: 1,
+        maxConcurrentRequestsPerPod: 1
+      })
+    );
+
+    await service.initialize();
+
+    const controller = new AbortController();
+    const pending = service.invoke({
+      eventName: 'run',
+      payload: { value: 1 },
+      returnStream: true,
+      options: {
+        invocationId: 'inv-stream-inflight-abort',
+        invoke: {
+          uploadFile: vi.fn(),
+          userInfo: vi.fn(),
+          getWecomCorpToken: vi.fn()
+        },
+        signal: controller.signal
+      }
+    });
+
+    await waitFor(() => expect(releaseInvoke).toBeDefined());
+    controller.abort();
+    releaseInvoke();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(activeStream.isClosed).toBe(true);
+    expect(service.getMetrics().errorRate).toBe(1);
+    expect(podMock.pods[0].activeRequests).toBe(0);
+    expect(
+      (service as unknown as { activeInvokeSessions: Map<string, unknown> }).activeInvokeSessions.has(
+        'inv-stream-inflight-abort'
+      )
+    ).toBe(false);
+    await service.destroy();
+  });
 });

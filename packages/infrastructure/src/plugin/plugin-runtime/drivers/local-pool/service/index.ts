@@ -71,11 +71,11 @@ export class PluginService {
       maxSize: () => this.config.maxQueueSize,
       timeoutMs: () => this.config.queueTimeout,
       onTimeout: (request, error) => {
-        this.recordRequestFailure(request, error, 'queue_timeout');
+        this.recordRequestFailed(request, error, 'queue_timeout');
         this.cleanupInvokeSession(request.options?.invocationId);
       },
       onAbort: (request, error) => {
-        this.recordRequestFailure(request, error);
+        this.recordRequestFailed(request, error);
         this.cleanupInvokeSession(request.options?.invocationId);
       }
     });
@@ -264,7 +264,7 @@ export class PluginService {
         this.queue.append(request);
       } catch (error) {
         const normalizedError = toError(error);
-        this.recordRequestFailure(request, normalizedError);
+        this.recordRequestFailed(request, normalizedError);
         this.cleanupInvokeSession(request.options?.invocationId);
         request.reject(normalizedError);
       }
@@ -393,7 +393,7 @@ export class PluginService {
     };
 
     const failRequest = (error: Error) => {
-      this.recordRequestFailure(request, error);
+      this.recordRequestFailed(request, error);
       this.cleanupInvokeSession(invocationId);
       this.releasePod(pod);
       request.reject(error);
@@ -416,6 +416,15 @@ export class PluginService {
 
       cleanupPreStreamAbort();
 
+      if (signal?.aborted) {
+        if (result instanceof StreamData) {
+          result.close();
+          pod.completeStreamRequest();
+        }
+        failRequest(createAbortError(signal.reason));
+        return;
+      }
+
       // 普通结果可立即释放资源；流式结果需要等 stream end/error/close/abort 后再释放。
       if (result instanceof StreamData) {
         this.bindStreamLifecycle({
@@ -425,11 +434,6 @@ export class PluginService {
           executionStartedAt
         });
         request.resolve(result);
-        return;
-      }
-
-      if (signal?.aborted) {
-        failRequest(createAbortError(signal.reason));
         return;
       }
 
@@ -456,8 +460,9 @@ export class PluginService {
   private recordRequestFailed(
     request: ServiceRequest,
     error: unknown,
-    failureKind: RuntimeFailureKind
+    failureKind: RuntimeFailureKind = getRuntimeFailureKind(error)
   ): void {
+    this.stats.recordFailed();
     getRuntimeMetrics().recordInvocationFailed({
       ...this.getRuntimeMetricAttributes(),
       failureKind
@@ -488,7 +493,6 @@ export class PluginService {
     }
 
     this.queue.rejectAll(error, (request) => {
-      this.stats.recordFailed();
       this.recordRequestFailed(request, error, 'startup_blocked');
       this.cleanupInvokeSession(request.options?.invocationId);
     });
@@ -568,7 +572,7 @@ export class PluginService {
         if (!cleanup()) {
           return;
         }
-        this.recordRequestFailure(request, error);
+        this.recordRequestFailed(request, error);
       });
 
     result.onClose(() => {
@@ -576,7 +580,7 @@ export class PluginService {
         return;
       }
       if (signal?.aborted) {
-        this.recordRequestFailure(request, createAbortError(signal.reason));
+        this.recordRequestFailed(request, createAbortError(signal.reason));
         return;
       }
       this.recordRequestCompleted(request);
@@ -602,15 +606,6 @@ export class PluginService {
       result.fail(error);
     }, remainingMs);
     timeout.unref?.();
-  }
-
-  private recordRequestFailure(
-    request: ServiceRequest,
-    error: Error,
-    failureKind: RuntimeFailureKind = getRuntimeFailureKind(error)
-  ): void {
-    this.stats.recordFailed();
-    this.recordRequestFailed(request, error, failureKind);
   }
 
   private cleanupInvokeSession(invocationId?: string): void {
