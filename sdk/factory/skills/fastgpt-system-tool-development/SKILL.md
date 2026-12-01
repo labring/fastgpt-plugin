@@ -69,6 +69,7 @@ npx @fastgpt-plugin/cli pack --entry <plugin-directory> --dist <plugin-directory
 - 高级 metadata 仍可使用低层 `.meta()`；手动书写 `z.object()` 时，密钥字段使用 `.meta({ isSecret: true | false, ... } satisfies SecretSchemaMetaType)`。
 - handler 返回值必须匹配 `outputSchema`。
 - 需要向模型返回图片时，用 `defineContentSchema(valueType)` 声明多模态输出字段，返回 `{ value, images }`。
+- 需要反向调用 FastGPT 平台模型时，在 `inputSchema` 中使用 SDK 导出的 `Model` 常量（`format: 'modelId'`）声明单个模型入参并设置 `isToolParam: false`，在 `manifest.permission` 中声明 `model:invoke`，在 handler 中通过 `ctx.invoke.createModelClient()` 获取标准官方 `OpenAI` SDK 客户端发起 `chat.completions.create()` 调用。
 
 manifest 至少包含：
 
@@ -96,6 +97,7 @@ manifest 至少包含：
 - `userInfo:read`: 读取用户信息，例如调用 `ctx.invoke.userInfo()`。
 - `teamInfo:read`: 读取团队信息。
 - `model:read`: 读取模型信息。
+- `model:invoke`: 反向调用 FastGPT 平台模型，例如通过 `ctx.invoke.createModelClient()` 发起 `chat.completions.create()`。
 - `dataset:read`: 读取知识库信息。
 - `file-upload:allow`: 上传文件，例如调用 `ctx.invoke.uploadFile()`。
 
@@ -106,6 +108,7 @@ manifest 至少包含：
 - 错误信息应能帮助定位问题，同时避免暴露密钥、令牌和完整上游敏感响应。
 - 需要向用户展示执行进度时使用 `ctx.streamResponse()`。
 - 需要生成文件时使用 `ctx.invoke.uploadFile()`，并在 `manifest.permission` 中声明 `file-upload:allow`；收到 `[result, err]` 的 `err` 时保留原始 `err`，避免覆盖反向调用的宿主错误信息。
+- 需要反向调用模型时使用 `ctx.invoke.createModelClient()`，并在 `manifest.permission` 中声明 `model:invoke`；模型入参仅支持单个 `Model`（`format: 'modelId'`），调用时 `model` 必须传 `input.model`（FastGPT `modelId`），不可硬编码或传入上游原始模型名；计费由 FastGPT 透明处理，插件不接触 `usageId`。本地 `cli debug` 不提供模型调用虚拟实现，需通过 `cli dev` 远程联调连接测试环境验证。
 
 ## 头像规范
 
@@ -288,12 +291,71 @@ const handler = createToolHandler({
 
 工作流中该字段的类型和值都是 `value`；Agent 将 `value` 转成文本，按字段顺序追加对应图片。`images` 可为空；每条结果最多发送 4 张图片。图片 URL 支持 http(s) 或图片 data URI，`detail` 可为 `auto`、`low`、`high`。仅支持图片；普通字段和未标记的 `content` 保持业务数据，不自动转成视觉输入。
 
+## 反向调用 FastGPT 模型（可选）
+
+使用 SDK 导出的 `Model` 常量声明单个模型入参（`format: 'modelId'`，设置 `isToolParam: false`），在 `manifest.permission` 中声明 `model:invoke`，通过 `ctx.invoke.createModelClient()` 发起标准 OpenAI `chat.completions.create()` 调用（支持流式与非流式，当前仅开放 `chat.completions`）：
+
+```ts
+import {
+  createToolHandler,
+  defineInputSchema,
+  defineOutputSchema,
+  defineTool,
+  Model
+} from '@fastgpt-plugin/sdk-factory';
+import z from 'zod';
+
+const handler = createToolHandler({
+  inputSchema: defineInputSchema({
+    model: {
+      type: Model,
+      title: { en: 'Model', 'zh-CN': '模型' },
+      isToolParam: false
+    },
+    prompt: {
+      type: z.string().min(1),
+      title: { en: 'Prompt', 'zh-CN': '提示词' },
+      isToolParam: true
+    }
+  }),
+  outputSchema: defineOutputSchema({
+    result: {
+      type: z.string(),
+      title: { en: 'Result', 'zh-CN': '结果' }
+    }
+  }),
+  handler: async (input, ctx) => {
+    const ai = ctx.invoke.createModelClient();
+    const completion = await ai.chat.completions.create({
+      model: input.model,
+      messages: [{ role: 'user', content: input.prompt }]
+    });
+
+    return {
+      result: completion.choices[0]?.message?.content ?? ''
+    };
+  }
+});
+
+export default defineTool({
+  manifest: {
+    pluginId: 'model-invoke-example',
+    version: '1.0.0',
+    name: { en: 'Model Invoke Example', 'zh-CN': '模型反向调用示例' },
+    description: { en: 'Call a FastGPT model', 'zh-CN': '反向调用 FastGPT 模型' },
+    permission: ['model:invoke']
+  },
+  handler
+});
+```
+
 ## 验证重点
 
 - `index.ts` 默认导出正确。
 - `manifest` 字段完整，国际化字段包含 `en` 和 `zh-CN`。
 - `permission` 只包含插件实际使用的权限，且权限值来自当前支持的枚举。
-- 使用 `ctx.invoke` 时已在 `manifest.permission` 声明对应权限，例如上传文件声明 `file-upload:allow`。
+- 使用 `ctx.invoke` 时已在 `manifest.permission` 声明对应权限，例如上传文件声明 `file-upload:allow`，反向调用模型声明 `model:invoke`。
+- 反向调用模型时使用 `Model`（`format: 'modelId'`）声明单个模型入参并设置 `isToolParam: false`，调用 `createModelClient()` 时直接传入 FastGPT `modelId`（不传原始模型名），且通过远程联调（`cli dev`）验证真实调用与计费。
 - Zod schema 覆盖全部用户可见输入和输出；推荐由 AI 托管补充的输入字段设置 `isToolParam: true`。
 - handler 成功路径返回值与 `outputSchema` 一致。
 - 多模态输出使用 `defineContentSchema`，返回的 `value` 符合声明类型，`images` 只包含合法的 `image_url` parts。

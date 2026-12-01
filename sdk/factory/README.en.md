@@ -109,7 +109,7 @@ The handler context includes:
 | --- | --- |
 | `systemVar` | System variables injected by FastGPT. |
 | `secrets` | Secret values validated by `secretSchema`. |
-| `invoke` | Client for invoking host capabilities, such as file upload. |
+| `invoke` | Client for invoking host capabilities, including file upload (`uploadFile`), reverse model invocation (`createModelClient`), and user info (`userInfo`). |
 | `streamResponse` | Sends streaming tool answers. |
 
 ### `defineInputSchema(fields)`, `defineOutputSchema(fields)`, and `defineSecretSchema(fields)`
@@ -247,7 +247,7 @@ export default defineToolSet({
 | `repoUrl` | No | Repository URL. |
 | `tutorialUrl` | No | Tutorial URL. |
 | `tags` | No | Plugin tags. |
-| `permission` | No | Plugin permission declarations. |
+| `permission` | No | Plugin permission declarations (such as `file-upload:allow`, `model:invoke`, `userInfo:read`). |
 | `icon` | No | Plugin icon; the build pipeline can fill it automatically. |
 
 ## Localized Schema Text and Tool Descriptions
@@ -295,7 +295,55 @@ For directly authored `z.object()` schemas or advanced field metadata, the low-l
 
 ## Host Invocation
 
-Use `ctx.invoke` to call FastGPT host capabilities. The SDK currently exposes file upload.
+Use `ctx.invoke` to call FastGPT host capabilities. Always declare the matching permission in `manifest.permission`:
+
+- `uploadFile()`: Upload a file (requires `file-upload:allow`), returning a `[result, err]` tuple.
+- `createModelClient()`: Create a standard official `OpenAI` SDK client proxied through the host channel (requires `model:invoke`), supporting streaming and non-streaming `chat.completions.create()`. Pair it with the exported `Model` schema constant (`z.string().meta({ format: 'modelId' })`, recommended `isToolParam: false`) in `inputSchema`, pass the FastGPT-provided `modelId` as `model`, and let FastGPT handle team authorization and transparent billing.
+- `userInfo()`: Read current user info (requires `userInfo:read`), returning a `[result, err]` tuple.
+
+```ts
+import {
+  createToolHandler,
+  defineInputSchema,
+  defineOutputSchema,
+  Model
+} from '@fastgpt-plugin/sdk-factory';
+import z from 'zod';
+
+const summarizeHandler = createToolHandler({
+  inputSchema: defineInputSchema({
+    model: {
+      type: Model,
+      title: { en: 'Model', 'zh-CN': '模型' },
+      isToolParam: false
+    },
+    text: {
+      type: z.string().min(1),
+      title: { en: 'Text', 'zh-CN': '文本' },
+      isToolParam: true
+    }
+  }),
+  outputSchema: defineOutputSchema({
+    summary: {
+      type: z.string(),
+      title: { en: 'Summary', 'zh-CN': '摘要' }
+    }
+  }),
+  handler: async (input, ctx) => {
+    const ai = ctx.invoke.createModelClient();
+    const completion = await ai.chat.completions.create({
+      model: input.model,
+      messages: [{ role: 'user', content: input.text }]
+    });
+
+    return {
+      summary: completion.choices[0]?.message?.content ?? ''
+    };
+  }
+});
+```
+
+File upload example:
 
 ```ts
 const handler = createToolHandler({
