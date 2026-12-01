@@ -35,6 +35,7 @@ export type DebugGatewayTarget = {
   invokeBridge?: {
     bind(traceId: string, input: { invokeToken: string }): void;
     release(traceId: string): void;
+    abortAll?(): void;
   };
 };
 
@@ -190,6 +191,9 @@ async function connectSingleDebugGateway({
         cancel();
       }
       activeRequests.clear();
+      for (const target of targetsByPluginId.values()) {
+        target.invokeBridge?.abortAll?.();
+      }
       resolve();
     });
     socket.addEventListener('error', () => {
