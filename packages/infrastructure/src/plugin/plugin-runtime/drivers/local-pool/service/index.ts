@@ -5,7 +5,7 @@ import type { PluginInvokeEventNameType } from '@domain/ports/plugin/plugin-runt
 import type { PluginPermissionEnumType } from '@domain/value-objects/permission.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { getRuntimeMetrics, type RuntimeFailureKind } from '@infrastructure/metrics';
-import { bindAbortListener, createAbortError, isAbortError } from '@shared/utils/abort';
+import { bindAbortListener, createAbortError, isAbortError, raceWithAbort } from '@shared/utils/abort';
 
 import type { PluginPod } from '../pod';
 import type {
@@ -142,12 +142,7 @@ export class PluginService {
     const createdPod = await this.createPodForImmediateInvoke(resolvedOptions?.signal);
     if (resolvedOptions?.signal?.aborted) {
       const abortError = createAbortError(resolvedOptions.signal.reason);
-      this.stats.recordFailed();
-      getRuntimeMetrics().recordInvocationFailed({
-        ...this.getRuntimeMetricAttributes(),
-        failureKind: getRuntimeFailureKind(abortError)
-      });
-      this.cleanupInvokeSession(resolvedOptions.invocationId);
+      this.recordPreRequestFailure(abortError, resolvedOptions.invocationId);
       if (createdPod) {
         this.processQueue();
       }
@@ -169,12 +164,11 @@ export class PluginService {
     // Pod 连续启动失败后会触发启动熔断；当没有存量 Pod 可兜底时，新请求直接失败。
     const startupBlockedError = this.fleet.getStartupBlockedError();
     if (startupBlockedError) {
-      this.stats.recordFailed();
-      getRuntimeMetrics().recordInvocationFailed({
-        ...this.getRuntimeMetricAttributes(),
-        failureKind: 'startup_blocked'
-      });
-      this.cleanupInvokeSession(resolvedOptions?.invocationId);
+      this.recordPreRequestFailure(
+        startupBlockedError,
+        resolvedOptions?.invocationId,
+        'startup_blocked'
+      );
       throw startupBlockedError;
     }
 
@@ -333,43 +327,12 @@ export class PluginService {
       return null;
     });
 
-    if (!signal) {
-      return createPromise;
-    }
-    if (signal.aborted) {
+    return raceWithAbort(createPromise, signal, () => {
+      // 仅唤醒已中止的调用方；后台仍在启动的 Pod 完成后仍归入池中并尝试消费队列。
       void createPromise.then((pod) => {
         if (pod) {
           this.processQueue();
         }
-      });
-      return null;
-    }
-
-    return new Promise<PluginPod | null>((resolve) => {
-      let settled = false;
-      let cleanupAbort: () => void = () => {};
-
-      const finish = (pod: PluginPod | null) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanupAbort();
-        resolve(pod);
-      };
-
-      cleanupAbort = bindAbortListener(signal, () => {
-        // 仅唤醒已中止的调用方；后台仍在启动的 Pod 完成后仍归入池中并尝试消费队列。
-        void createPromise.then((pod) => {
-          if (pod) {
-            this.processQueue();
-          }
-        });
-        finish(null);
-      });
-
-      void createPromise.then((pod) => {
-        finish(pod);
       });
     });
   }
@@ -380,12 +343,7 @@ export class PluginService {
       this.processQueue();
       return promise;
     } catch (error) {
-      this.stats.recordFailed();
-      getRuntimeMetrics().recordInvocationFailed({
-        ...this.getRuntimeMetricAttributes(),
-        failureKind: getRuntimeFailureKind(error)
-      });
-      this.cleanupInvokeSession(input.options?.invocationId);
+      this.recordPreRequestFailure(error, input.options?.invocationId);
       return Promise.reject(error);
     }
   }
@@ -506,6 +464,19 @@ export class PluginService {
       durationMs: duration
     });
     this.callbacks.onRequestCompleted?.({ requestId: request.requestId, duration });
+  }
+
+  private recordPreRequestFailure(
+    error: unknown,
+    invocationId?: string,
+    failureKind: RuntimeFailureKind = getRuntimeFailureKind(error)
+  ): void {
+    this.stats.recordFailed();
+    getRuntimeMetrics().recordInvocationFailed({
+      ...this.getRuntimeMetricAttributes(),
+      failureKind
+    });
+    this.cleanupInvokeSession(invocationId);
   }
 
   private recordRequestFailed(

@@ -4,9 +4,9 @@ import {
   bindAbortListener,
   createAbortableByteStream,
   createAbortError,
-  createClientClosedResponse,
   isAbortError,
-  linkAbortController
+  linkAbortController,
+  raceWithAbort
 } from './abort';
 
 describe('abort utils', () => {
@@ -29,10 +29,33 @@ describe('abort utils', () => {
     expect(isAbortError('AbortError')).toBe(false);
   });
 
-  it('createClientClosedResponse returns an empty 499 Response', () => {
-    const response = createClientClosedResponse();
-    expect(response.status).toBe(499);
-    expect(response.body).toBeNull();
+  it('raceWithAbort resolves to null and invokes onAbort when signal aborts before or during promise', async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const onPreAbort = vi.fn();
+    await expect(
+      raceWithAbort(Promise.reject(new Error('late error')), preAborted.signal, onPreAbort)
+    ).resolves.toBeNull();
+    expect(onPreAbort).toHaveBeenCalledTimes(1);
+
+    const controller = new AbortController();
+    const onAbort = vi.fn();
+    let resolvePending!: (value: string) => void;
+    const pending = new Promise<string>((resolve) => {
+      resolvePending = resolve;
+    });
+    const raced = raceWithAbort(pending, controller.signal, onAbort);
+    controller.abort();
+    await expect(raced).resolves.toBeNull();
+    expect(onAbort).toHaveBeenCalledTimes(1);
+    resolvePending('late');
+
+    const okController = new AbortController();
+    const onOkAbort = vi.fn();
+    await expect(raceWithAbort(Promise.resolve('done'), okController.signal, onOkAbort)).resolves.toBe(
+      'done'
+    );
+    expect(onOkAbort).not.toHaveBeenCalled();
   });
 
   it('bindAbortListener invokes immediately when signal is already aborted', () => {

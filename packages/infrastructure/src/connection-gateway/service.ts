@@ -11,7 +11,7 @@ import {
   type ConnectionGatewaySessionStatusView,
 } from '@domain/value-objects/connection-gateway.vo';
 import { createError } from '@domain/value-objects/error.vo';
-import { bindAbortListener, createAbortError } from '@shared/utils/abort';
+import { createAbortError, raceWithAbort } from '@shared/utils/abort';
 
 import { ErrorCode } from '../errors/error.registry';
 
@@ -411,7 +411,7 @@ export class ConnectionGatewayService {
         blockMs: Math.min(this.deps.options.mailboxBlockMs, remainingMs),
         count: 10
       });
-      const messages: Awaited<typeof readPromise> | null = await readMailboxWithAbort(
+      const messages: Awaited<typeof readPromise> | null = await raceWithAbort(
         readPromise,
         input.signal
       );
@@ -476,53 +476,6 @@ export class ConnectionGatewayService {
     });
     this.logs.set(sessionId, logs.slice(-100));
   }
-}
-
-function readMailboxWithAbort<T>(
-  readPromise: Promise<T>,
-  signal?: AbortSignal
-): Promise<T | null> {
-  if (!signal) {
-    return readPromise;
-  }
-  if (signal.aborted) {
-    void readPromise.catch(() => {});
-    return Promise.resolve(null);
-  }
-
-  return new Promise<T | null>((resolve, reject) => {
-    let settled = false;
-    let cleanupAbort: () => void = () => {};
-    const finish = (cb: () => void) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      cleanupAbort();
-      cb();
-    };
-
-    cleanupAbort = bindAbortListener(signal, () => {
-      void readPromise.catch(() => {});
-      finish(() => resolve(null));
-    });
-
-    if (settled) {
-      return;
-    }
-
-    readPromise.then(
-      (value) => finish(() => resolve(value)),
-      (error) =>
-        finish(() => {
-          if (signal.aborted) {
-            resolve(null);
-            return;
-          }
-          reject(error);
-        })
-    );
-  });
 }
 
 function isTerminalReplyEnvelope(envelope: ConnectionGatewayEnvelope): boolean {

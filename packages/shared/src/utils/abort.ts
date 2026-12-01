@@ -21,13 +21,6 @@ export function isAbortError(error: unknown): boolean {
 }
 
 /**
- * 构造 HTTP 499 Client Closed Request 响应（用于流启动前客户端已断开）。
- */
-export function createClientClosedResponse(): Response {
-  return new Response(null, { status: 499 });
-}
-
-/**
  * 绑定 AbortSignal 监听器：若已中止则立即执行一次回调，返回清理函数用于解绑监听。
  */
 export function bindAbortListener(
@@ -60,6 +53,59 @@ export function linkAbortController(
     if (!controller.signal.aborted) {
       controller.abort(signal?.reason);
     }
+  });
+}
+
+/**
+ * 将 Promise 与 AbortSignal 竞态：若信号中止则立即返回 null 并触发可选 onAbort 回调，同时吞掉原 Promise 后续 rejection。
+ */
+export function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+  onAbort?: () => void
+): Promise<T | null> {
+  if (!signal) {
+    return promise;
+  }
+  if (signal.aborted) {
+    void promise.catch(() => {});
+    onAbort?.();
+    return Promise.resolve(null);
+  }
+
+  return new Promise<T | null>((resolve, reject) => {
+    let settled = false;
+    let cleanupAbort: () => void = () => {};
+    const finish = (cb: () => void) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanupAbort();
+      cb();
+    };
+
+    cleanupAbort = bindAbortListener(signal, () => {
+      void promise.catch(() => {});
+      onAbort?.();
+      finish(() => resolve(null));
+    });
+
+    if (settled) {
+      return;
+    }
+
+    promise.then(
+      (value) => finish(() => resolve(value)),
+      (error) =>
+        finish(() => {
+          if (signal.aborted) {
+            resolve(null);
+            return;
+          }
+          reject(error);
+        })
+    );
   });
 }
 

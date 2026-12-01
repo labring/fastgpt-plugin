@@ -153,6 +153,13 @@ export const R = {
   error: fail
 };
 
+/**
+ * 构造 HTTP 499 Client Closed Request 响应（用于流启动前客户端已断开）。
+ */
+export function createClientClosedResponse(): Response {
+  return new Response(null, { status: 499 });
+}
+
 function getHttpErrorCode(status: ContentfulStatusCode): string {
   if (status === 400) return ErrorCode.badRequest;
   if (status === 401) return ErrorCode.unauthorized;
