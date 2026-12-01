@@ -12,7 +12,7 @@ export const Model: z.ZodString = z.string().meta({ format: 'modelId' });
  * String array schema annotated with `format: "datasetIds"` so FastGPT renders a dataset
  * selector and passes the selected dataset IDs (`string[]`) to the plugin handler.
  */
-export const Dataset: z.ZodArray<z.ZodString> = z.array(z.string()).meta({ format: 'datasetIds' });
+export const Datasets: z.ZodArray<z.ZodString> = z.array(z.string()).meta({ format: 'datasetIds' });
 
 type UiFieldDefinition<T extends z.ZodType> = {
   type: T;

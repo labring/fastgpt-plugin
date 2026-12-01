@@ -19,7 +19,7 @@ export type {
   SecretFieldDefinition
 } from './schema-helpers';
 export {
-  Dataset,
+  Datasets,
   defineInputSchema,
   defineOutputSchema,
   defineSecretSchema,

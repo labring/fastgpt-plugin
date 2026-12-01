@@ -19,7 +19,7 @@ import {
 
 import {
   createToolHandler,
-  Dataset,
+  Datasets,
   defineInputSchema,
   defineOutputSchema,
   defineTool,
@@ -700,7 +700,7 @@ describe('InvokeClient.chatCompletion & createModelClient', () => {
     });
   });
 
-  it('integrates with defineTool, Dataset helper, and ctx.invoke.dataset.search() over LocalDebugRuntime', async () => {
+  it('integrates with defineTool, Datasets helper, and ctx.invoke.dataset.search() over LocalDebugRuntime', async () => {
     const runtime = createLocalDebugRuntime();
     setCurrentLocalDebugRuntime(runtime);
     process.env.RUNTIME_MODE = 'dev';
@@ -718,7 +718,7 @@ describe('InvokeClient.chatCompletion & createModelClient', () => {
       handler: createToolHandler({
         inputSchema: defineInputSchema({
           datasets: {
-            type: Dataset,
+            type: Datasets,
             title: { en: 'Datasets', 'zh-CN': '知识库' }
           },
           query: {

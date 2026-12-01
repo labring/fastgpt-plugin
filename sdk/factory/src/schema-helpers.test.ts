@@ -3,7 +3,7 @@ import z from 'zod';
 
 import {
   createToolHandler,
-  Dataset,
+  Datasets,
   defineInputSchema,
   defineOutputSchema,
   defineSecretSchema,
@@ -328,11 +328,11 @@ describe('schema definition helpers', () => {
     expect(Model.meta()).toEqual({ format: 'modelId' });
   });
 
-  it('supports Dataset schema helper standalone and inside defineInputSchema', () => {
-    expect(Dataset.parse(['ds-1', 'ds-2'])).toEqual(['ds-1', 'ds-2']);
-    expect(Dataset.safeParse('ds-1').success).toBe(false);
-    expect(Dataset.safeParse([123]).success).toBe(false);
-    expect(z.toJSONSchema(Dataset)).toMatchObject({
+  it('supports Datasets schema helper standalone and inside defineInputSchema', () => {
+    expect(Datasets.parse(['ds-1', 'ds-2'])).toEqual(['ds-1', 'ds-2']);
+    expect(Datasets.safeParse('ds-1').success).toBe(false);
+    expect(Datasets.safeParse([123]).success).toBe(false);
+    expect(z.toJSONSchema(Datasets)).toMatchObject({
       type: 'array',
       items: { type: 'string' },
       format: 'datasetIds'
@@ -340,12 +340,12 @@ describe('schema definition helpers', () => {
 
     const uiInputSchema = defineInputSchema({
       datasets: {
-        type: Dataset,
+        type: Datasets,
         title: text('Datasets', '知识库'),
         description: text('Select datasets to search', '选择要检索的知识库')
       },
       optionalDatasets: {
-        type: Dataset.optional(),
+        type: Datasets.optional(),
         title: text('Fallback datasets', '备用知识库')
       }
     });
@@ -387,7 +387,7 @@ describe('schema definition helpers', () => {
       },
       required: ['datasets']
     });
-    expect(Dataset.meta()).toEqual({ format: 'datasetIds' });
+    expect(Datasets.meta()).toEqual({ format: 'datasetIds' });
   });
 });
 
