@@ -306,6 +306,7 @@ import {
   createToolHandler,
   defineInputSchema,
   defineOutputSchema,
+  defineTool,
   Model
 } from '@fastgpt-plugin/sdk-factory';
 import z from 'zod';
@@ -340,6 +341,17 @@ const summarizeHandler = createToolHandler({
       summary: completion.choices[0]?.message?.content ?? ''
     };
   }
+});
+
+export default defineTool({
+  manifest: {
+    pluginId: 'text-summarizer',
+    version: '1.0.0',
+    name: { en: 'Text Summarizer', 'zh-CN': '文本总结器' },
+    description: { en: 'Summarize text with a FastGPT model', 'zh-CN': '使用 FastGPT 模型总结文本' },
+    permission: ['model:invoke']
+  },
+  handler: summarizeHandler
 });
 ```
 
