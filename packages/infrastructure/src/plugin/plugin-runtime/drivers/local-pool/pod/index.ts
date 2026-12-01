@@ -7,7 +7,8 @@ import {
   type InvokeChatCompletionReplyMetaType,
   InvokeMethodEnum,
   type InvokeUploadFileInputType,
-  parseInvokeChatCompletionInput
+  parseInvokeChatCompletionInput,
+  parseInvokeDatasetSearchInput
 } from '@domain/ports/invoke.port';
 import { getInvokeMethodPermission } from '@domain/ports/invoke-permission';
 import { PluginRuntimeModeEnum } from '@domain/value-objects/plugin.vo';
@@ -532,6 +533,35 @@ export class PluginPod {
           if (!streamTransferred) {
             unsubClose?.();
           }
+        }
+      }
+      case InvokeMethodEnum['dataset.search']: {
+        if (!invokeSession.datasetSearch) {
+          return failureResult(
+            {
+              en: `Method not found: ${request.method}`,
+              'zh-CN': `未找到方法: ${request.method}`
+            },
+            null
+          );
+        }
+
+        const [searchInput, inputErr] = parseInvokeDatasetSearchInput(request.args);
+        if (inputErr) {
+          return [null, inputErr];
+        }
+
+        const abortController = new AbortController();
+        const unsubClose = this.channel?.onClose(() => abortController.abort());
+        try {
+          return await invokeSession.datasetSearch(searchInput, {
+            signal: abortController.signal
+          });
+        } catch (error) {
+          abortController.abort();
+          throw error;
+        } finally {
+          unsubClose?.();
         }
       }
     }

@@ -44,8 +44,8 @@ const rawInvokeMethodEnumSchema = z.enum([
   'userInfo',
   'wecomCorpToken',
   'chatCompletion',
+  'dataset.search',
   'unknown'
-  // 'datasetQuery',
   // 'teamInfo'
 ]);
 
@@ -121,6 +121,213 @@ export function parseInvokeChatCompletionInput(
   return successResult(parsed.data);
 }
 
+const DatasetTagNameSchema = z.string().trim().min(1).max(100);
+const DatasetTagScalarSchema = z.union([z.string(), z.number()]);
+const DatasetWeightSchema = z.number().min(0).max(1);
+const DatasetModelIdSchema = z.string().trim().min(1);
+const DatasetIdSchema = z.string().trim().min(1);
+const DatasetResultSimilaritySchema = DatasetWeightSchema.default(0);
+
+export const InvokeDatasetSearchModeSchema = z.enum([
+  'embedding',
+  'fullTextRecall',
+  'mixedRecall'
+]);
+export const InvokeDatasetSearchModeEnum = InvokeDatasetSearchModeSchema.enum;
+export type InvokeDatasetSearchModeType = z.infer<typeof InvokeDatasetSearchModeSchema>;
+
+export const InvokeDatasetSearchScoreTypeSchema = z.enum([
+  'embedding',
+  'fullText',
+  'reRank',
+  'rrf'
+]);
+export const InvokeDatasetSearchScoreTypeEnum = InvokeDatasetSearchScoreTypeSchema.enum;
+export type InvokeDatasetSearchScoreType = z.infer<typeof InvokeDatasetSearchScoreTypeSchema>;
+
+export const InvokeDatasetSearchTagConditionSchema = z.discriminatedUnion('op', [
+  z.strictObject({
+    tag: DatasetTagNameSchema,
+    op: z.enum(['$empty', '$notEmpty'])
+  }),
+  z.strictObject({
+    tag: DatasetTagNameSchema,
+    op: z.enum(['$eq', '$ne', '$gt', '$lt', '$gte', '$lte']),
+    value: DatasetTagScalarSchema
+  }),
+  z.strictObject({
+    tag: DatasetTagNameSchema,
+    op: z.enum(['$contains', '$notContains']),
+    value: z.union([z.string().min(1), z.array(z.string()).min(1)])
+  }),
+  z.strictObject({
+    tag: DatasetTagNameSchema,
+    op: z.enum(['$startsWith', '$endsWith', '$regex']),
+    value: z.string().min(1)
+  }),
+  z.strictObject({
+    tag: DatasetTagNameSchema,
+    op: z.enum(['$is', '$isNot', '$in', '$notIn']),
+    value: z.array(z.string())
+  })
+]);
+export type InvokeDatasetSearchTagConditionType = z.infer<
+  typeof InvokeDatasetSearchTagConditionSchema
+>;
+
+export const InvokeDatasetSearchFilterSchema = z.strictObject({
+  collectionIds: z.array(DatasetIdSchema).min(1).max(500).optional(),
+  createTime: z
+    .strictObject({
+      gte: z.iso.datetime({ offset: true }).optional(),
+      lte: z.iso.datetime({ offset: true }).optional()
+    })
+    .refine(
+      (range) => range.gte !== undefined || range.lte !== undefined,
+      'Time range must not be empty'
+    )
+    .refine(
+      (range) =>
+        range.gte === undefined ||
+        range.lte === undefined ||
+        Date.parse(range.gte) <= Date.parse(range.lte),
+      'Start time must not be later than end time'
+    )
+    .optional(),
+  tags: z
+    .strictObject({
+      and: z.array(InvokeDatasetSearchTagConditionSchema).min(1).max(50).optional(),
+      or: z.array(InvokeDatasetSearchTagConditionSchema).min(1).max(50).optional()
+    })
+    .refine(
+      (tags) => tags.and !== undefined || tags.or !== undefined,
+      'Tag conditions must not be empty'
+    )
+    .optional()
+});
+export type InvokeDatasetSearchFilterType = z.infer<typeof InvokeDatasetSearchFilterSchema>;
+
+export const InvokeDatasetSearchInputSchema = z.strictObject({
+  scope: z.strictObject({
+    datasetIds: z.array(DatasetIdSchema).min(1).max(100),
+    filter: InvokeDatasetSearchFilterSchema.optional()
+  }),
+  query: z.strictObject({
+    text: z.string().trim().min(1).max(10000)
+  }),
+  retrieval: z
+    .strictObject({
+      mode: InvokeDatasetSearchModeSchema.default(InvokeDatasetSearchModeEnum.embedding),
+      embeddingWeight: DatasetWeightSchema.default(0.5)
+    })
+    .prefault({}),
+  rerank: z
+    .discriminatedUnion('enabled', [
+      z.strictObject({
+        enabled: z.literal(false)
+      }),
+      z.strictObject({
+        enabled: z.literal(true),
+        modelId: DatasetModelIdSchema.optional(),
+        candidateNum: z.number().int().min(10).max(100).optional(),
+        weight: DatasetWeightSchema.default(0.5)
+      })
+    ])
+    .default({ enabled: false }),
+  queryExtension: z
+    .discriminatedUnion('enabled', [
+      z.strictObject({
+        enabled: z.literal(false)
+      }),
+      z.strictObject({
+        enabled: z.literal(true),
+        modelId: DatasetModelIdSchema.optional(),
+        background: z.string().max(100000).default('')
+      })
+    ])
+    .default({ enabled: false }),
+  result: z
+    .union([
+      z.strictObject({
+        maxTokens: z.number().int().min(1),
+        topk: z.never().optional(),
+        similarity: DatasetResultSimilaritySchema
+      }),
+      z.strictObject({
+        topk: z.number().int().min(1).max(100).default(20),
+        maxTokens: z.never().optional(),
+        similarity: DatasetResultSimilaritySchema
+      })
+    ])
+    .prefault({})
+});
+
+export type InvokeDatasetSearchInputType = z.input<typeof InvokeDatasetSearchInputSchema>;
+export type InvokeDatasetSearchParamsType = z.output<typeof InvokeDatasetSearchInputSchema>;
+
+export const InvokeDatasetSearchItemSchema = z.object({
+  id: z.string(),
+  datasetId: z.string(),
+  collectionId: z.string(),
+  q: z.string(),
+  a: z.string().optional(),
+  imageId: z.string().optional(),
+  imagePreivewUrl: z.string().optional(),
+  updateTime: z
+    .union([z.string(), z.date()])
+    .transform((value) => (value instanceof Date ? value.toISOString() : value)),
+  sourceName: z.string(),
+  sourceId: z.string().optional(),
+  chunkIndex: z.number(),
+  indexStatus: z.string().optional(),
+  indexErrorMsg: z.string().optional(),
+  imageDescMap: z.record(z.string(), z.string()).optional(),
+  score: z.array(
+    z.object({
+      type: InvokeDatasetSearchScoreTypeSchema,
+      value: z.number(),
+      index: z.number()
+    })
+  ),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  retrievalRank: z.number().optional(),
+  synonymMappings: z.record(z.string(), z.string()).optional()
+});
+export type InvokeDatasetSearchItemType = z.infer<typeof InvokeDatasetSearchItemSchema>;
+
+export const InvokeDatasetSearchOutputSchema = z.object({
+  list: z.array(InvokeDatasetSearchItemSchema),
+  meta: z.object({
+    durationMs: z.number().nonnegative(),
+    searchMode: InvokeDatasetSearchModeSchema,
+    maxTokens: z.number(),
+    similarity: z.number(),
+    usingSimilarityFilter: z.boolean(),
+    usingReRank: z.boolean(),
+    queryExtensionModelId: z.string().optional()
+  })
+});
+export type InvokeDatasetSearchOutputType = z.infer<typeof InvokeDatasetSearchOutputSchema>;
+
+/**
+ * Normalizes and validates raw `dataset.search` arguments from channel or host requests.
+ */
+export function parseInvokeDatasetSearchInput(
+  raw: unknown
+): Result<InvokeDatasetSearchParamsType> {
+  const parsed = InvokeDatasetSearchInputSchema.safeParse(raw);
+  if (!parsed.success) {
+    return failureResult(
+      {
+        en: 'Invalid invoke dataset search input',
+        'zh-CN': '反向调用知识库检索参数格式错误'
+      },
+      parsed.error
+    );
+  }
+  return successResult(parsed.data);
+}
+
 /**
  * Reverse invocation capabilities provided by the FastGPT host.
  */
@@ -134,9 +341,11 @@ export interface InvokePort {
     input: InvokeChatCompletionInputType,
     options?: { signal?: AbortSignal }
   ): Promise<Result<InvokeChatCompletionOutputType>>;
-
-  // /** 知识库搜索 */
-  // datasetQuery(): any;
+  /** Search FastGPT datasets on behalf of the invoking session */
+  datasetSearch?(
+    input: InvokeDatasetSearchInputType,
+    options?: { signal?: AbortSignal }
+  ): Promise<Result<InvokeDatasetSearchOutputType>>;
 
   // // 信息获取
   // // TODO

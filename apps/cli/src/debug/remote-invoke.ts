@@ -2,7 +2,8 @@ import {
   type InvokeChatCompletionReplyMetaType,
   InvokeMethodEnum,
   type InvokeUploadFileInputType,
-  parseInvokeChatCompletionInput
+  parseInvokeChatCompletionInput,
+  parseInvokeDatasetSearchInput
 } from '@domain/ports/invoke.port';
 import { successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
@@ -132,6 +133,13 @@ export class RemoteDebugInvokeBridge {
             session.controllers.delete(abortController);
           }
         }
+      }
+      case InvokeMethodEnum['dataset.search']: {
+        const [searchInput, inputErr] = parseInvokeDatasetSearchInput(args);
+        if (inputErr) {
+          return [null, inputErr];
+        }
+        return invoke.datasetSearch(searchInput);
       }
       default:
         throw new Error(`远程调试宿主暂不支持反向调用: ${String(method)}`);

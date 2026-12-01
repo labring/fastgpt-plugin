@@ -800,6 +800,146 @@ describe('PluginPod', () => {
       expect(capturedSignal?.aborted).toBe(true);
     });
   });
+
+  it('rejects dataset.search when plugin manifest does not declare dataset:read permission', async () => {
+    const datasetSearch = vi.fn();
+    const pod = createPodWithInvokeSession(
+      {
+        datasetSearch
+      } as unknown as InvokePort,
+      ['userInfo:read']
+    );
+
+    await pod.start();
+
+    const result = await pod.invoke<
+      { mode: string; reverseMethod: string; reverseArgs: unknown },
+      Result<unknown>,
+      false
+    >({
+      eventName: 'run',
+      payload: {
+        mode: 'reverse-invoke',
+        reverseMethod: 'dataset.search',
+        reverseArgs: {
+          scope: { datasetIds: ['ds-1'] },
+          query: { text: 'fastgpt' }
+        }
+      },
+      returnStream: false,
+      options: {
+        timeout: 1000,
+        invocationId: 'invoke-session-id'
+      }
+    });
+
+    expect(datasetSearch).not.toHaveBeenCalled();
+    expect(result[0]).toBeNull();
+    expect(result[1]).toMatchObject({
+      reason: {
+        en: expect.stringContaining('dataset:read')
+      }
+    });
+  });
+
+  it('forwards valid dataset.search requests and rejects invalid args when dataset:read is declared', async () => {
+    const searchOutput = {
+      list: [
+        {
+          id: 'chunk-1',
+          datasetId: 'ds-1',
+          collectionId: 'col-1',
+          q: 'Question',
+          updateTime: '2026-11-23T00:00:00.000Z',
+          sourceName: 'doc.md',
+          chunkIndex: 0,
+          score: [{ type: 'embedding' as const, value: 0.88, index: 0 }]
+        }
+      ],
+      meta: {
+        durationMs: 12,
+        searchMode: 'embedding' as const,
+        maxTokens: 0,
+        similarity: 0,
+        usingSimilarityFilter: false,
+        usingReRank: false
+      }
+    };
+    const datasetSearch = vi.fn(async () => successResult(searchOutput));
+    const pod = createPodWithInvokeSession(
+      {
+        datasetSearch
+      } as unknown as InvokePort,
+      ['dataset:read']
+    );
+
+    await pod.start();
+
+    const okResult = await pod.invoke<
+      { mode: string; reverseMethod: string; reverseArgs: unknown },
+      Result<typeof searchOutput>,
+      false
+    >({
+      eventName: 'run',
+      payload: {
+        mode: 'reverse-invoke',
+        reverseMethod: 'dataset.search',
+        reverseArgs: {
+          scope: { datasetIds: ['ds-1'] },
+          query: { text: 'fastgpt' }
+        }
+      },
+      returnStream: false,
+      options: {
+        timeout: 1000,
+        invocationId: 'invoke-session-id'
+      }
+    });
+
+    expect(okResult).toEqual([searchOutput, null]);
+    expect(datasetSearch).toHaveBeenCalledTimes(1);
+    expect(datasetSearch).toHaveBeenCalledWith(
+      {
+        scope: { datasetIds: ['ds-1'] },
+        query: { text: 'fastgpt' },
+        retrieval: { mode: 'embedding', embeddingWeight: 0.5 },
+        rerank: { enabled: false },
+        queryExtension: { enabled: false },
+        result: { topk: 20, similarity: 0 }
+      },
+      { signal: expect.any(AbortSignal) }
+    );
+
+    const invalidResult = await pod.invoke<
+      { mode: string; reverseMethod: string; reverseArgs: unknown },
+      Result<unknown>,
+      false
+    >({
+      eventName: 'run',
+      payload: {
+        mode: 'reverse-invoke',
+        reverseMethod: 'dataset.search',
+        reverseArgs: {
+          scope: { datasetIds: [] },
+          query: { text: 'fastgpt' }
+        }
+      },
+      returnStream: false,
+      options: {
+        timeout: 1000,
+        invocationId: 'invoke-session-id'
+      }
+    });
+
+    expect(datasetSearch).toHaveBeenCalledTimes(1);
+    expect(invalidResult[0]).toBeNull();
+    expect(invalidResult[1]).toMatchObject({
+      reason: {
+        en: 'Invalid invoke dataset search input',
+        'zh-CN': '反向调用知识库检索参数格式错误'
+      }
+    });
+  });
 });
 
 function getBufferedIncomingStreamCount(pod: PluginPod): number {

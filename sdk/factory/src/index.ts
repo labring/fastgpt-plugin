@@ -18,7 +18,13 @@ export type {
   OutputFieldDefinition,
   SecretFieldDefinition
 } from './schema-helpers';
-export { defineInputSchema, defineOutputSchema, defineSecretSchema, Model } from './schema-helpers';
+export {
+  Dataset,
+  defineInputSchema,
+  defineOutputSchema,
+  defineSecretSchema,
+  Model
+} from './schema-helpers';
 
 export type I18nSchemaMetaType = {
   title: I18nStringType;
@@ -112,7 +118,7 @@ export const defineToolSet = ({
   return toolSet;
 };
 
-export type { ToolInvokeClient } from './invoke.client';
+export type { ToolDatasetInvokeClient, ToolInvokeClient } from './invoke.client';
 export {
   defineModerationManifest,
   type UserModerationManifestType,
@@ -126,6 +132,15 @@ export {
   type ModerationProviderResultType
 } from './moderation-factory';
 export type { ToolHandlerContext } from './tool-factory';
+export type {
+  InvokeDatasetSearchFilterType,
+  InvokeDatasetSearchInputType,
+  InvokeDatasetSearchItemType,
+  InvokeDatasetSearchModeType,
+  InvokeDatasetSearchOutputType,
+  InvokeDatasetSearchScoreType,
+  InvokeDatasetSearchTagConditionType
+} from '@domain/ports/invoke.port';
 export type {
   ModerationCheckInputType,
   ModerationHitType,

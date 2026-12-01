@@ -19,6 +19,7 @@ import {
 
 import {
   createToolHandler,
+  Dataset,
   defineInputSchema,
   defineOutputSchema,
   defineTool,
@@ -603,6 +604,218 @@ describe('InvokeClient.chatCompletion & createModelClient', () => {
         type: 'response',
         data: {
           summary: 'FastGPT summary output'
+        }
+      }
+    ]);
+  });
+
+  it('calls dataset.search over channel.request and returns parsed results or failureResult', async () => {
+    const searchOutput = {
+      list: [
+        {
+          id: 'chunk-1',
+          datasetId: 'ds-1',
+          collectionId: 'col-1',
+          q: 'How does FastGPT work?',
+          a: 'FastGPT orchestrates workflows and knowledge bases.',
+          updateTime: '2026-11-23T00:00:00.000Z',
+          sourceName: 'overview.md',
+          chunkIndex: 0,
+          score: [{ type: 'embedding' as const, value: 0.95, index: 0 }]
+        }
+      ],
+      meta: {
+        durationMs: 25,
+        searchMode: 'embedding' as const,
+        maxTokens: 0,
+        similarity: 0,
+        usingSimilarityFilter: false,
+        usingReRank: false
+      }
+    };
+
+    const requestMock = vi.fn(
+      async (): Promise<{ requestId: string; result: unknown }> => ({
+        requestId: 'req-dataset-1',
+        result: successResult(searchOutput)
+      })
+    );
+
+    const invokeClient = new InvokeClient(createMockChannel(requestMock), {
+      invocationId: 'trace-dataset'
+    });
+
+    const [result, err] = await invokeClient.dataset.search({
+      scope: { datasetIds: ['ds-1'] },
+      query: { text: 'How does FastGPT work?' }
+    });
+
+    expect(err).toBeNull();
+    expect(result).toEqual(searchOutput);
+    expect(requestMock).toHaveBeenCalledWith(
+      PluginChannelClientMethod.request,
+      {
+        method: InvokeMethodEnum['dataset.search'],
+        args: {
+          scope: { datasetIds: ['ds-1'] },
+          query: { text: 'How does FastGPT work?' },
+          retrieval: { mode: 'embedding', embeddingWeight: 0.5 },
+          rerank: { enabled: false },
+          queryExtension: { enabled: false },
+          result: { topk: 20, similarity: 0 }
+        }
+      },
+      {
+        traceId: 'trace-dataset'
+      }
+    );
+
+    const [invalidResult, invalidErr] = await invokeClient.dataset.search({
+      scope: { datasetIds: [] },
+      query: { text: 'empty datasets' }
+    });
+    expect(invalidResult).toBeNull();
+    expect(invalidErr).toMatchObject({
+      reason: {
+        en: 'Invalid invoke dataset search input',
+        'zh-CN': '反向调用知识库检索参数格式错误'
+      }
+    });
+    expect(requestMock).toHaveBeenCalledTimes(1);
+
+    requestMock.mockResolvedValueOnce({
+      requestId: 'req-dataset-2',
+      result: failureResult({ en: 'Permission denied', 'zh-CN': '无权限' }, new Error('denied'))
+    });
+    const [deniedResult, deniedErr] = await invokeClient.dataset.search({
+      scope: { datasetIds: ['ds-2'] },
+      query: { text: 'restricted' }
+    });
+    expect(deniedResult).toBeNull();
+    expect(deniedErr).toMatchObject({
+      reason: {
+        en: 'Failed to search dataset',
+        'zh-CN': '反向调用知识库检索失败'
+      }
+    });
+  });
+
+  it('integrates with defineTool, Dataset helper, and ctx.invoke.dataset.search() over LocalDebugRuntime', async () => {
+    const runtime = createLocalDebugRuntime();
+    setCurrentLocalDebugRuntime(runtime);
+    process.env.RUNTIME_MODE = 'dev';
+
+    defineTool({
+      manifest: {
+        pluginId: 'dataset-invoke-tool',
+        name: { en: 'Dataset Invoke Tool', 'zh-CN': '知识库检索工具' },
+        description: { en: 'Searches datasets', 'zh-CN': '检索知识库' },
+        version: '0.0.1',
+        versionDescription: { en: 'Init', 'zh-CN': '初始版本' },
+        tags: ['tools'],
+        permission: ['dataset:read']
+      },
+      handler: createToolHandler({
+        inputSchema: defineInputSchema({
+          datasets: {
+            type: Dataset,
+            title: { en: 'Datasets', 'zh-CN': '知识库' }
+          },
+          query: {
+            type: z.string(),
+            title: { en: 'Query', 'zh-CN': '查询内容' }
+          }
+        }),
+        outputSchema: defineOutputSchema({
+          hits: {
+            type: z.number(),
+            title: { en: 'Hits', 'zh-CN': '命中数' }
+          }
+        }),
+        handler: async (input, ctx) => {
+          const [res, err] = await ctx.invoke.dataset.search({
+            scope: { datasetIds: input.datasets },
+            query: { text: input.query }
+          });
+          if (err) {
+            throw new Error(err.reason.en);
+          }
+
+          return {
+            hits: res.list.length
+          };
+        }
+      })
+    });
+
+    runtime.setHostRequestHandler(({ method, args, traceId }) => {
+      expect(method).toBe(InvokeMethodEnum['dataset.search']);
+      expect(traceId).toBe('tool-dataset-trace-1');
+      expect(args).toEqual({
+        scope: { datasetIds: ['ds-1', 'ds-2'] },
+        query: { text: 'FastGPT' },
+        retrieval: { mode: 'embedding', embeddingWeight: 0.5 },
+        rerank: { enabled: false },
+        queryExtension: { enabled: false },
+        result: { topk: 20, similarity: 0 }
+      });
+
+      return successResult({
+        list: [
+          {
+            id: 'chunk-1',
+            datasetId: 'ds-1',
+            collectionId: 'col-1',
+            q: 'FastGPT',
+            updateTime: '2026-11-23T00:00:00.000Z',
+            sourceName: 'doc.md',
+            chunkIndex: 0,
+            score: [{ type: 'embedding', value: 0.9, index: 0 }]
+          }
+        ],
+        meta: {
+          durationMs: 10,
+          searchMode: 'embedding',
+          maxTokens: 0,
+          similarity: 0,
+          usingSimilarityFilter: false,
+          usingReRank: false
+        }
+      });
+    });
+
+    await runtime.waitUntilReady();
+
+    const response = await runtime.invokePlugin<
+      {
+        input: { datasets: string[]; query: string };
+        systemVar: Record<string, unknown>;
+      },
+      void,
+      never,
+      PluginStreamMessageType
+    >(
+      'run',
+      {
+        input: {
+          datasets: ['ds-1', 'ds-2'],
+          query: 'FastGPT'
+        },
+        systemVar: {}
+      },
+      { traceId: 'tool-dataset-trace-1' }
+    );
+
+    const messages: PluginStreamMessageType[] = [];
+    await response.output!.stream.consume((chunk) => {
+      messages.push(chunk);
+    });
+
+    expect(messages).toEqual([
+      {
+        type: 'response',
+        data: {
+          hits: 1
         }
       }
     ]);
