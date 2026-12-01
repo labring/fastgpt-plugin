@@ -625,20 +625,28 @@ export class PluginIpcRuntimeChannel<TSide extends PluginChannelSide>
           this.emitError(new Error(`Stream not found: ${frame.streamId}`));
           return;
         }
+        // 消费端提前关闭流（如请求被取消）后，忽略子进程尚未停止前发来的迟到分片，避免误杀共享 Pod。
+        if (incoming.stream.isClosed) {
+          return;
+        }
         incoming.stream.write(frame.chunk);
         return;
       }
       case 'end': {
         const incoming = this.incomingStreams.get(frame.streamId);
         if (!incoming) return;
-        incoming.stream.end();
+        if (!incoming.stream.isClosed) {
+          incoming.stream.end();
+        }
         this.incomingStreams.delete(frame.streamId);
         return;
       }
       case 'error': {
         const incoming = this.incomingStreams.get(frame.streamId);
         if (!incoming) return;
-        incoming.stream.fail(toError(frame.error));
+        if (!incoming.stream.isClosed) {
+          incoming.stream.fail(toError(frame.error));
+        }
         this.incomingStreams.delete(frame.streamId);
         return;
       }

@@ -36,11 +36,13 @@ export function getDebugIdentityFromSource(source: string): { tmbId?: string; us
 export function createPluginInvokeOptions({
   systemVar,
   source,
-  fastgptBaseUrl
+  fastgptBaseUrl,
+  signal
 }: {
   systemVar: SystemVarType;
   source: PluginSourceType | undefined;
   fastgptBaseUrl: string;
+  signal?: AbortSignal;
 }): PluginRuntimeInvokeOptions {
   const token = systemVar.invokeToken;
   return {
@@ -49,6 +51,7 @@ export function createPluginInvokeOptions({
       token: typeof token === 'string' ? token : '',
       fastgptBaseUrl
     }),
+    ...(signal ? { signal } : {}),
     ...(isPluginDebugSource(source)
       ? {
           debug: {

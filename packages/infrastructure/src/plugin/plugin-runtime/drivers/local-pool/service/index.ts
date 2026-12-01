@@ -5,6 +5,7 @@ import type { PluginInvokeEventNameType } from '@domain/ports/plugin/plugin-runt
 import type { PluginPermissionEnumType } from '@domain/value-objects/permission.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { getRuntimeMetrics, type RuntimeFailureKind } from '@infrastructure/metrics';
+import { bindAbortListener, createAbortError, isAbortError, raceWithAbort } from '@shared/utils/abort';
 
 import type { PluginPod } from '../pod';
 import type {
@@ -17,7 +18,7 @@ import type {
 import { LocalPoolServiceConfigSchema } from '../types';
 
 import { PodFleet } from './pod-fleet';
-import { createServiceRequest } from './request';
+import { createServiceRequest, isQueueFullError } from './request';
 import { RequestQueue } from './request-queue';
 import { ServiceStats } from './stats';
 import type { ServiceRequest } from './types';
@@ -70,8 +71,11 @@ export class PluginService {
       maxSize: () => this.config.maxQueueSize,
       timeoutMs: () => this.config.queueTimeout,
       onTimeout: (request, error) => {
-        this.stats.recordFailed();
         this.recordRequestFailed(request, error, 'queue_timeout');
+        this.cleanupInvokeSession(request.options?.invocationId);
+      },
+      onAbort: (request, error) => {
+        this.recordRequestFailed(request, error);
         this.cleanupInvokeSession(request.options?.invocationId);
       }
     });
@@ -111,6 +115,10 @@ export class PluginService {
     }
 
     this.assertReady();
+    if (options?.signal?.aborted) {
+      throw createAbortError(options.signal.reason);
+    }
+
     this.stats.recordRequest();
 
     const startedAt = Date.now();
@@ -131,7 +139,15 @@ export class PluginService {
       return promise as Promise<S extends true ? StreamData<R> : R>;
     }
 
-    const createdPod = await this.createPodForImmediateInvoke();
+    const createdPod = await this.createPodForImmediateInvoke(resolvedOptions?.signal);
+    if (resolvedOptions?.signal?.aborted) {
+      const abortError = createAbortError(resolvedOptions.signal.reason);
+      this.recordPreRequestFailure(abortError, resolvedOptions.invocationId);
+      if (createdPod) {
+        this.processQueue();
+      }
+      throw abortError;
+    }
     if (createdPod) {
       // 冷启动成功后直接派发，避免进入队列增加一次调度延迟。
       const { request, promise } = createServiceRequest({
@@ -148,12 +164,11 @@ export class PluginService {
     // Pod 连续启动失败后会触发启动熔断；当没有存量 Pod 可兜底时，新请求直接失败。
     const startupBlockedError = this.fleet.getStartupBlockedError();
     if (startupBlockedError) {
-      this.stats.recordFailed();
-      getRuntimeMetrics().recordInvocationFailed({
-        ...this.getRuntimeMetricAttributes(),
-        failureKind: 'startup_blocked'
-      });
-      this.cleanupInvokeSession(resolvedOptions?.invocationId);
+      this.recordPreRequestFailure(
+        startupBlockedError,
+        resolvedOptions?.invocationId,
+        'startup_blocked'
+      );
       throw startupBlockedError;
     }
 
@@ -255,10 +270,10 @@ export class PluginService {
         this.stats.recordRequest();
         this.queue.append(request);
       } catch (error) {
-        this.stats.recordFailed();
-        this.recordRequestFailed(request, error, 'queue_overflow');
+        const normalizedError = toError(error);
+        this.recordRequestFailed(request, normalizedError);
         this.cleanupInvokeSession(request.options?.invocationId);
-        request.reject(toError(error));
+        request.reject(normalizedError);
       }
     }
     this.processQueue();
@@ -301,18 +316,25 @@ export class PluginService {
     this.activeInvokeSessions.clear();
   }
 
-  private async createPodForImmediateInvoke(): Promise<PluginPod | null> {
+  private async createPodForImmediateInvoke(signal?: AbortSignal): Promise<PluginPod | null> {
     if (!this.fleet.canScaleUp()) {
       return null;
     }
 
-    try {
-      return await this.fleet.createPod();
-    } catch (error) {
+    const createPromise = this.fleet.createPod().catch((error) => {
       console.error(`[${this.serviceName}] Failed to create pod, queuing request:`, error);
       this.rejectQueuedRequestsIfPodStartupDisabled();
       return null;
-    }
+    });
+
+    return raceWithAbort(createPromise, signal, () => {
+      // 仅唤醒已中止的调用方；后台仍在启动的 Pod 完成后仍归入池中并尝试消费队列。
+      void createPromise.then((pod) => {
+        if (pod) {
+          this.processQueue();
+        }
+      });
+    });
   }
 
   private queueAndWait(input: Parameters<typeof createServiceRequest>[0]): Promise<unknown> {
@@ -321,12 +343,7 @@ export class PluginService {
       this.processQueue();
       return promise;
     } catch (error) {
-      this.stats.recordFailed();
-      getRuntimeMetrics().recordInvocationFailed({
-        ...this.getRuntimeMetricAttributes(),
-        failureKind: 'queue_overflow'
-      });
-      this.cleanupInvokeSession(input.options?.invocationId);
+      this.recordPreRequestFailure(error, input.options?.invocationId);
       return Promise.reject(error);
     }
   }
@@ -377,6 +394,26 @@ export class PluginService {
 
   private async runRequest(request: ServiceRequest, pod: PluginPod): Promise<void> {
     const executionStartedAt = Date.now();
+    const signal = request.options?.signal;
+    const invocationId = request.options?.invocationId;
+
+    const handlePreStreamAbort = () => {
+      this.cleanupInvokeSession(invocationId);
+    };
+
+    const failRequest = (error: Error) => {
+      this.recordRequestFailed(request, error);
+      this.cleanupInvokeSession(invocationId);
+      this.releasePod(pod);
+      request.reject(error);
+    };
+
+    if (signal?.aborted) {
+      failRequest(createAbortError(signal.reason));
+      return;
+    }
+
+    const cleanupPreStreamAbort = bindAbortListener(signal, handlePreStreamAbort);
 
     try {
       const result = await pod.invoke({
@@ -386,7 +423,18 @@ export class PluginService {
         options: request.options
       });
 
-      // 普通结果可立即释放资源；流式结果需要等 stream end/error 后再释放。
+      cleanupPreStreamAbort();
+
+      if (signal?.aborted) {
+        if (result instanceof StreamData) {
+          result.close();
+          pod.completeStreamRequest();
+        }
+        failRequest(createAbortError(signal.reason));
+        return;
+      }
+
+      // 普通结果可立即释放资源；流式结果需要等 stream end/error/close/abort 后再释放。
       if (result instanceof StreamData) {
         this.bindStreamLifecycle({
           request,
@@ -399,16 +447,12 @@ export class PluginService {
       }
 
       this.recordRequestCompleted(request);
-      this.cleanupInvokeSession(request.options?.invocationId);
+      this.cleanupInvokeSession(invocationId);
       this.releasePod(pod);
       request.resolve(result);
     } catch (error) {
-      const normalizedError = toError(error);
-      this.stats.recordFailed();
-      this.recordRequestFailed(request, normalizedError, getRuntimeFailureKind(normalizedError));
-      this.releasePod(pod);
-      this.cleanupInvokeSession(request.options?.invocationId);
-      request.reject(normalizedError);
+      cleanupPreStreamAbort();
+      failRequest(toError(error));
     }
   }
 
@@ -422,11 +466,25 @@ export class PluginService {
     this.callbacks.onRequestCompleted?.({ requestId: request.requestId, duration });
   }
 
+  private recordPreRequestFailure(
+    error: unknown,
+    invocationId?: string,
+    failureKind: RuntimeFailureKind = getRuntimeFailureKind(error)
+  ): void {
+    this.stats.recordFailed();
+    getRuntimeMetrics().recordInvocationFailed({
+      ...this.getRuntimeMetricAttributes(),
+      failureKind
+    });
+    this.cleanupInvokeSession(invocationId);
+  }
+
   private recordRequestFailed(
     request: ServiceRequest,
     error: unknown,
-    failureKind: RuntimeFailureKind
+    failureKind: RuntimeFailureKind = getRuntimeFailureKind(error)
   ): void {
+    this.stats.recordFailed();
     getRuntimeMetrics().recordInvocationFailed({
       ...this.getRuntimeMetricAttributes(),
       failureKind
@@ -457,7 +515,6 @@ export class PluginService {
     }
 
     this.queue.rejectAll(error, (request) => {
-      this.stats.recordFailed();
       this.recordRequestFailed(request, error, 'startup_blocked');
       this.cleanupInvokeSession(request.options?.invocationId);
     });
@@ -501,6 +558,13 @@ export class PluginService {
   }): void {
     let released = false;
     let timeout: NodeJS.Timeout | undefined;
+    let cleanupAbortListener: () => void = () => {};
+    const signal = request.options?.signal;
+    const invocationId = request.options?.invocationId;
+
+    const handleAbort = () => {
+      result.close();
+    };
 
     const cleanup = () => {
       if (released) {
@@ -508,11 +572,12 @@ export class PluginService {
       }
 
       released = true;
+      cleanupAbortListener();
       if (timeout) {
         clearTimeout(timeout);
         timeout = undefined;
       }
-      this.cleanupInvokeSession(request.options?.invocationId);
+      this.cleanupInvokeSession(invocationId);
       pod.completeStreamRequest();
       this.releasePod(pod);
       return true;
@@ -529,9 +594,21 @@ export class PluginService {
         if (!cleanup()) {
           return;
         }
-        this.stats.recordFailed();
-        this.recordRequestFailed(request, error, getRuntimeFailureKind(error));
+        this.recordRequestFailed(request, error);
       });
+
+    result.onClose(() => {
+      if (!cleanup()) {
+        return;
+      }
+      if (signal?.aborted) {
+        this.recordRequestFailed(request, createAbortError(signal.reason));
+        return;
+      }
+      this.recordRequestCompleted(request);
+    });
+
+    cleanupAbortListener = bindAbortListener(signal, handleAbort);
 
     if (released) {
       return;
@@ -611,7 +688,11 @@ function getRuntimeFailureKind(error: unknown): RuntimeFailureKind {
     return 'pod_invoke_error';
   }
 
-  if (error.message === 'Queue is full') {
+  if (isAbortError(error)) {
+    return 'request_aborted';
+  }
+
+  if (isQueueFullError(error)) {
     return 'queue_overflow';
   }
 
