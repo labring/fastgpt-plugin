@@ -186,7 +186,6 @@ Supported permissions:
 
 - `userInfo:read`: read user information, for example through `ctx.invoke.userInfo()`.
 - `teamInfo:read`: read team information.
-- `model:read`: read model information.
 - `model:invoke`: invoke FastGPT-configured models through `ctx.invoke.createModelClient()`.
 - `dataset:read`: read dataset information.
 - `file-upload:allow`: upload files, for example through `ctx.invoke.uploadFile()`.

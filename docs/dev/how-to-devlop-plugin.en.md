@@ -301,7 +301,7 @@ pnpx @fastgpt-plugin/cli debug . --run --input-file input.json --secrets-file se
 Local debug boundaries:
 
 - `ctx.invoke.uploadFile()` uses a local mock implementation and defaults to `.fastgpt-plugin-debug/uploads`.
-- Host capabilities that rely on real FastGPT authorization and billing (such as `ctx.invoke.createModelClient()`) are not mocked in local `cli debug`; use remote debugging (`pnpx @fastgpt-plugin/cli dev`) connected to a FastGPT test environment to verify reverse model invocation.
+- Host capabilities that rely on real FastGPT authorization and billing (such as `ctx.invoke.createModelClient()`) are not mocked in local `cli debug`; use remote debugging (`pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev`) connected to a FastGPT test environment with `model:invoke` support (pure debug calls without a `usageId` do not create billing records; verify billing through a workflow/conversation with usage tracking or after installing the `.pkg` package).
 - Local debug does not simulate the production child-process pool, real Node.js IPC, network environment, server timeout, or queue scheduling.
 - Reverse host invocation is suitable only for validating plugin-side parameters and error handling.
 - Before listing official plugins, still manually install plugins in a test environment and complete end-to-end testing.

@@ -96,7 +96,6 @@ manifest 至少包含：
 
 - `userInfo:read`: 读取用户信息，例如调用 `ctx.invoke.userInfo()`。
 - `teamInfo:read`: 读取团队信息。
-- `model:read`: 读取模型信息。
 - `model:invoke`: 反向调用 FastGPT 平台模型，例如通过 `ctx.invoke.createModelClient()` 发起 `chat.completions.create()`。
 - `dataset:read`: 读取知识库信息。
 - `file-upload:allow`: 上传文件，例如调用 `ctx.invoke.uploadFile()`。
@@ -108,7 +107,7 @@ manifest 至少包含：
 - 错误信息应能帮助定位问题，同时避免暴露密钥、令牌和完整上游敏感响应。
 - 需要向用户展示执行进度时使用 `ctx.streamResponse()`。
 - 需要生成文件时使用 `ctx.invoke.uploadFile()`，并在 `manifest.permission` 中声明 `file-upload:allow`；收到 `[result, err]` 的 `err` 时保留原始 `err`，避免覆盖反向调用的宿主错误信息。
-- 需要反向调用模型时使用 `ctx.invoke.createModelClient()`，并在 `manifest.permission` 中声明 `model:invoke`；模型入参仅支持单个 `Model`（`format: 'modelId'`），调用时 `model` 必须传 `input.model`（FastGPT `modelId`），不可硬编码或传入上游原始模型名；计费由 FastGPT 透明处理，插件不接触 `usageId`。本地 `cli debug` 不提供模型调用虚拟实现，需通过 `cli dev` 远程联调连接测试环境验证。
+- 需要反向调用模型时使用 `ctx.invoke.createModelClient()`，并在 `manifest.permission` 中声明 `model:invoke`；模型入参仅支持单个 `Model`（`format: 'modelId'`），调用时 `model` 必须传 `input.model`（FastGPT `modelId`），不可硬编码或传入上游原始模型名；计费由 FastGPT 透明处理，插件不接触 `usageId`。本地 `cli debug` 不提供模型调用虚拟实现，需通过支持该能力的远程联调（如 `pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev`）连接测试环境验证；无 `usageId` 的纯调试调用不建账，验证计费需走带用量记录的工作流/对话路径或安装插件后验证。
 
 ## 头像规范
 
@@ -355,7 +354,7 @@ export default defineTool({
 - `manifest` 字段完整，国际化字段包含 `en` 和 `zh-CN`。
 - `permission` 只包含插件实际使用的权限，且权限值来自当前支持的枚举。
 - 使用 `ctx.invoke` 时已在 `manifest.permission` 声明对应权限，例如上传文件声明 `file-upload:allow`，反向调用模型声明 `model:invoke`。
-- 反向调用模型时使用 `Model`（`format: 'modelId'`）声明单个模型入参并设置 `isToolParam: false`，调用 `createModelClient()` 时直接传入 FastGPT `modelId`（不传原始模型名），且通过远程联调（`cli dev`）验证真实调用与计费。
+- 反向调用模型时使用 `Model`（`format: 'modelId'`）声明单个模型入参并设置 `isToolParam: false`，调用 `createModelClient()` 时直接传入 FastGPT `modelId`（不传原始模型名），且通过远程联调（如 `pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev`）验证真实调用，并在带用量记录的工作流/对话路径或安装插件后验证计费入账。
 - Zod schema 覆盖全部用户可见输入和输出；推荐由 AI 托管补充的输入字段设置 `isToolParam: true`。
 - handler 成功路径返回值与 `outputSchema` 一致。
 - 多模态输出使用 `defineContentSchema`，返回的 `value` 符合声明类型，`images` 只包含合法的 `image_url` parts。
