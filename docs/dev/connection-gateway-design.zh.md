@@ -159,7 +159,7 @@ HTTP API 由 `apps/connection-gateway/src/routes.ts` 暴露。
 | `PATCH /internal/sessions/:sessionId/metadata` | 更新 session metadata。 |
 | `DELETE /internal/sessions/:sessionId` | 删除 session，并尝试关闭本 Gateway 进程内的 live WebSocket。 |
 
-`requests:stream` 使用 reply mailbox 读取响应。遇到终止响应、`stream.end` 或 `stream.error` 后结束；超时会抛出 Gateway request timeout。
+`requests:stream` 使用 reply mailbox 读取响应。遇到终止响应、`stream.end` 或 `stream.error` 后结束；超时会抛出 Gateway request timeout。调用方还可传入可选的 `cancelPayload`：若 HTTP 消费端在流结束前断开，路由会立即停止 mailbox 轮询（在流启动前中止则返回 `499`），并向会话发送携带该 `cancelPayload` 与原 `requestId` 的 best-effort `event` envelope。
 
 ## Redis 数据
 

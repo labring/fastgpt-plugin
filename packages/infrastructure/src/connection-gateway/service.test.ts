@@ -22,14 +22,15 @@ function makeService(overrides: { maxSessionsPerSubject?: number } = {}) {
     slowConsumerBufferBytes: 4096
   };
   const metrics = new InMemoryConnectionGatewayMetrics('node-a', limits);
+  const mailbox = new InMemoryConnectionGatewayMailbox();
 
   return {
     token: new HmacConnectionGatewayToken('secret'),
-    mailbox: new InMemoryConnectionGatewayMailbox(),
+    mailbox,
     service: new ConnectionGatewayService({
       tokenVerifier: new HmacConnectionGatewayToken('secret'),
       sessionRegistry: new InMemoryConnectionGatewaySessionRegistry(),
-      mailbox: new InMemoryConnectionGatewayMailbox(),
+      mailbox,
       metrics,
       limiter: new ConnectionGatewayResourceLimiter(limits),
       options: {
@@ -415,5 +416,95 @@ describe('ConnectionGatewayService', () => {
     ).rejects.toMatchObject({
       code: 'connection_gateway.capability_denied'
     });
+  });
+
+  it('publishes cancel event payload via cancelRequest and ignores closed sessions', async () => {
+    const { service, token } = makeService();
+    const session = await service.bindConnection({
+      token: await signDebugToken(token),
+      now
+    });
+    const request = makeEnvelope(session.id, session.generation);
+
+    await service.cancelRequest({
+      sessionId: session.id,
+      envelope: request,
+      requestId: request.requestId!,
+      payload: { kind: 'plugin-debug.cancel', reason: 'client_aborted' }
+    });
+
+    const messages = await service.readSessionRequests({
+      sessionId: session.id,
+      afterId: '0-0',
+      blockMs: 10
+    });
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.envelope).toMatchObject({
+      type: 'event',
+      requestId: request.requestId,
+      payload: {
+        kind: 'plugin-debug.cancel',
+        reason: 'client_aborted'
+      }
+    });
+
+    await service.closeSession(session.id, 'done');
+    await expect(
+      service.cancelRequest({
+        sessionId: session.id,
+        envelope: request,
+        requestId: request.requestId!,
+        payload: { kind: 'plugin-debug.cancel', reason: 'client_aborted' }
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it('exits publishRequestAndWait reply iterator immediately when signal aborts', async () => {
+    const { service, token } = makeService();
+    const session = await service.bindConnection({
+      token: await signDebugToken(token),
+      now
+    });
+    const request = makeEnvelope(session.id, session.generation);
+    const controller = new AbortController();
+
+    const { responses } = await service.publishRequestAndWait({
+      sessionId: session.id,
+      envelope: request,
+      timeoutMs: 10_000,
+      signal: controller.signal
+    });
+
+    const iterator = responses[Symbol.asyncIterator]();
+    const nextPromise = iterator.next();
+    controller.abort();
+
+    await expect(nextPromise).resolves.toMatchObject({ done: true });
+  });
+
+  it('exits reply iterator cleanly without TDZ error when signal aborts synchronously during mailbox.read', async () => {
+    const controller = new AbortController();
+    const { service, token, mailbox } = makeService();
+    const session = await service.bindConnection({
+      token: await signDebugToken(token),
+      now
+    });
+    const request = makeEnvelope(session.id, session.generation);
+
+    const originalRead = mailbox.read.bind(mailbox);
+    mailbox.read = (input) => {
+      controller.abort();
+      return originalRead(input);
+    };
+
+    const { responses } = await service.publishRequestAndWait({
+      sessionId: session.id,
+      envelope: request,
+      timeoutMs: 10_000,
+      signal: controller.signal
+    });
+
+    const iterator = responses[Symbol.asyncIterator]();
+    await expect(iterator.next()).resolves.toMatchObject({ done: true });
   });
 });

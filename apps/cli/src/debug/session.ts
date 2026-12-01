@@ -15,6 +15,7 @@ import { PluginStreamMessageSchema, type PluginStreamMessageType } from '@domain
 import { successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { SystemVarSchema, type SystemVarType } from '@domain/value-objects/system-var.vo';
+import { bindAbortListener } from '@shared/utils/abort';
 
 import {
   createLocalDebugRuntime,
@@ -159,7 +160,8 @@ export async function runDebugPlugin({
   input,
   secrets,
   systemVar,
-  traceId
+  traceId,
+  signal
 }: {
   runtime: LocalDebugRuntime;
   snapshot: DebugPluginSnapshot;
@@ -169,12 +171,24 @@ export async function runDebugPlugin({
   secrets?: Record<string, unknown>;
   systemVar?: Partial<SystemVarType>;
   traceId?: string;
+  signal?: AbortSignal;
 }): Promise<DebugPluginRunResult> {
   const targetTool = snapshot.type === 'tool' ? pickTargetTool(snapshot, toolId) : undefined;
   const mergedSystemVar = createDebugSystemVar(snapshot, targetTool?.id ?? '', systemVar);
   const resolvedEventName = eventName ?? PluginTypeEventNames[snapshot.type][0];
   if (!resolvedEventName) {
     throw new Error(`Unsupported plugin type for local debugging: ${snapshot.type}`);
+  }
+
+  const createEmptyResult = (): DebugPluginRunResult => ({
+    systemVar: mergedSystemVar,
+    response: undefined,
+    error: undefined,
+    streamMessages: []
+  });
+
+  if (signal?.aborted) {
+    return createEmptyResult();
   }
 
   const response = await runtime.invokePlugin<
@@ -208,17 +222,34 @@ export async function runDebugPlugin({
   let finalResponse: Record<string, unknown> | undefined;
   let finalError: string | undefined;
 
-  await response.output.stream.consume(async (chunk) => {
-    const parsed = PluginStreamMessageSchema.parse(chunk);
-    streamMessages.push(parsed);
+  if (signal?.aborted) {
+    response.output.stream.close();
+    return createEmptyResult();
+  }
 
-    if (parsed.type === 'response') {
-      finalResponse = parsed.data;
-    }
-    if (parsed.type === 'error') {
-      finalError = parsed.data;
-    }
+  const cleanupAbort = bindAbortListener(signal, () => {
+    response.output?.stream.close();
   });
+
+  try {
+    await response.output.stream.consume(async (chunk) => {
+      if (signal?.aborted) {
+        return;
+      }
+
+      const parsed = PluginStreamMessageSchema.parse(chunk);
+      streamMessages.push(parsed);
+
+      if (parsed.type === 'response') {
+        finalResponse = parsed.data;
+      }
+      if (parsed.type === 'error') {
+        finalError = parsed.data;
+      }
+    });
+  } finally {
+    cleanupAbort();
+  }
 
   return {
     systemVar: mergedSystemVar,

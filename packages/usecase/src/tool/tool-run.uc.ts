@@ -5,7 +5,7 @@
  * Author：FinleyGe
  */
 
-import type { ToolManagerPort } from '@domain/ports/plugin/tool.port';
+import type { ToolManagerPort, ToolRunOptions } from '@domain/ports/plugin/tool.port';
 import type { PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import type { StreamData } from '@domain/value-objects/stream.vo';
@@ -23,10 +23,14 @@ type Output = Promise<Result<StreamData<PluginStreamMessageType>>>;
 
 export const makeToolRunUC =
   ({ toolManager, logger }: ToolRunUCDeps) =>
-  async (input: ToolRunInputType): Output => {
+  async (input: ToolRunInputType, options?: ToolRunOptions): Output => {
     logger.debug('Tool Run', { input: toToolRunLogInput(input) });
-    const [result, error] = await toolManager.run(input);
+    const [result, error] = await toolManager.run(input, options);
     if (error) {
+      if (options?.signal?.aborted) {
+        logger.debug('Tool Run Aborted', { input: toToolRunLogInput(input) });
+        return failureResult(error);
+      }
       logger.error('Tool Run Error', toUsecaseErrorLog(error, { input: toToolRunLogInput(input) }));
       return failureResult(error);
     }

@@ -6,6 +6,8 @@ type StreamInitializer<T> = (stream: StreamData<T>) => void;
 export class StreamData<T> {
   private readonly stream: Readable;
   private closed = false;
+  private closeNotified = false;
+  private readonly closeListeners = new Set<() => void>();
 
   constructor(initializer?: StreamInitializer<T>) {
     this.stream = new Readable({
@@ -13,11 +15,19 @@ export class StreamData<T> {
       read() {}
     });
 
+    this.stream.once('close', () => {
+      this.notifyClose();
+    });
+
     initializer?.(this);
   }
 
   static create<T>(initializer?: StreamInitializer<T>): StreamData<T> {
     return new StreamData<T>(initializer);
+  }
+
+  get isClosed(): boolean {
+    return this.closed || this.stream.destroyed;
   }
 
   write(data: T): void {
@@ -36,6 +46,7 @@ export class StreamData<T> {
 
     this.closed = true;
     this.stream.push(null);
+    this.notifyClose();
   }
 
   end(): void {
@@ -66,6 +77,18 @@ export class StreamData<T> {
     return this;
   }
 
+  onClose(listener: () => void): () => void {
+    if (this.closeNotified) {
+      listener();
+      return () => {};
+    }
+
+    this.closeListeners.add(listener);
+    return () => {
+      this.closeListeners.delete(listener);
+    };
+  }
+
   async consume(consumer: StreamConsumer<T>): Promise<void> {
     for await (const chunk of this.values()) {
       await consumer(chunk);
@@ -75,6 +98,23 @@ export class StreamData<T> {
   async *values(): AsyncGenerator<T, void, void> {
     for await (const chunk of this.stream) {
       yield chunk as T;
+    }
+  }
+
+  private notifyClose(): void {
+    if (this.closeNotified) {
+      return;
+    }
+
+    this.closeNotified = true;
+    if (this.closeListeners.size === 0) {
+      return;
+    }
+
+    const listeners = [...this.closeListeners];
+    this.closeListeners.clear();
+    for (const listener of listeners) {
+      listener();
     }
   }
 
