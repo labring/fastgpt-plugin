@@ -158,10 +158,6 @@ export function __getConnectionGatewayGaugeSourcesForTest(): ConnectionGatewayGa
 }
 
 export function __setRuntimeMetricsRecorderForTest(recorder: RuntimeMetricsRecorder): () => void {
-  if (recorder === delegatingRuntimeMetricsRecorder) {
-    throw new Error('Cannot set the delegating runtime metrics recorder as its own target');
-  }
-
   const previous = runtimeMetricsRecorder;
   runtimeMetricsRecorder = recorder;
 

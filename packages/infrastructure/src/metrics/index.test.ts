@@ -300,14 +300,4 @@ describe('metrics facade', () => {
     expect(testRecorder.recordInvocationStarted).not.toHaveBeenCalled();
     expect(testRecorder.recordPodCrash).not.toHaveBeenCalled();
   });
-
-  it('rejects setting the delegating facade as its own test recorder', async () => {
-    const metrics = await import('./index');
-    const facade = metrics.getRuntimeMetrics();
-
-    expect(() => metrics.__setRuntimeMetricsRecorderForTest(facade)).toThrow(
-      'Cannot set the delegating runtime metrics recorder as its own target'
-    );
-    expect(() => facade.recordInvocationStarted(baseAttributes)).not.toThrow();
-  });
 });
