@@ -9,10 +9,12 @@ const podMock = vi.hoisted(() => ({
   startupTimeoutCode: 'POD_STARTUP_TIMEOUT',
   pods: [] as any[],
   startErrors: [] as Error[],
+  startHandlers: [] as Array<() => Promise<void>>,
   invokeHandlers: [] as Array<(args: any) => unknown>,
   reset() {
     this.pods.length = 0;
     this.startErrors.length = 0;
+    this.startHandlers.length = 0;
     this.invokeHandlers.length = 0;
   }
 }));
@@ -50,6 +52,10 @@ vi.mock('./pod', () => {
     }
 
     async start(): Promise<void> {
+      const startHandler = podMock.startHandlers.shift();
+      if (startHandler) {
+        await startHandler();
+      }
       const error = podMock.startErrors.shift();
       if (error) {
         this.status = 'failed';
@@ -895,7 +901,7 @@ describe('PluginService', () => {
     expect(service.getMetrics().errorRate).toBe(1);
     expect(runtimeMetricsMock.recorder.recordInvocationFailed).toHaveBeenCalledWith(
       expect.objectContaining({
-        failureKind: 'pod_invoke_error'
+        failureKind: 'request_aborted'
       })
     );
     await service.destroy();
@@ -1064,12 +1070,82 @@ describe('PluginService', () => {
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     expect(activeStream.isClosed).toBe(true);
     expect(service.getMetrics().errorRate).toBe(1);
+    expect(runtimeMetricsMock.recorder.recordInvocationFailed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        failureKind: 'request_aborted'
+      })
+    );
     expect(podMock.pods[0].activeRequests).toBe(0);
     expect(
       (service as unknown as { activeInvokeSessions: Map<string, unknown> }).activeInvokeSessions.has(
         'inv-stream-inflight-abort'
       )
     ).toBe(false);
+    await service.destroy();
+  });
+
+  it('rejects immediately with AbortError during cold-start pod creation and lets the started pod serve queued work', async () => {
+    let releaseStart!: () => void;
+    podMock.startHandlers.push(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseStart = resolve;
+        })
+    );
+
+    const service = createService(
+      makeConfig({
+        minPods: 0,
+        maxPods: 1,
+        maxConcurrentRequestsPerPod: 1
+      })
+    );
+
+    await service.initialize();
+
+    const controller = new AbortController();
+    const abortedCall = service.invoke({
+      eventName: 'run',
+      payload: { value: 'aborted' },
+      returnStream: false,
+      options: {
+        invocationId: 'inv-cold-start-abort',
+        invoke: {
+          uploadFile: vi.fn(),
+          userInfo: vi.fn(),
+          getWecomCorpToken: vi.fn()
+        },
+        signal: controller.signal
+      }
+    });
+
+    await waitFor(() => expect(releaseStart).toBeDefined());
+
+    // 第二个请求排队等待正在冷启动的 Pod
+    const queuedCall = service.invoke({
+      eventName: 'run',
+      payload: { value: 'queued' },
+      returnStream: false
+    });
+
+    controller.abort();
+
+    // 不必等待 pod.start() 完成，已中止请求应立刻拒绝并记为 request_aborted
+    await expect(abortedCall).rejects.toMatchObject({ name: 'AbortError' });
+    expect(runtimeMetricsMock.recorder.recordInvocationFailed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        failureKind: 'request_aborted'
+      })
+    );
+    expect(
+      (service as unknown as { activeInvokeSessions: Map<string, unknown> }).activeInvokeSessions.has(
+        'inv-cold-start-abort'
+      )
+    ).toBe(false);
+
+    // 后台冷启动完成后，新 Pod 自动消费排队中的请求
+    releaseStart();
+    await expect(queuedCall).resolves.toEqual({ value: 'queued' });
     await service.destroy();
   });
 });

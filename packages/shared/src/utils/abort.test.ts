@@ -4,6 +4,8 @@ import {
   bindAbortListener,
   createAbortableByteStream,
   createAbortError,
+  createClientClosedResponse,
+  isAbortError,
   linkAbortController
 } from './abort';
 
@@ -21,6 +23,16 @@ describe('abort utils', () => {
     expect(fallback).toBeInstanceOf(Error);
     expect(fallback.name).toBe('AbortError');
     expect(fallback.message).toBe('Request aborted');
+
+    expect(isAbortError(fallback)).toBe(true);
+    expect(isAbortError(existing)).toBe(false);
+    expect(isAbortError('AbortError')).toBe(false);
+  });
+
+  it('createClientClosedResponse returns an empty 499 Response', () => {
+    const response = createClientClosedResponse();
+    expect(response.status).toBe(499);
+    expect(response.body).toBeNull();
   });
 
   it('bindAbortListener invokes immediately when signal is already aborted', () => {

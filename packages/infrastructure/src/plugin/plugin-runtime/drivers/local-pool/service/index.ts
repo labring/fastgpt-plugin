@@ -5,7 +5,7 @@ import type { PluginInvokeEventNameType } from '@domain/ports/plugin/plugin-runt
 import type { PluginPermissionEnumType } from '@domain/value-objects/permission.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { getRuntimeMetrics, type RuntimeFailureKind } from '@infrastructure/metrics';
-import { bindAbortListener, createAbortError } from '@shared/utils/abort';
+import { bindAbortListener, createAbortError, isAbortError } from '@shared/utils/abort';
 
 import type { PluginPod } from '../pod';
 import type {
@@ -139,7 +139,20 @@ export class PluginService {
       return promise as Promise<S extends true ? StreamData<R> : R>;
     }
 
-    const createdPod = await this.createPodForImmediateInvoke();
+    const createdPod = await this.createPodForImmediateInvoke(resolvedOptions?.signal);
+    if (resolvedOptions?.signal?.aborted) {
+      const abortError = createAbortError(resolvedOptions.signal.reason);
+      this.stats.recordFailed();
+      getRuntimeMetrics().recordInvocationFailed({
+        ...this.getRuntimeMetricAttributes(),
+        failureKind: getRuntimeFailureKind(abortError)
+      });
+      this.cleanupInvokeSession(resolvedOptions.invocationId);
+      if (createdPod) {
+        this.processQueue();
+      }
+      throw abortError;
+    }
     if (createdPod) {
       // 冷启动成功后直接派发，避免进入队列增加一次调度延迟。
       const { request, promise } = createServiceRequest({
@@ -309,18 +322,56 @@ export class PluginService {
     this.activeInvokeSessions.clear();
   }
 
-  private async createPodForImmediateInvoke(): Promise<PluginPod | null> {
+  private async createPodForImmediateInvoke(signal?: AbortSignal): Promise<PluginPod | null> {
     if (!this.fleet.canScaleUp()) {
       return null;
     }
 
-    try {
-      return await this.fleet.createPod();
-    } catch (error) {
+    const createPromise = this.fleet.createPod().catch((error) => {
       console.error(`[${this.serviceName}] Failed to create pod, queuing request:`, error);
       this.rejectQueuedRequestsIfPodStartupDisabled();
       return null;
+    });
+
+    if (!signal) {
+      return createPromise;
     }
+    if (signal.aborted) {
+      void createPromise.then((pod) => {
+        if (pod) {
+          this.processQueue();
+        }
+      });
+      return null;
+    }
+
+    return new Promise<PluginPod | null>((resolve) => {
+      let settled = false;
+      let cleanupAbort: () => void = () => {};
+
+      const finish = (pod: PluginPod | null) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanupAbort();
+        resolve(pod);
+      };
+
+      cleanupAbort = bindAbortListener(signal, () => {
+        // 仅唤醒已中止的调用方；后台仍在启动的 Pod 完成后仍归入池中并尝试消费队列。
+        void createPromise.then((pod) => {
+          if (pod) {
+            this.processQueue();
+          }
+        });
+        finish(null);
+      });
+
+      void createPromise.then((pod) => {
+        finish(pod);
+      });
+    });
   }
 
   private queueAndWait(input: Parameters<typeof createServiceRequest>[0]): Promise<unknown> {
@@ -664,6 +715,10 @@ function getRuntimeFailureKind(error: unknown): RuntimeFailureKind {
   const code = (error as { code?: unknown }).code;
   if (code === 'REQUEST_TIMEOUT') {
     return 'pod_invoke_error';
+  }
+
+  if (isAbortError(error)) {
+    return 'request_aborted';
   }
 
   if (isQueueFullError(error)) {

@@ -22,7 +22,11 @@ import { gatewayEnv } from '@infrastructure/env';
 import { createBearerHonoAuthMiddleware } from '@infrastructure/hono/middleware/auth';
 import { loggerHonoMiddleware } from '@infrastructure/hono/middleware/logger';
 import { createOpenAPIHono, createRoute, R } from '@infrastructure/hono/utils/response';
-import { bindAbortListener, createAbortableByteStream } from '@shared/utils/abort';
+import {
+  bindAbortListener,
+  createAbortableByteStream,
+  createClientClosedResponse
+} from '@shared/utils/abort';
 
 import type { ConnectionGatewayDeps } from './deps';
 
@@ -400,10 +404,6 @@ function errorResponse() {
       }
     }
   };
-}
-
-function createClientClosedResponse(): Response {
-  return new Response(null, { status: 499 });
 }
 
 function normalizeError(error: unknown): Error {

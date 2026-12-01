@@ -14,6 +14,20 @@ export function createAbortError(reason?: unknown): Error {
 }
 
 /**
+ * 判断错误是否为 AbortError。
+ */
+export function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError';
+}
+
+/**
+ * 构造 HTTP 499 Client Closed Request 响应（用于流启动前客户端已断开）。
+ */
+export function createClientClosedResponse(): Response {
+  return new Response(null, { status: 499 });
+}
+
+/**
  * 绑定 AbortSignal 监听器：若已中止则立即执行一次回调，返回清理函数用于解绑监听。
  */
 export function bindAbortListener(

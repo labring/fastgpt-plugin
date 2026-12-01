@@ -121,9 +121,7 @@ export class ConnectionGatewayDebugRuntimeManager
       const session = await this.findSessionBySource(source, options?.signal);
       const requestAbortController = new AbortController();
       const abortRequest = () => {
-        if (!requestAbortController.signal.aborted) {
-          requestAbortController.abort(options?.signal?.reason);
-        }
+        requestAbortController.abort(options?.signal?.reason);
       };
       const cleanupListeners = linkAbortController(options?.signal, requestAbortController);
 

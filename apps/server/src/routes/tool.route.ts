@@ -10,6 +10,7 @@ import { createOpenAPIHono, R } from '@infrastructure/hono/utils/response';
 import {
   bindAbortListener,
   createAbortableByteStream,
+  createClientClosedResponse,
   linkAbortController
 } from '@shared/utils/abort';
 import { getErrText } from '@shared/utils/err';
@@ -226,7 +227,3 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
 
   return route;
 };
-
-function createClientClosedResponse(): Response {
-  return new Response(null, { status: 499 });
-}
