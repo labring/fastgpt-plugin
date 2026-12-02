@@ -11,6 +11,7 @@ import {
 import { StreamData } from '@domain/value-objects/stream.vo';
 
 import {
+  PluginChannelCancelParamsSchema,
   PluginChannelClientMethod,
   PluginChannelClientRequestParamsSchema,
   PluginChannelCommonMethod,
@@ -778,9 +779,9 @@ function isIncomingMessageAllowed(
   if (isRequestMessage(message)) {
     return side === 'host'
       ? message.method === PluginChannelClientMethod.request
-      : Object.values(PluginChannelHostMethod).includes(
-          message.method as (typeof PluginChannelHostMethod)[keyof typeof PluginChannelHostMethod]
-        );
+      : message.method === PluginChannelHostMethod.request ||
+          message.method === PluginChannelHostMethod.ping ||
+          message.method === PluginChannelHostMethod.shutdown;
   }
 
   return side === 'host'
@@ -788,7 +789,8 @@ function isIncomingMessageAllowed(
         message.method === PluginChannelClientMethod.ready ||
         message.method === PluginChannelClientMethod.stdio ||
         message.method === PluginChannelClientMethod.fail
-    : message.method === PluginChannelCommonMethod.streamFrame;
+    : message.method === PluginChannelCommonMethod.streamFrame ||
+        message.method === PluginChannelHostMethod.cancel;
 }
 
 function parsePluginChannelMessage(rawMessage: unknown): PluginChannelMessage | null {
@@ -834,6 +836,8 @@ function hasValidIncomingParams(
         return PluginChannelPingParamsSchema.safeParse(message.params).success;
       case PluginChannelHostMethod.shutdown:
         return PluginChannelShutdownParamsSchema.safeParse(message.params).success;
+      case PluginChannelHostMethod.cancel:
+        return PluginChannelCancelParamsSchema.safeParse(message.params).success;
     }
   } catch {
     return false;

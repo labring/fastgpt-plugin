@@ -293,4 +293,32 @@ describe('PluginIpcRuntimeChannel errors', () => {
     await host.close();
     await client.close();
   });
+
+  it('delivers host.cancel notifications from host to client', async () => {
+    const { host, client } = createChannelPair();
+    const received: Array<{ requestId: string | number; reason?: string }> = [];
+
+    client.setNotificationHandler((notification) => {
+      if (notification.method === PluginChannelHostMethod.cancel) {
+        received.push(notification.params);
+      }
+    });
+
+    await host.notify(PluginChannelHostMethod.cancel, {
+      requestId: 'req-ipc-cancel',
+      reason: 'client_aborted'
+    });
+
+    await vi.waitFor(() => {
+      expect(received).toEqual([
+        {
+          requestId: 'req-ipc-cancel',
+          reason: 'client_aborted'
+        }
+      ]);
+    });
+
+    await host.close();
+    await client.close();
+  });
 });
