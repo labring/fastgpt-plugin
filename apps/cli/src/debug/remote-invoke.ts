@@ -8,6 +8,7 @@ import {
 import { successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { InvokeManager } from '@infrastructure/plugin/invoke/invoke.impl';
+import { withAbortLifecycle } from '@shared/utils/abort';
 
 import type { LocalDebugHostRequestContext, LocalDebugRuntime } from './runtime';
 
@@ -137,33 +138,25 @@ export class RemoteDebugInvokeBridge {
     }
   }
 
-  private async withSessionAbort<T>(
+  private withSessionAbort<T>(
     session: RemoteInvokeSession,
     run: (context: {
       abortController: AbortController;
       transferCleanup: (stream: unknown) => void;
     }) => Promise<T>
   ): Promise<T> {
-    const abortController = new AbortController();
-    session.controllers.add(abortController);
-    let cleanupTransferred = false;
-    const transferCleanup = (stream: unknown) => {
-      cleanupTransferred = true;
-      attachStreamAbortCleanup(stream, abortController, () => {
-        session.controllers.delete(abortController);
-      });
-    };
-
-    try {
-      return await run({ abortController, transferCleanup });
-    } catch (error) {
-      abortController.abort();
-      throw error;
-    } finally {
-      if (!cleanupTransferred) {
-        session.controllers.delete(abortController);
-      }
-    }
+    return withAbortLifecycle({
+      register: (abortController) => {
+        session.controllers.add(abortController);
+        return () => {
+          session.controllers.delete(abortController);
+        };
+      },
+      onTransferCleanup: (stream, abortController, cleanup) => {
+        attachStreamAbortCleanup(stream, abortController, cleanup);
+      },
+      run
+    });
   }
 }
 

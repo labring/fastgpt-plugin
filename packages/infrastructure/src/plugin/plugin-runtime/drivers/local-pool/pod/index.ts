@@ -15,7 +15,7 @@ import { PluginRuntimeModeEnum } from '@domain/value-objects/plugin.vo';
 import { failureResult, successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { env } from '@infrastructure/env';
-import { bindAbortListener } from '@shared/utils/abort';
+import { bindAbortListener, withAbortLifecycle } from '@shared/utils/abort';
 import { getProxyEnv } from '@shared/utils/proxy';
 
 import {
@@ -556,30 +556,24 @@ export class PluginPod {
     );
   }
 
-  private async withChannelAbort<T>(
+  private withChannelAbort<T>(
     run: (context: {
       abortController: AbortController;
       transferCleanup: (stream: unknown) => void;
     }) => Promise<T>
   ): Promise<T> {
-    const abortController = new AbortController();
-    const unsubClose = this.channel?.onClose(() => abortController.abort());
-    let cleanupTransferred = false;
-    const transferCleanup = (stream: unknown) => {
-      cleanupTransferred = true;
-      this.cleanupOnStreamFinish(stream, () => unsubClose?.());
-    };
-
-    try {
-      return await run({ abortController, transferCleanup });
-    } catch (error) {
-      abortController.abort();
-      throw error;
-    } finally {
-      if (!cleanupTransferred) {
-        unsubClose?.();
-      }
-    }
+    return withAbortLifecycle({
+      register: (abortController) => {
+        const unsubClose = this.channel?.onClose(() => abortController.abort());
+        return () => {
+          unsubClose?.();
+        };
+      },
+      onTransferCleanup: (stream, _abortController, cleanup) => {
+        this.cleanupOnStreamFinish(stream, cleanup);
+      },
+      run
+    });
   }
 
   private cleanupOnStreamFinish(stream: unknown, cleanup: () => void): void {
