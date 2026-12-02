@@ -300,7 +300,7 @@ export const InvokeDatasetSearchOutputSchema = z.object({
   meta: z.object({
     durationMs: z.number().nonnegative(),
     searchMode: InvokeDatasetSearchModeSchema,
-    maxTokens: z.number(),
+    maxTokens: z.number().optional(),
     similarity: z.number(),
     usingSimilarityFilter: z.boolean(),
     usingReRank: z.boolean(),

@@ -627,7 +627,6 @@ describe('InvokeClient.chatCompletion & createModelClient', () => {
       meta: {
         durationMs: 25,
         searchMode: 'embedding' as const,
-        maxTokens: 0,
         similarity: 0,
         usingSimilarityFilter: false,
         usingReRank: false
