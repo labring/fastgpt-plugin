@@ -682,6 +682,48 @@ describe('InvokeClient.chatCompletion & createModelClient', () => {
     });
     expect(requestMock).toHaveBeenCalledTimes(1);
 
+    const [imageKeyResult, imageKeyErr] = await invokeClient.dataset.search({
+      scope: { datasetIds: ['ds-1'] },
+      query: { text: 'with image', imageKeys: ['temp/team/img.png'] }
+    } as unknown as Parameters<typeof invokeClient.dataset.search>[0]);
+    expect(imageKeyResult).toBeNull();
+    expect(imageKeyErr).toMatchObject({
+      reason: {
+        en: 'Invalid invoke dataset search input',
+        'zh-CN': '反向调用知识库检索参数格式错误'
+      }
+    });
+    expect(requestMock).toHaveBeenCalledTimes(1);
+
+    requestMock.mockResolvedValueOnce({
+      requestId: 'req-dataset-compat',
+      result: successResult(searchOutput)
+    });
+    const [compatResult, compatErr] = await invokeClient.dataset.search({
+      scope: { datasetIds: ['ds-1'] },
+      query: { text: 'rolling upgrade', futureQueryFlag: true },
+      futureTopLevelOption: 'ignored'
+    } as unknown as Parameters<typeof invokeClient.dataset.search>[0]);
+    expect(compatErr).toBeNull();
+    expect(compatResult).toEqual(searchOutput);
+    expect(requestMock).toHaveBeenLastCalledWith(
+      PluginChannelClientMethod.request,
+      {
+        method: InvokeMethodEnum['dataset.search'],
+        args: {
+          scope: { datasetIds: ['ds-1'] },
+          query: { text: 'rolling upgrade' },
+          retrieval: { mode: 'embedding', embeddingWeight: 0.5 },
+          rerank: { enabled: false },
+          queryExtension: { enabled: false },
+          result: { topk: 20, similarity: 0 }
+        }
+      },
+      {
+        traceId: 'trace-dataset'
+      }
+    );
+
     requestMock.mockResolvedValueOnce({
       requestId: 'req-dataset-2',
       result: failureResult({ en: 'Permission denied', 'zh-CN': '无权限' }, new Error('denied'))

@@ -213,13 +213,14 @@ export const InvokeDatasetSearchFilterSchema = z.strictObject({
 });
 export type InvokeDatasetSearchFilterType = z.infer<typeof InvokeDatasetSearchFilterSchema>;
 
-export const InvokeDatasetSearchInputSchema = z.strictObject({
+export const InvokeDatasetSearchInputSchema = z.object({
   scope: z.strictObject({
     datasetIds: z.array(DatasetIdSchema).min(1).max(100),
     filter: InvokeDatasetSearchFilterSchema.optional()
   }),
-  query: z.strictObject({
-    text: z.string().trim().min(1).max(10000)
+  query: z.object({
+    text: z.string().trim().min(1).max(10000),
+    imageKeys: z.never().optional()
   }),
   retrieval: z
     .strictObject({
