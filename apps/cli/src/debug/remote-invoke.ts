@@ -98,11 +98,7 @@ export class RemoteDebugInvokeBridge {
           return [null, inputErr];
         }
 
-        const abortController = new AbortController();
-        session.controllers.add(abortController);
-        let streamTransferred = false;
-
-        try {
+        return this.withSessionAbort(session, async ({ abortController, transferCleanup }) => {
           const invokeResult = await invoke.chatCompletion(chatInput, {
             signal: abortController.signal
           });
@@ -120,19 +116,9 @@ export class RemoteDebugInvokeBridge {
               output: response.stream
             }
           );
-          streamTransferred = true;
-          attachStreamAbortCleanup(response.stream, abortController, () => {
-            session.controllers.delete(abortController);
-          });
+          transferCleanup(response.stream);
           return reply;
-        } catch (error) {
-          abortController.abort();
-          throw error;
-        } finally {
-          if (!streamTransferred) {
-            session.controllers.delete(abortController);
-          }
-        }
+        });
       }
       case InvokeMethodEnum['dataset.search']: {
         const [searchInput, inputErr] = parseInvokeDatasetSearchInput(args);
@@ -140,21 +126,43 @@ export class RemoteDebugInvokeBridge {
           return [null, inputErr];
         }
 
-        const abortController = new AbortController();
-        session.controllers.add(abortController);
-        try {
-          return await invoke.datasetSearch(searchInput, {
+        return this.withSessionAbort(session, ({ abortController }) =>
+          invoke.datasetSearch(searchInput, {
             signal: abortController.signal
-          });
-        } catch (error) {
-          abortController.abort();
-          throw error;
-        } finally {
-          session.controllers.delete(abortController);
-        }
+          })
+        );
       }
       default:
         throw new Error(`远程调试宿主暂不支持反向调用: ${String(method)}`);
+    }
+  }
+
+  private async withSessionAbort<T>(
+    session: RemoteInvokeSession,
+    run: (context: {
+      abortController: AbortController;
+      transferCleanup: (stream: unknown) => void;
+    }) => Promise<T>
+  ): Promise<T> {
+    const abortController = new AbortController();
+    session.controllers.add(abortController);
+    let cleanupTransferred = false;
+    const transferCleanup = (stream: unknown) => {
+      cleanupTransferred = true;
+      attachStreamAbortCleanup(stream, abortController, () => {
+        session.controllers.delete(abortController);
+      });
+    };
+
+    try {
+      return await run({ abortController, transferCleanup });
+    } catch (error) {
+      abortController.abort();
+      throw error;
+    } finally {
+      if (!cleanupTransferred) {
+        session.controllers.delete(abortController);
+      }
     }
   }
 }

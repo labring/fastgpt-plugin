@@ -502,11 +502,8 @@ export class PluginPod {
           return [null, inputErr];
         }
 
-        const abortController = new AbortController();
-        const unsubClose = this.channel?.onClose(() => abortController.abort());
-        let streamTransferred = false;
-        try {
-          const invokeResult = await invokeSession.chatCompletion(chatInput, {
+        return this.withChannelAbort(async ({ abortController, transferCleanup }) => {
+          const invokeResult = await invokeSession.chatCompletion!(chatInput, {
             signal: abortController.signal
           });
           const [response, responseErr] = invokeResult;
@@ -523,17 +520,9 @@ export class PluginPod {
               output: response.stream
             }
           );
-          streamTransferred = true;
-          this.cleanupOnStreamFinish(response.stream, () => unsubClose?.());
+          transferCleanup(response.stream);
           return reply;
-        } catch (error) {
-          abortController.abort();
-          throw error;
-        } finally {
-          if (!streamTransferred) {
-            unsubClose?.();
-          }
-        }
+        });
       }
       case InvokeMethodEnum['dataset.search']: {
         if (!invokeSession.datasetSearch) {
@@ -551,18 +540,11 @@ export class PluginPod {
           return [null, inputErr];
         }
 
-        const abortController = new AbortController();
-        const unsubClose = this.channel?.onClose(() => abortController.abort());
-        try {
-          return await invokeSession.datasetSearch(searchInput, {
+        return this.withChannelAbort(({ abortController }) =>
+          invokeSession.datasetSearch!(searchInput, {
             signal: abortController.signal
-          });
-        } catch (error) {
-          abortController.abort();
-          throw error;
-        } finally {
-          unsubClose?.();
-        }
+          })
+        );
       }
     }
     return failureResult(
@@ -572,6 +554,32 @@ export class PluginPod {
       },
       null
     );
+  }
+
+  private async withChannelAbort<T>(
+    run: (context: {
+      abortController: AbortController;
+      transferCleanup: (stream: unknown) => void;
+    }) => Promise<T>
+  ): Promise<T> {
+    const abortController = new AbortController();
+    const unsubClose = this.channel?.onClose(() => abortController.abort());
+    let cleanupTransferred = false;
+    const transferCleanup = (stream: unknown) => {
+      cleanupTransferred = true;
+      this.cleanupOnStreamFinish(stream, () => unsubClose?.());
+    };
+
+    try {
+      return await run({ abortController, transferCleanup });
+    } catch (error) {
+      abortController.abort();
+      throw error;
+    } finally {
+      if (!cleanupTransferred) {
+        unsubClose?.();
+      }
+    }
   }
 
   private cleanupOnStreamFinish(stream: unknown, cleanup: () => void): void {

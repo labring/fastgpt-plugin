@@ -121,6 +121,12 @@ export function parseInvokeChatCompletionInput(
   return successResult(parsed.data);
 }
 
+/**
+ * Cross-repo wire contract mirrored from FastGPT:
+ * - Request: `FastGPT/packages/global/openapi/plugin/invoke.ts` (`InvokeDatasetSearchBodySchema`)
+ * - Response: `FastGPT/packages/global/core/dataset/search/type.ts` (`DatasetSearchResultSchema`)
+ * Keep changes synchronized with FastGPT (including legacy upstream field names such as `imagePreivewUrl`).
+ */
 const DatasetTagNameSchema = z.string().trim().min(1).max(100);
 const DatasetTagScalarSchema = z.union([z.string(), z.number()]);
 const DatasetWeightSchema = z.number().min(0).max(1);
