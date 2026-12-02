@@ -139,7 +139,19 @@ export class RemoteDebugInvokeBridge {
         if (inputErr) {
           return [null, inputErr];
         }
-        return invoke.datasetSearch(searchInput);
+
+        const abortController = new AbortController();
+        session.controllers.add(abortController);
+        try {
+          return await invoke.datasetSearch(searchInput, {
+            signal: abortController.signal
+          });
+        } catch (error) {
+          abortController.abort();
+          throw error;
+        } finally {
+          session.controllers.delete(abortController);
+        }
       }
       default:
         throw new Error(`远程调试宿主暂不支持反向调用: ${String(method)}`);

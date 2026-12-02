@@ -643,13 +643,59 @@ describe('connectDebugGateway', () => {
       'https://fastgpt.example.com/api/invoke/dataset/search',
       expect.objectContaining({
         method: 'POST',
-        headers: expect.any(Headers)
+        headers: expect.any(Headers),
+        signal: expect.any(AbortSignal)
       })
     );
     const sentHeaders = fastgptFetch.mock.calls[0]![1]!.headers as Headers;
     expect(sentHeaders.get('Authorization')).toBe('Bearer real-fastgpt-invoke-token');
 
     invokeBridge.release('trace-dataset');
+  });
+
+  it('aborts in-flight remote debug dataset.search when the debug session is released', async () => {
+    const runtime = createLocalDebugRuntime();
+    const invokeBridge = new RemoteDebugInvokeBridge('https://fastgpt.example.com');
+    invokeBridge.attach(runtime);
+    invokeBridge.bind('trace-dataset-abort', { invokeToken: 'real-fastgpt-invoke-token' });
+
+    let capturedSignal: AbortSignal | undefined;
+    const fastgptFetch = vi.fn(
+      (_url: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          capturedSignal = init?.signal ?? undefined;
+          capturedSignal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        })
+    );
+    vi.stubGlobal('fetch', fastgptFetch);
+
+    const responsePromise = runtime.pluginChannel.request(
+      PluginChannelClientMethod.request,
+      {
+        method: 'dataset.search',
+        args: {
+          scope: { datasetIds: ['ds-1'] },
+          query: { text: 'FastGPT' }
+        }
+      },
+      {
+        traceId: 'trace-dataset-abort'
+      }
+    );
+
+    await vi.waitFor(() => {
+      expect(capturedSignal).toBeDefined();
+    });
+    expect(capturedSignal?.aborted).toBe(false);
+
+    invokeBridge.release('trace-dataset-abort');
+
+    expect(capturedSignal?.aborted).toBe(true);
+    const response = await responsePromise;
+    expect(Array.isArray(response.result)).toBe(true);
+    expect((response.result as [unknown, unknown])[0]).toBeNull();
   });
 
   it('updates local debug targets without rebinding the WSS session', async () => {
