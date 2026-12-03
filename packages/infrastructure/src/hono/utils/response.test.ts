@@ -1,11 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 
 import { createError } from '@domain/value-objects/error.vo';
 import { failureResult } from '@domain/value-objects/result.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 
-import { R } from './response';
+import { createAbortableByteStream, R } from './response';
 
 function createContext() {
   return {
@@ -179,5 +179,48 @@ describe('R.fail', () => {
         }
       }
     });
+  });
+});
+
+describe('createAbortableByteStream', () => {
+  it('errors cleanly without double-closing the controller', async () => {
+    const controller = new AbortController();
+    const onFinally = vi.fn();
+
+    const stream = createAbortableByteStream({
+      signal: controller.signal,
+      start: async () => {
+        throw new Error('upstream failed');
+      },
+      onFinally
+    });
+
+    const reader = stream.getReader();
+    await expect(reader.read()).rejects.toThrow('upstream failed');
+    expect(onFinally).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs onCancel and onFinally once when cancelled and start finishes', async () => {
+    const controller = new AbortController();
+    let releaseStart!: () => void;
+    const onCancel = vi.fn();
+    const onFinally = vi.fn();
+
+    const stream = createAbortableByteStream({
+      signal: controller.signal,
+      start: async () => {
+        await new Promise<void>((resolve) => {
+          releaseStart = resolve;
+        });
+      },
+      onCancel,
+      onFinally
+    });
+
+    await stream.cancel();
+    releaseStart();
+    await Promise.resolve();
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onFinally).toHaveBeenCalledTimes(1);
   });
 });

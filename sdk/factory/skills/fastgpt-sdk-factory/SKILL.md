@@ -184,8 +184,8 @@ Supported permissions:
 
 - `userInfo:read`: read user information, for example through `ctx.invoke.userInfo()`.
 - `teamInfo:read`: read team information.
-- `model:read`: read model information.
-- `dataset:read`: read dataset information.
+- `model:invoke`: invoke host models via `ctx.invoke.createModelClient()` or `ctx.invoke.chatCompletion()` (pair with `Model` schema helper).
+- `dataset:read`: search team datasets via `ctx.invoke.dataset.search(input)` (pair with `Datasets` schema helper `z.array(z.string()).meta({ format: 'datasetIds' })` to render the dataset selector and receive `string[]` dataset IDs).
 - `file-upload:allow`: upload files, for example through `ctx.invoke.uploadFile()`.
 
 Keep `pluginId`, child tool `id`, input field names, and output field names stable for compatibility.

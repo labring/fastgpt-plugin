@@ -2,6 +2,18 @@ import z from 'zod';
 
 import type { I18nStringType } from '@domain/value-objects/i18n-string.vo';
 
+/**
+ * String schema annotated with `format: "modelId"` so FastGPT renders a model selector
+ * and passes the selected model identifier to the plugin handler.
+ */
+export const Model: z.ZodString = z.string().meta({ format: 'modelId' });
+
+/**
+ * String array schema annotated with `format: "datasetIds"` so FastGPT renders a dataset
+ * selector and passes the selected dataset IDs (`string[]`) to the plugin handler.
+ */
+export const Datasets: z.ZodArray<z.ZodString> = z.array(z.string()).meta({ format: 'datasetIds' });
+
 type UiFieldDefinition<T extends z.ZodType> = {
   type: T;
   title: I18nStringType;

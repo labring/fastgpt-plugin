@@ -1,3 +1,4 @@
+import { createToolHandler, defineTool } from '@fastgpt-plugin/sdk-factory';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
@@ -5,9 +6,9 @@ import type { ConnectionGatewayWsServerMessage } from '@domain/value-objects/con
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { PluginChannelClientMethod } from '@infrastructure/plugin/plugin-runtime/ports/channel';
 
-import { connectDebugGateway } from './gateway';
+import { connectDebugGateway, type DebugGatewayTarget } from './gateway';
 import { RemoteDebugInvokeBridge } from './remote-invoke';
-import { createLocalDebugRuntime } from './runtime';
+import { createLocalDebugRuntime, setCurrentLocalDebugRuntime } from './runtime';
 
 describe('connectDebugGateway', () => {
   afterEach(() => {
@@ -50,13 +51,15 @@ describe('connectDebugGateway', () => {
       })
       .parse(bind.metadata);
     const wireTarget = wireMetadata.pluginDebug.targets[0];
-    expect(wireTarget.toolDescription).toBe('Get time');
+    expect(wireTarget).not.toHaveProperty('toolDescription');
+    expect(wireTarget.description).toBe('Get time');
     const wireTools = z.array(z.record(z.string(), z.unknown())).parse(wireTarget.tools);
-    expect(wireTools[0].toolDescription).toBe('Get time');
+    expect(wireTools[0]).not.toHaveProperty('toolDescription');
+    expect(wireTools[0].description).toBe('Get time');
     const wireInputSchema = z
       .object({ properties: z.object({ query: z.record(z.string(), z.unknown()) }) })
       .parse(wireTools[0].inputSchema);
-    expect(wireInputSchema.properties.query.toolDescription).toBe('legacy');
+    expect(wireInputSchema.properties.query.description).toBe('Query');
 
     socket.receive({
       protocol: 'connection-gateway.ws.v1',
@@ -292,6 +295,407 @@ describe('connectDebugGateway', () => {
 
     client.close();
     await client.closed;
+  });
+
+  it('routes remote debug reverse chatCompletion JSON and SSE stream calls through FastGPT invoke APIs', async () => {
+    const runtime = createLocalDebugRuntime();
+    const invokeBridge = new RemoteDebugInvokeBridge('https://fastgpt.example.com');
+    invokeBridge.attach(runtime);
+    invokeBridge.bind('trace-chat', { invokeToken: 'real-fastgpt-invoke-token' });
+
+    const encoder = new TextEncoder();
+    const fastgptFetch = vi
+      .fn()
+      .mockImplementationOnce(async () =>
+        new Response(
+          JSON.stringify({
+            id: 'chatcmpl-json',
+            choices: [{ index: 0, message: { role: 'assistant', content: 'json reply' } }]
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          }
+        )
+      )
+      .mockImplementationOnce(async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"content":"stream "}}]}\n\n')
+              );
+              controller.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"content":"reply"}}]}\n\n')
+              );
+              controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+              controller.close();
+            }
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' }
+          }
+        )
+      )
+      .mockImplementationOnce(async () =>
+        new Response(
+          JSON.stringify({
+            error: { message: 'Model access denied', type: 'permission_error' }
+          }),
+          {
+            status: 403,
+            headers: { 'Content-Type': 'application/json' }
+          }
+        )
+      );
+    vi.stubGlobal('fetch', fastgptFetch);
+
+    const jsonResponse = await runtime.pluginChannel.request(
+      PluginChannelClientMethod.request,
+      {
+        method: 'chatCompletion',
+        args: {
+          body: {
+            model: 'gpt-4o-mini',
+            messages: [{ role: 'user', content: 'hi' }],
+            stream: false
+          }
+        }
+      },
+      {
+        traceId: 'trace-chat'
+      }
+    );
+
+    expect(jsonResponse.output).toBeUndefined();
+    expect(jsonResponse.result).toEqual([
+      {
+        status: 200,
+        headers: expect.objectContaining({ 'content-type': 'application/json' }),
+        body: {
+          id: 'chatcmpl-json',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'json reply' } }]
+        }
+      },
+      null
+    ]);
+
+    const streamResponse = await runtime.pluginChannel.request(
+      PluginChannelClientMethod.request,
+      {
+        method: 'chatCompletion',
+        args: {
+          body: {
+            model: 'gpt-4o-mini',
+            messages: [{ role: 'user', content: 'stream hi' }],
+            stream: true
+          }
+        }
+      },
+      {
+        traceId: 'trace-chat'
+      }
+    );
+
+    expect(streamResponse.result).toEqual([
+      {
+        status: 200,
+        headers: expect.objectContaining({ 'content-type': 'text/event-stream' })
+      },
+      null
+    ]);
+    expect(streamResponse.output).toBeDefined();
+
+    const decoder = new TextDecoder();
+    const chunks: string[] = [];
+    await streamResponse.output!.stream.consume((chunk) => {
+      chunks.push(
+        typeof chunk === 'string' ? chunk : decoder.decode(chunk as Uint8Array, { stream: true })
+      );
+    });
+    chunks.push(decoder.decode());
+
+    expect(chunks.join('')).toBe(
+      'data: {"choices":[{"delta":{"content":"stream "}}]}\n\n' +
+        'data: {"choices":[{"delta":{"content":"reply"}}]}\n\n' +
+        'data: [DONE]\n\n'
+    );
+
+    const errorResponse = await runtime.pluginChannel.request(
+      PluginChannelClientMethod.request,
+      {
+        method: 'chatCompletion',
+        args: {
+          body: {
+            model: 'restricted-model',
+            messages: [{ role: 'user', content: 'hi' }]
+          }
+        }
+      },
+      {
+        traceId: 'trace-chat'
+      }
+    );
+
+    expect(errorResponse.output).toBeUndefined();
+    expect(errorResponse.result).toEqual([
+      {
+        status: 403,
+        headers: expect.objectContaining({ 'content-type': 'application/json' }),
+        body: {
+          error: { message: 'Model access denied', type: 'permission_error' }
+        }
+      },
+      null
+    ]);
+
+    expect(fastgptFetch).toHaveBeenCalledTimes(3);
+    expect(fastgptFetch).toHaveBeenNthCalledWith(
+      1,
+      'https://fastgpt.example.com/api/invoke/llm/chat/completions',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.any(Headers)
+      })
+    );
+    const sentHeaders = fastgptFetch.mock.calls[0]![1]!.headers as Headers;
+    expect(sentHeaders.get('Authorization')).toBe('Bearer real-fastgpt-invoke-token');
+
+    invokeBridge.release('trace-chat');
+  });
+
+  it('aborts upstream streaming chatCompletion when debug session releases, channel closes, or consumer destroys stream', async () => {
+    const encoder = new TextEncoder();
+    const createHangingStreamFetch = () => {
+      const capturedSignals: AbortSignal[] = [];
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+        const signal = init?.signal;
+        if (signal) {
+          capturedSignals.push(signal);
+        }
+
+        let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+            controller.enqueue(
+              encoder.encode('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n')
+            );
+            signal?.addEventListener(
+              'abort',
+              () => {
+                try {
+                  controller.error(new DOMException('Aborted', 'AbortError'));
+                } catch {
+                  // Ignore if already closed/errored.
+                }
+              },
+              { once: true }
+            );
+          },
+          cancel() {
+            streamController = null;
+          }
+        });
+        void streamController;
+
+        return new Response(body, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' }
+        });
+      });
+
+      return { fetchMock, capturedSignals };
+    };
+
+    const requestStream = (runtime: ReturnType<typeof createLocalDebugRuntime>, traceId: string) =>
+      runtime.pluginChannel.request(
+        PluginChannelClientMethod.request,
+        {
+          method: 'chatCompletion',
+          args: {
+            body: {
+              model: 'gpt-4o-mini',
+              messages: [{ role: 'user', content: 'stream hi' }],
+              stream: true
+            }
+          }
+        },
+        { traceId }
+      );
+
+    // 1. release(traceId) aborts active upstream stream
+    {
+      const { fetchMock, capturedSignals } = createHangingStreamFetch();
+      vi.stubGlobal('fetch', fetchMock);
+      const runtime = createLocalDebugRuntime();
+      const invokeBridge = new RemoteDebugInvokeBridge('https://fastgpt.example.com');
+      invokeBridge.attach(runtime);
+      invokeBridge.bind('trace-release', { invokeToken: 'token-1' });
+
+      const response = await requestStream(runtime, 'trace-release');
+      expect(response.output).toBeDefined();
+      expect(capturedSignals).toHaveLength(1);
+      expect(capturedSignals[0]!.aborted).toBe(false);
+
+      invokeBridge.release('trace-release');
+      expect(capturedSignals[0]!.aborted).toBe(true);
+    }
+
+    // 2. hostChannel.close() aborts active upstream stream
+    {
+      const { fetchMock, capturedSignals } = createHangingStreamFetch();
+      vi.stubGlobal('fetch', fetchMock);
+      const runtime = createLocalDebugRuntime();
+      const invokeBridge = new RemoteDebugInvokeBridge('https://fastgpt.example.com');
+      invokeBridge.attach(runtime);
+      invokeBridge.bind('trace-close', { invokeToken: 'token-2' });
+
+      const response = await requestStream(runtime, 'trace-close');
+      expect(response.output).toBeDefined();
+      expect(capturedSignals).toHaveLength(1);
+      expect(capturedSignals[0]!.aborted).toBe(false);
+
+      await runtime.hostChannel.close();
+      expect(capturedSignals[0]!.aborted).toBe(true);
+    }
+
+    // 3. consumer destroying the stream early aborts active upstream stream
+    {
+      const { fetchMock, capturedSignals } = createHangingStreamFetch();
+      vi.stubGlobal('fetch', fetchMock);
+      const runtime = createLocalDebugRuntime();
+      const invokeBridge = new RemoteDebugInvokeBridge('https://fastgpt.example.com');
+      invokeBridge.attach(runtime);
+      invokeBridge.bind('trace-destroy', { invokeToken: 'token-3' });
+
+      const response = await requestStream(runtime, 'trace-destroy');
+      expect(response.output).toBeDefined();
+      expect(capturedSignals).toHaveLength(1);
+      expect(capturedSignals[0]!.aborted).toBe(false);
+
+      const readable = response.output!.stream.toReadable();
+      readable.on('error', () => {});
+      readable.destroy();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(capturedSignals[0]!.aborted).toBe(true);
+      invokeBridge.release('trace-destroy');
+    }
+  });
+
+  it('bridges remote debug dataset.search reverse invocations to FastGPT /api/invoke/dataset/search', async () => {
+    const runtime = createLocalDebugRuntime();
+    const invokeBridge = new RemoteDebugInvokeBridge('https://fastgpt.example.com');
+    invokeBridge.attach(runtime);
+    invokeBridge.bind('trace-dataset', { invokeToken: 'real-fastgpt-invoke-token' });
+
+    const searchPayload = {
+      list: [
+        {
+          id: 'chunk-1',
+          datasetId: 'ds-1',
+          collectionId: 'col-1',
+          q: 'FastGPT docs',
+          updateTime: '2026-11-23T00:00:00.000Z',
+          sourceName: 'readme.md',
+          chunkIndex: 0,
+          score: [{ type: 'embedding', value: 0.91, index: 0 }]
+        }
+      ],
+      meta: {
+        durationMs: 18,
+        searchMode: 'embedding',
+        maxTokens: 0,
+        similarity: 0,
+        usingSimilarityFilter: false,
+        usingReRank: false
+      }
+    };
+
+    const fastgptFetch = vi.fn(
+      async (_url: string | URL | Request, _init?: RequestInit) =>
+        new Response(JSON.stringify({ code: 200, data: searchPayload }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+    );
+    vi.stubGlobal('fetch', fastgptFetch);
+
+    const response = await runtime.pluginChannel.request(
+      PluginChannelClientMethod.request,
+      {
+        method: 'dataset.search',
+        args: {
+          scope: { datasetIds: ['ds-1'] },
+          query: { text: 'FastGPT' }
+        }
+      },
+      {
+        traceId: 'trace-dataset'
+      }
+    );
+
+    expect(response.result).toEqual([searchPayload, null]);
+    expect(fastgptFetch).toHaveBeenCalledTimes(1);
+    expect(fastgptFetch).toHaveBeenCalledWith(
+      'https://fastgpt.example.com/api/invoke/dataset/search',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.any(Headers),
+        signal: expect.any(AbortSignal)
+      })
+    );
+    const sentHeaders = fastgptFetch.mock.calls[0]![1]!.headers as Headers;
+    expect(sentHeaders.get('Authorization')).toBe('Bearer real-fastgpt-invoke-token');
+
+    invokeBridge.release('trace-dataset');
+  });
+
+  it('aborts in-flight remote debug dataset.search when the debug session is released', async () => {
+    const runtime = createLocalDebugRuntime();
+    const invokeBridge = new RemoteDebugInvokeBridge('https://fastgpt.example.com');
+    invokeBridge.attach(runtime);
+    invokeBridge.bind('trace-dataset-abort', { invokeToken: 'real-fastgpt-invoke-token' });
+
+    let capturedSignal: AbortSignal | undefined;
+    const fastgptFetch = vi.fn(
+      (_url: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          capturedSignal = init?.signal ?? undefined;
+          capturedSignal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        })
+    );
+    vi.stubGlobal('fetch', fastgptFetch);
+
+    const responsePromise = runtime.pluginChannel.request(
+      PluginChannelClientMethod.request,
+      {
+        method: 'dataset.search',
+        args: {
+          scope: { datasetIds: ['ds-1'] },
+          query: { text: 'FastGPT' }
+        }
+      },
+      {
+        traceId: 'trace-dataset-abort'
+      }
+    );
+
+    await vi.waitFor(() => {
+      expect(capturedSignal).toBeDefined();
+    });
+    expect(capturedSignal?.aborted).toBe(false);
+
+    invokeBridge.release('trace-dataset-abort');
+
+    expect(capturedSignal?.aborted).toBe(true);
+    const response = await responsePromise;
+    expect(Array.isArray(response.result)).toBe(true);
+    expect((response.result as [unknown, unknown])[0]).toBeNull();
   });
 
   it('updates local debug targets without rebinding the WSS session', async () => {
@@ -577,6 +981,425 @@ describe('connectDebugGateway', () => {
     secondSocket.close();
     await client.closed;
   });
+
+  it('releases invokeBridge and stops forwarding chunks when plugin-debug.cancel event arrives', async () => {
+    const socket = new FakeWebSocket();
+    vi.stubGlobal('WebSocket', makeWebSocketConstructor(socket));
+
+    const outputStream = StreamData.create();
+    const release = vi.fn();
+    const bind = vi.fn();
+    const target = {
+      ...makeTarget(),
+      runtime: {
+        invokePlugin: vi.fn(async () => ({
+          result: undefined,
+          output: {
+            streamId: 'stream-cancel',
+            streamName: 'output',
+            stream: outputStream
+          }
+        }))
+      } as never,
+      invokeBridge: {
+        bind,
+        release
+      }
+    };
+
+    const clientPromise = connectDebugGateway({
+      targets: [target],
+      options: makeOptions()
+    });
+
+    socket.open();
+    await vi.waitFor(() => {
+      expect(socket.sent).toHaveLength(1);
+    });
+    const session = makeSession();
+    socket.receive({
+      protocol: 'connection-gateway.ws.v1',
+      type: 'bound',
+      requestId: (socket.sent[0] as { requestId: string }).requestId,
+      session
+    });
+    const client = await clientPromise;
+
+    socket.receive({
+      protocol: 'connection-gateway.ws.v1',
+      type: 'envelope',
+      envelope: {
+        protocol: 'connection-gateway.v1',
+        sessionId: session.id,
+        generation: session.generation,
+        requestId: 'req-cancel-debug',
+        traceId: 'trace-cancel-debug',
+        type: 'request',
+        consumerType: 'plugin-debug',
+        capability: 'invoke',
+        createdAt: Date.now(),
+        payload: {
+          kind: 'plugin-debug.run',
+          eventName: 'run',
+          payload: {
+            pluginId: 'getTime',
+            source: 'debug:tmbId:tmb-1',
+            input: {},
+            systemVar: {
+              app: { id: 'app', name: 'app' },
+              chat: { chatId: 'chat' },
+              invokeToken: 'invoke-token',
+              time: '2026-01-01T00:00:00Z'
+            }
+          }
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(bind).toHaveBeenCalledWith('trace-cancel-debug', { invokeToken: 'invoke-token' });
+    });
+
+    socket.receive({
+      protocol: 'connection-gateway.ws.v1',
+      type: 'envelope',
+      envelope: {
+        protocol: 'connection-gateway.v1',
+        sessionId: session.id,
+        generation: session.generation,
+        requestId: 'req-cancel-debug',
+        traceId: 'trace-cancel-debug',
+        type: 'event',
+        consumerType: 'plugin-debug',
+        capability: 'invoke',
+        createdAt: Date.now(),
+        payload: {
+          kind: 'plugin-debug.cancel',
+          reason: 'client_aborted'
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(release).toHaveBeenCalledWith('trace-cancel-debug');
+    });
+
+    const sentStreamEnvelopes = socket.sent.filter(
+      (msg) =>
+        (msg as { type?: string; envelope?: { type?: string } }).type === 'envelope' &&
+        (msg as { envelope?: { type?: string } }).envelope?.type === 'stream'
+    );
+    expect(sentStreamEnvelopes).toHaveLength(0);
+
+    client.close();
+    await client.closed;
+  });
+
+  it('suppresses error frames when an aborted debug invocation rejects after cancel', async () => {
+    const socket = new FakeWebSocket();
+    vi.stubGlobal('WebSocket', makeWebSocketConstructor(socket));
+
+    let rejectInvoke!: (error: Error) => void;
+    const release = vi.fn(() => {
+      rejectInvoke?.(new Error('invoke bridge released'));
+    });
+    const bind = vi.fn();
+    const target = {
+      ...makeTarget(),
+      runtime: {
+        invokePlugin: vi.fn(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectInvoke = reject;
+            })
+        )
+      } as never,
+      invokeBridge: {
+        bind,
+        release
+      }
+    };
+
+    const clientPromise = connectDebugGateway({
+      targets: [target],
+      options: makeOptions()
+    });
+
+    socket.open();
+    await vi.waitFor(() => {
+      expect(socket.sent).toHaveLength(1);
+    });
+    const session = makeSession();
+    socket.receive({
+      protocol: 'connection-gateway.ws.v1',
+      type: 'bound',
+      requestId: (socket.sent[0] as { requestId: string }).requestId,
+      session
+    });
+    const client = await clientPromise;
+
+    socket.receive({
+      protocol: 'connection-gateway.ws.v1',
+      type: 'envelope',
+      envelope: {
+        protocol: 'connection-gateway.v1',
+        sessionId: session.id,
+        generation: session.generation,
+        requestId: 'req-cancel-reject',
+        traceId: 'trace-cancel-reject',
+        type: 'request',
+        consumerType: 'plugin-debug',
+        capability: 'invoke',
+        createdAt: Date.now(),
+        payload: {
+          kind: 'plugin-debug.run',
+          eventName: 'run',
+          payload: {
+            pluginId: 'getTime',
+            source: 'debug:tmbId:tmb-1',
+            input: {},
+            systemVar: {
+              app: { id: 'app', name: 'app' },
+              chat: { chatId: 'chat' },
+              invokeToken: 'invoke-token',
+              time: '2026-01-01T00:00:00Z'
+            }
+          }
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(bind).toHaveBeenCalledWith('trace-cancel-reject', { invokeToken: 'invoke-token' });
+    });
+
+    socket.receive({
+      protocol: 'connection-gateway.ws.v1',
+      type: 'envelope',
+      envelope: {
+        protocol: 'connection-gateway.v1',
+        sessionId: session.id,
+        generation: session.generation,
+        requestId: 'req-cancel-reject',
+        traceId: 'trace-cancel-reject',
+        type: 'event',
+        consumerType: 'plugin-debug',
+        capability: 'invoke',
+        createdAt: Date.now(),
+        payload: {
+          kind: 'plugin-debug.cancel',
+          reason: 'client_aborted'
+        }
+      }
+    });
+
+    await vi.waitFor(() => {
+      expect(release).toHaveBeenCalledWith('trace-cancel-reject');
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const sentStreamEnvelopes = socket.sent.filter(
+      (msg) =>
+        (msg as { type?: string; envelope?: { type?: string } }).type === 'envelope' &&
+        (msg as { envelope?: { type?: string } }).envelope?.type === 'stream'
+    );
+    expect(sentStreamEnvelopes).toHaveLength(0);
+
+    client.close();
+    await client.closed;
+  });
+
+  it('streams chunks live over WSS and aborts plugin ctx.signal on mid-stream plugin-debug.cancel', async () => {
+    const socket = new FakeWebSocket();
+    vi.stubGlobal('WebSocket', makeWebSocketConstructor(socket));
+
+    const previousRuntimeMode = process.env.RUNTIME_MODE;
+    const runtime = createLocalDebugRuntime();
+    setCurrentLocalDebugRuntime(runtime);
+    process.env.RUNTIME_MODE = 'dev';
+
+    let seenSignal: AbortSignal | undefined;
+    let emittedChunks = 0;
+    let handlerExited = false;
+    let releaseSecondChunk!: () => void;
+    const waitForSecondChunk = new Promise<void>((resolve) => {
+      releaseSecondChunk = resolve;
+    });
+
+    try {
+      defineTool({
+        manifest: {
+          pluginId: 'stream-cancel-probe',
+          name: { en: 'Stream Cancel Probe', 'zh-CN': '流式取消探针' },
+          description: { en: 'Probe', 'zh-CN': '探针' },
+          version: '0.0.1',
+          versionDescription: { en: 'v1', 'zh-CN': 'v1' },
+          tags: ['tools']
+        },
+        handler: createToolHandler({
+          inputSchema: z.object({}),
+          outputSchema: z.object({ done: z.boolean() }),
+          handler: async (_input, ctx) => {
+            seenSignal = ctx.signal;
+            emittedChunks += 1;
+            ctx.streamResponse({ type: 'answer', content: 'SENT_0' });
+
+            await new Promise<void>((resolve) => {
+              if (ctx.signal?.aborted) {
+                resolve();
+                return;
+              }
+              ctx.signal?.addEventListener('abort', () => resolve(), { once: true });
+              void waitForSecondChunk.then(resolve);
+            });
+
+            if (ctx.signal?.aborted) {
+              handlerExited = true;
+              return { done: false };
+            }
+
+            emittedChunks += 1;
+            ctx.streamResponse({ type: 'answer', content: 'SENT_1' });
+            handlerExited = true;
+            return { done: true };
+          }
+        })
+      });
+
+      await runtime.waitUntilReady();
+
+      const target: DebugGatewayTarget = {
+        snapshot: {
+          ...makeTarget().snapshot,
+          pluginId: 'stream-cancel-probe'
+        },
+        runtime
+      };
+
+      const clientPromise = connectDebugGateway({
+        targets: [target],
+        options: makeOptions()
+      });
+
+      socket.open();
+      await vi.waitFor(() => {
+        expect(socket.sent).toHaveLength(1);
+      });
+      const session = makeSession();
+      socket.receive({
+        protocol: 'connection-gateway.ws.v1',
+        type: 'bound',
+        requestId: (socket.sent[0] as { requestId: string }).requestId,
+        session
+      });
+      const client = await clientPromise;
+
+      socket.receive({
+        protocol: 'connection-gateway.ws.v1',
+        type: 'envelope',
+        envelope: {
+          protocol: 'connection-gateway.v1',
+          sessionId: session.id,
+          generation: session.generation,
+          requestId: 'req-live-stream-cancel',
+          traceId: 'trace-live-stream-cancel',
+          type: 'request',
+          consumerType: 'plugin-debug',
+          capability: 'invoke',
+          createdAt: Date.now(),
+          payload: {
+            kind: 'plugin-debug.run',
+            eventName: 'run',
+            payload: {
+              pluginId: 'stream-cancel-probe',
+              source: 'debug:tmbId:tmb-1',
+              input: {},
+              systemVar: {
+                app: { id: 'app', name: 'app' },
+                chat: { chatId: 'chat' },
+                invokeToken: 'invoke-token',
+                time: '2026-01-01T00:00:00Z'
+              }
+            }
+          }
+        }
+      });
+
+      // First chunk must arrive over WSS BEFORE the handler completes (live streaming).
+      await vi.waitFor(() => {
+        expect(socket.sent).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: 'envelope',
+              envelope: expect.objectContaining({
+                type: 'stream',
+                requestId: 'req-live-stream-cancel',
+                payload: {
+                  kind: 'plugin-debug.stream',
+                  event: 'chunk',
+                  data: {
+                    type: 'stream',
+                    data: {
+                      type: 'answer',
+                      content: 'SENT_0'
+                    }
+                  }
+                }
+              })
+            })
+          ])
+        );
+      });
+      expect(handlerExited).toBe(false);
+      expect(seenSignal).toBeDefined();
+      expect(seenSignal?.aborted).toBe(false);
+
+      // Now send cancel mid-stream.
+      socket.receive({
+        protocol: 'connection-gateway.ws.v1',
+        type: 'envelope',
+        envelope: {
+          protocol: 'connection-gateway.v1',
+          sessionId: session.id,
+          generation: session.generation,
+          requestId: 'req-live-stream-cancel',
+          traceId: 'trace-live-stream-cancel',
+          type: 'event',
+          consumerType: 'plugin-debug',
+          capability: 'invoke',
+          createdAt: Date.now(),
+          payload: {
+            kind: 'plugin-debug.cancel',
+            reason: 'client_aborted'
+          }
+        }
+      });
+
+      await vi.waitFor(() => {
+        expect(seenSignal?.aborted).toBe(true);
+        expect(handlerExited).toBe(true);
+      });
+      expect(emittedChunks).toBe(1);
+
+      const streamEnvelopes = socket.sent.filter(
+        (msg) =>
+          (msg as { type?: string; envelope?: { type?: string } }).type === 'envelope' &&
+          (msg as { envelope?: { type?: string } }).envelope?.type === 'stream'
+      );
+      expect(streamEnvelopes).toHaveLength(1);
+
+      client.close();
+      await client.closed;
+    } finally {
+      releaseSecondChunk();
+      setCurrentLocalDebugRuntime(undefined);
+      if (previousRuntimeMode === undefined) {
+        delete process.env.RUNTIME_MODE;
+      } else {
+        process.env.RUNTIME_MODE = previousRuntimeMode;
+      }
+    }
+  });
 });
 
 class FakeWebSocket extends EventTarget {
@@ -737,7 +1560,6 @@ function makeSnapshot() {
     version: '1.0.0',
     name: 'getTime',
     description: 'Get time',
-    toolDescription: 'Get time',
     tags: [],
     permissions: [],
     secretSchema: {},
@@ -747,8 +1569,7 @@ function makeSnapshot() {
         id: 'tool',
         name: 'getTime',
         description: 'Get time',
-        toolDescription: 'Get time',
-        inputSchema: { properties: { query: { type: 'string', toolDescription: 'legacy' } } },
+        inputSchema: { properties: { query: { type: 'string', description: 'Query' } } },
         outputSchema: {}
       }
     ]

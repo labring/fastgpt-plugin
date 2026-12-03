@@ -8,6 +8,7 @@ import {
 } from '@domain/value-objects/connection-gateway.vo';
 import {
   CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
+  ConnectionGatewayPluginDebugCancelPayloadSchema,
   ConnectionGatewayPluginDebugRequestPayloadSchema
 } from '@domain/value-objects/connection-gateway-debug.vo';
 import { PluginStreamMessageSchema, type PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
@@ -34,6 +35,7 @@ export type DebugGatewayTarget = {
   invokeBridge?: {
     bind(traceId: string, input: { invokeToken: string }): void;
     release(traceId: string): void;
+    abortAll?(): void;
   };
 };
 
@@ -170,6 +172,7 @@ async function connectSingleDebugGateway({
 }): Promise<DebugGatewayClient> {
   const socket = await openWebSocket(options.gatewayUrl);
   let targetsByPluginId = createTargetsByPluginId(targets);
+  const activeRequests = new Map<string, (reason?: string) => void>();
   let closed = false;
   let session: ConnectionGatewaySession | null = null;
   let stopHeartbeat: () => void = () => undefined;
@@ -184,6 +187,13 @@ async function connectSingleDebugGateway({
     socket.addEventListener('close', () => {
       closed = true;
       stopHeartbeat();
+      for (const cancel of activeRequests.values()) {
+        cancel();
+      }
+      activeRequests.clear();
+      for (const target of targetsByPluginId.values()) {
+        target.invokeBridge?.abortAll?.();
+      }
       resolve();
     });
     socket.addEventListener('error', () => {
@@ -222,11 +232,17 @@ async function connectSingleDebugGateway({
         socket,
         session,
         targetsByPluginId,
+        activeRequests,
         envelope,
         onLog
       }).catch(async (error) => {
-        if (session) {
-          await sendEnvelope(socket, makeErrorEnvelope(session, envelope, error));
+        if (
+          session &&
+          envelope.type === 'request' &&
+          !closed &&
+          socket.readyState === WebSocket.OPEN
+        ) {
+          await sendEnvelope(socket, makeErrorEnvelope(session, envelope, error)).catch(() => {});
         }
       });
     }
@@ -322,15 +338,22 @@ async function handleGatewayEnvelope({
   socket,
   session,
   targetsByPluginId,
+  activeRequests,
   envelope,
   onLog
 }: {
   socket: WebSocket;
   session: ConnectionGatewaySession;
   targetsByPluginId: Map<string, DebugGatewayTarget>;
+  activeRequests: Map<string, (reason?: string) => void>;
   envelope: ConnectionGatewayEnvelope;
   onLog?: (message: string) => void;
 }): Promise<void> {
+  if (envelope.type === 'event') {
+    handleCancelEvent(envelope, activeRequests, onLog);
+    return;
+  }
+
   if (envelope.type !== 'request') {
     return;
   }
@@ -348,30 +371,42 @@ async function handleGatewayEnvelope({
   if (!target) {
     throw new Error(`Gateway debug target not found: ${source} ${pluginId}`);
   }
-  const traceId = envelope.traceId ?? requiredRequestId(envelope);
+  const requestId = requiredRequestId(envelope);
+  const traceId = envelope.traceId ?? requestId;
   onLog?.(`收到远程调试请求: ${source} ${pluginId} ${envelope.requestId ?? '-'}`);
 
-  await sendEnvelope(socket, {
-    protocol: 'connection-gateway.v1',
-    sessionId: session.id,
-    generation: session.generation,
-    requestId: requiredRequestId(envelope),
-    type: 'response',
-    consumerType: session.consumerType,
-    capability: CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
-    traceId: envelope.traceId,
-    createdAt: Date.now(),
-    payload: {
-      kind: 'plugin-debug.accepted'
-    }
-  });
-
-  target.invokeBridge?.bind(traceId, {
-    invokeToken: request.payload.systemVar.invokeToken
-  });
+  const abortController = new AbortController();
+  const cancelRequest = (reason?: string) => {
+    abortController.abort(reason);
+    target.invokeBridge?.release(traceId);
+  };
+  activeRequests.set(requestId, cancelRequest);
 
   try {
-    const result = await runDebugPlugin({
+    await sendEnvelope(socket, {
+      protocol: 'connection-gateway.v1',
+      sessionId: session.id,
+      generation: session.generation,
+      requestId,
+      type: 'response',
+      consumerType: session.consumerType,
+      capability: CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
+      traceId: envelope.traceId,
+      createdAt: Date.now(),
+      payload: {
+        kind: 'plugin-debug.accepted'
+      }
+    });
+
+    if (abortController.signal.aborted) {
+      return;
+    }
+
+    target.invokeBridge?.bind(traceId, {
+      invokeToken: request.payload.systemVar.invokeToken
+    });
+
+    await runDebugPlugin({
       runtime: target.runtime,
       snapshot: target.snapshot,
       toolId: request.payload.childId,
@@ -379,31 +414,62 @@ async function handleGatewayEnvelope({
       input: request.payload.input,
       secrets: request.payload.secrets,
       systemVar: request.payload.systemVar,
-      traceId
+      requestId,
+      traceId,
+      signal: abortController.signal,
+      onStreamMessage: async (message) => {
+        if (abortController.signal.aborted) {
+          return;
+        }
+        await sendStreamChunk(socket, session, envelope, message);
+      }
     });
 
-    for (const message of result.streamMessages) {
-      await sendStreamChunk(socket, session, envelope, message);
+    if (abortController.signal.aborted) {
+      return;
     }
+
+    await sendEnvelope(socket, {
+      protocol: 'connection-gateway.v1',
+      sessionId: session.id,
+      generation: session.generation,
+      requestId,
+      type: 'stream',
+      consumerType: session.consumerType,
+      capability: CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
+      traceId: envelope.traceId,
+      createdAt: Date.now(),
+      payload: {
+        kind: 'plugin-debug.stream',
+        event: 'end'
+      }
+    });
+  } catch (error) {
+    if (abortController.signal.aborted) {
+      return;
+    }
+    throw error;
   } finally {
+    activeRequests.delete(requestId);
     target.invokeBridge?.release(traceId);
   }
+}
 
-  await sendEnvelope(socket, {
-    protocol: 'connection-gateway.v1',
-    sessionId: session.id,
-    generation: session.generation,
-    requestId: requiredRequestId(envelope),
-    type: 'stream',
-    consumerType: session.consumerType,
-    capability: CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
-    traceId: envelope.traceId,
-    createdAt: Date.now(),
-    payload: {
-      kind: 'plugin-debug.stream',
-      event: 'end'
-    }
-  });
+function handleCancelEvent(
+  envelope: ConnectionGatewayEnvelope,
+  activeRequests: Map<string, (reason?: string) => void>,
+  onLog?: (message: string) => void
+): void {
+  const cancelPayload = ConnectionGatewayPluginDebugCancelPayloadSchema.safeParse(envelope.payload);
+  if (!cancelPayload.success || !envelope.requestId) {
+    return;
+  }
+
+  const cancel = activeRequests.get(envelope.requestId);
+  if (cancel) {
+    onLog?.(`收到远程调试取消请求: ${envelope.requestId}`);
+    cancel(cancelPayload.data.reason);
+  }
 }
 
 async function sendStreamChunk(

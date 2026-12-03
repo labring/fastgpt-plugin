@@ -11,6 +11,7 @@ import {
   type ConnectionGatewaySessionStatusView,
 } from '@domain/value-objects/connection-gateway.vo';
 import { createError } from '@domain/value-objects/error.vo';
+import { createAbortError, raceWithAbort } from '@shared/utils/abort';
 
 import { ErrorCode } from '../errors/error.registry';
 
@@ -157,6 +158,7 @@ export class ConnectionGatewayService {
     sessionId: string;
     envelope: ConnectionGatewayEnvelope;
     timeoutMs?: number;
+    signal?: AbortSignal;
   }): Promise<{
     requestId: string;
     responses: AsyncIterable<ConnectionGatewayEnvelope>;
@@ -168,7 +170,16 @@ export class ConnectionGatewayService {
     });
     const replyMailboxId = this.getReplyMailboxId(input.sessionId, requestId);
 
+    if (input.signal?.aborted) {
+      throw createAbortError(input.signal.reason);
+    }
+
     await this.deps.mailbox.expire(replyMailboxId, this.deps.options.sessionTtlMs);
+
+    if (input.signal?.aborted) {
+      throw createAbortError(input.signal.reason);
+    }
+
     await this.publishRequest({
       sessionId: input.sessionId,
       envelope
@@ -179,9 +190,37 @@ export class ConnectionGatewayService {
       responses: this.readReplyEnvelopes({
         sessionId: input.sessionId,
         requestId,
-        timeoutMs: input.timeoutMs ?? this.deps.options.sessionTtlMs
+        timeoutMs: input.timeoutMs ?? this.deps.options.sessionTtlMs,
+        signal: input.signal
       })
     };
+  }
+
+  async cancelRequest(input: {
+    sessionId: string;
+    envelope: ConnectionGatewayEnvelope;
+    requestId: string;
+    payload: unknown;
+  }): Promise<void> {
+    try {
+      await this.publishRequest({
+        sessionId: input.sessionId,
+        envelope: {
+          protocol: 'connection-gateway.v1',
+          sessionId: input.sessionId,
+          generation: input.envelope.generation,
+          requestId: input.requestId,
+          type: 'event',
+          consumerType: input.envelope.consumerType,
+          capability: input.envelope.capability,
+          ...(input.envelope.traceId ? { traceId: input.envelope.traceId } : {}),
+          createdAt: Date.now(),
+          payload: input.payload
+        }
+      });
+    } catch {
+      // Best-effort cancellation: ignore if the session is already closed or expired.
+    }
   }
 
   async publishResponse(input: {
@@ -354,19 +393,32 @@ export class ConnectionGatewayService {
     sessionId: string;
     requestId: string;
     timeoutMs: number;
+    signal?: AbortSignal;
   }): AsyncIterable<ConnectionGatewayEnvelope> {
     const replyMailboxId = this.getReplyMailboxId(input.sessionId, input.requestId);
     const deadline = Date.now() + input.timeoutMs;
     let afterId: string | undefined = '0-0';
 
     while (Date.now() < deadline) {
+      if (input.signal?.aborted) {
+        return;
+      }
+
       const remainingMs = Math.max(1, deadline - Date.now());
-      const messages = await this.deps.mailbox.read({
+      const readPromise = this.deps.mailbox.read({
         sessionId: replyMailboxId,
         afterId,
         blockMs: Math.min(this.deps.options.mailboxBlockMs, remainingMs),
         count: 10
       });
+      const messages: Awaited<typeof readPromise> | null = await raceWithAbort(
+        readPromise,
+        input.signal
+      );
+
+      if (!messages || input.signal?.aborted) {
+        return;
+      }
 
       if (messages.length === 0) {
         continue;
@@ -379,12 +431,20 @@ export class ConnectionGatewayService {
       );
 
       for (const message of messages) {
+        if (input.signal?.aborted) {
+          return;
+        }
+
         yield message.envelope;
 
         if (isTerminalReplyEnvelope(message.envelope)) {
           return;
         }
       }
+    }
+
+    if (input.signal?.aborted) {
+      return;
     }
 
     throw createError(ErrorCode.connectionGatewaySessionOwnerExpired, {
