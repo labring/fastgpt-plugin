@@ -7,13 +7,17 @@ import {
   type InvokeChatCompletionReplyMetaType,
   type InvokeChatCompletionStreamChunkType,
   type InvokeChatCompletionStreamSourceType,
+  type InvokeDatasetSearchInputType,
+  InvokeDatasetSearchOutputSchema,
+  type InvokeDatasetSearchOutputType,
   InvokeMethodEnum,
   type InvokePort,
   type InvokeUploadFileInputType,
   InvokeUploadFileOutputSchema,
   type InvokeUploadFileOutputType,
   type InvokeUserInfoOutputType,
-  type InvokeWecomCorpTokenOutputType
+  type InvokeWecomCorpTokenOutputType,
+  parseInvokeDatasetSearchInput
 } from '@domain/ports/invoke.port';
 import {
   failureResult,
@@ -33,6 +37,11 @@ const VIRTUAL_OPENAI_BASE_URL = 'http://fastgpt-invoke.local/v1';
 const CHAT_COMPLETION_FAILURE_REASON = {
   en: 'Failed to invoke chat completion',
   'zh-CN': '反向调用模型对话失败'
+} as const;
+
+const DATASET_SEARCH_FAILURE_REASON = {
+  en: 'Failed to search dataset',
+  'zh-CN': '反向调用知识库检索失败'
 } as const;
 
 const OMITTED_MODEL_REQUEST_HEADERS = new Set([
@@ -62,27 +71,42 @@ type SerializedBufferChunk = {
   data: number[];
 };
 
+export interface ToolDatasetInvokeClient {
+  /** Search datasets on behalf of the invoking session */
+  search(input: InvokeDatasetSearchInputType): Promise<Result<InvokeDatasetSearchOutputType>>;
+}
+
 /**
  * SDK-facing reverse invocation client interface exposed on `ctx.invoke`.
- * Extends `InvokePort` with a required `chatCompletion` method and `createModelClient()`.
+ * Extends `InvokePort` with required `chatCompletion`, `createModelClient()`, and `dataset` helpers.
  */
 export interface ToolInvokeClient
-  extends Omit<InvokePort, 'chatCompletion'>,
+  extends Omit<InvokePort, 'chatCompletion' | 'datasetSearch'>,
     Required<Pick<InvokePort, 'chatCompletion'>> {
   /**
    * Creates a standard official `OpenAI` SDK client proxied through the FastGPT host channel.
    */
   createModelClient(): OpenAI;
+  /**
+   * Dataset reverse invocation namespace.
+   */
+  readonly dataset: ToolDatasetInvokeClient;
 }
 
 /**
  * 实现反向调用的 Client 侧方法
  */
 export class InvokeClient implements ToolInvokeClient {
+  readonly dataset: ToolDatasetInvokeClient;
+
   constructor(
     private channel: PluginRuntimeChannel,
     private readonly options: { invocationId?: string } = {}
-  ) {}
+  ) {
+    this.dataset = {
+      search: (input) => this.runDatasetSearch(input)
+    };
+  }
 
   async getWecomCorpToken(): Promise<Result<InvokeWecomCorpTokenOutputType>> {
     try {
@@ -251,6 +275,47 @@ export class InvokeClient implements ToolInvokeClient {
       baseURL: VIRTUAL_OPENAI_BASE_URL,
       fetch: (input, init) => this.fetchModelCompletion(input, init)
     });
+  }
+
+  private async runDatasetSearch(
+    input: InvokeDatasetSearchInputType
+  ): Promise<Result<InvokeDatasetSearchOutputType>> {
+    const [parsedInput, inputErr] = parseInvokeDatasetSearchInput(input);
+    if (inputErr) {
+      return [null, inputErr];
+    }
+
+    try {
+      const response = await this.channel.request(
+        PluginChannelClientMethod.request,
+        {
+          method: InvokeMethodEnum['dataset.search'],
+          args: parsedInput
+        },
+        {
+          traceId: this.options.invocationId
+        }
+      );
+
+      if (!Array.isArray(response.result)) {
+        return failureResult(
+          DATASET_SEARCH_FAILURE_REASON,
+          new Error('Invalid dataset search response from host channel')
+        );
+      }
+
+      const [result, responseErr] = response.result as [
+        InvokeDatasetSearchOutputType | null,
+        unknown
+      ];
+      if (responseErr || !result) {
+        return failureResult(DATASET_SEARCH_FAILURE_REASON, responseErr);
+      }
+
+      return successResult(InvokeDatasetSearchOutputSchema.parse(result));
+    } catch (error) {
+      return failureResult(DATASET_SEARCH_FAILURE_REASON, error);
+    }
   }
 
   private async fetchModelCompletion(

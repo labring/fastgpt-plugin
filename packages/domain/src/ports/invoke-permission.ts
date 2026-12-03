@@ -18,7 +18,8 @@ export const InvokeMethodPermission = {
   [InvokeMethodEnum.uploadFile]: PluginPermissionEnum['file-upload:allow'],
   [InvokeMethodEnum.userInfo]: PluginPermissionEnum['userInfo:read'],
   [InvokeMethodEnum.wecomCorpToken]: PluginPermissionEnum['teamInfo:read'],
-  [InvokeMethodEnum.chatCompletion]: PluginPermissionEnum['model:invoke']
+  [InvokeMethodEnum.chatCompletion]: PluginPermissionEnum['model:invoke'],
+  [InvokeMethodEnum['dataset.search']]: PluginPermissionEnum['dataset:read']
 } satisfies Record<KnownInvokeMethodType, PluginPermissionEnumType>;
 
 export function getInvokeMethodPermission(method: string): PluginPermissionEnumType | undefined {

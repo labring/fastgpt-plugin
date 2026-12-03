@@ -108,3 +108,41 @@ export function raceWithAbort<T>(
     );
   });
 }
+
+/**
+ * 统一管理反向调用期间的 AbortController 生命周期：
+ * - 创建控制器并通过 `register` 绑定外部中止源（如 session 或 IPC channel），返回立即清理函数；
+ * - 若调用返回流式对象，可通过 `transferCleanup(stream)` 将清理延迟到流结束；
+ * - 发生异常时主动中止控制器，未转移清理权时在 `finally` 中释放绑定。
+ */
+export async function withAbortLifecycle<T>(options: {
+  register: (abortController: AbortController) => () => void;
+  onTransferCleanup: (
+    stream: unknown,
+    abortController: AbortController,
+    cleanup: () => void
+  ) => void;
+  run: (context: {
+    abortController: AbortController;
+    transferCleanup: (stream: unknown) => void;
+  }) => Promise<T>;
+}): Promise<T> {
+  const abortController = new AbortController();
+  const cleanup = options.register(abortController);
+  let cleanupTransferred = false;
+  const transferCleanup = (stream: unknown) => {
+    options.onTransferCleanup(stream, abortController, cleanup);
+    cleanupTransferred = true;
+  };
+
+  try {
+    return await options.run({ abortController, transferCleanup });
+  } catch (error) {
+    abortController.abort();
+    throw error;
+  } finally {
+    if (!cleanupTransferred) {
+      cleanup();
+    }
+  }
+}

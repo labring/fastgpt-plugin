@@ -585,6 +585,119 @@ describe('connectDebugGateway', () => {
     }
   });
 
+  it('bridges remote debug dataset.search reverse invocations to FastGPT /api/invoke/dataset/search', async () => {
+    const runtime = createLocalDebugRuntime();
+    const invokeBridge = new RemoteDebugInvokeBridge('https://fastgpt.example.com');
+    invokeBridge.attach(runtime);
+    invokeBridge.bind('trace-dataset', { invokeToken: 'real-fastgpt-invoke-token' });
+
+    const searchPayload = {
+      list: [
+        {
+          id: 'chunk-1',
+          datasetId: 'ds-1',
+          collectionId: 'col-1',
+          q: 'FastGPT docs',
+          updateTime: '2026-11-23T00:00:00.000Z',
+          sourceName: 'readme.md',
+          chunkIndex: 0,
+          score: [{ type: 'embedding', value: 0.91, index: 0 }]
+        }
+      ],
+      meta: {
+        durationMs: 18,
+        searchMode: 'embedding',
+        maxTokens: 0,
+        similarity: 0,
+        usingSimilarityFilter: false,
+        usingReRank: false
+      }
+    };
+
+    const fastgptFetch = vi.fn(
+      async (_url: string | URL | Request, _init?: RequestInit) =>
+        new Response(JSON.stringify({ code: 200, data: searchPayload }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+    );
+    vi.stubGlobal('fetch', fastgptFetch);
+
+    const response = await runtime.pluginChannel.request(
+      PluginChannelClientMethod.request,
+      {
+        method: 'dataset.search',
+        args: {
+          scope: { datasetIds: ['ds-1'] },
+          query: { text: 'FastGPT' }
+        }
+      },
+      {
+        traceId: 'trace-dataset'
+      }
+    );
+
+    expect(response.result).toEqual([searchPayload, null]);
+    expect(fastgptFetch).toHaveBeenCalledTimes(1);
+    expect(fastgptFetch).toHaveBeenCalledWith(
+      'https://fastgpt.example.com/api/invoke/dataset/search',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.any(Headers),
+        signal: expect.any(AbortSignal)
+      })
+    );
+    const sentHeaders = fastgptFetch.mock.calls[0]![1]!.headers as Headers;
+    expect(sentHeaders.get('Authorization')).toBe('Bearer real-fastgpt-invoke-token');
+
+    invokeBridge.release('trace-dataset');
+  });
+
+  it('aborts in-flight remote debug dataset.search when the debug session is released', async () => {
+    const runtime = createLocalDebugRuntime();
+    const invokeBridge = new RemoteDebugInvokeBridge('https://fastgpt.example.com');
+    invokeBridge.attach(runtime);
+    invokeBridge.bind('trace-dataset-abort', { invokeToken: 'real-fastgpt-invoke-token' });
+
+    let capturedSignal: AbortSignal | undefined;
+    const fastgptFetch = vi.fn(
+      (_url: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          capturedSignal = init?.signal ?? undefined;
+          capturedSignal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        })
+    );
+    vi.stubGlobal('fetch', fastgptFetch);
+
+    const responsePromise = runtime.pluginChannel.request(
+      PluginChannelClientMethod.request,
+      {
+        method: 'dataset.search',
+        args: {
+          scope: { datasetIds: ['ds-1'] },
+          query: { text: 'FastGPT' }
+        }
+      },
+      {
+        traceId: 'trace-dataset-abort'
+      }
+    );
+
+    await vi.waitFor(() => {
+      expect(capturedSignal).toBeDefined();
+    });
+    expect(capturedSignal?.aborted).toBe(false);
+
+    invokeBridge.release('trace-dataset-abort');
+
+    expect(capturedSignal?.aborted).toBe(true);
+    const response = await responsePromise;
+    expect(Array.isArray(response.result)).toBe(true);
+    expect((response.result as [unknown, unknown])[0]).toBeNull();
+  });
+
   it('updates local debug targets without rebinding the WSS session', async () => {
     const socket = new FakeWebSocket();
     vi.stubGlobal('WebSocket', makeWebSocketConstructor(socket));

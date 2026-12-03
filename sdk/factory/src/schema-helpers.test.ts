@@ -3,6 +3,7 @@ import z from 'zod';
 
 import {
   createToolHandler,
+  Datasets,
   defineInputSchema,
   defineOutputSchema,
   defineSecretSchema,
@@ -325,6 +326,68 @@ describe('schema definition helpers', () => {
       required: ['model']
     });
     expect(Model.meta()).toEqual({ format: 'modelId' });
+  });
+
+  it('supports Datasets schema helper standalone and inside defineInputSchema', () => {
+    expect(Datasets.parse(['ds-1', 'ds-2'])).toEqual(['ds-1', 'ds-2']);
+    expect(Datasets.safeParse('ds-1').success).toBe(false);
+    expect(Datasets.safeParse([123]).success).toBe(false);
+    expect(z.toJSONSchema(Datasets)).toMatchObject({
+      type: 'array',
+      items: { type: 'string' },
+      format: 'datasetIds'
+    });
+
+    const uiInputSchema = defineInputSchema({
+      datasets: {
+        type: Datasets,
+        title: text('Datasets', '知识库'),
+        description: text('Select datasets to search', '选择要检索的知识库')
+      },
+      optionalDatasets: {
+        type: Datasets.optional(),
+        title: text('Fallback datasets', '备用知识库')
+      }
+    });
+    expect(uiInputSchema.parse({ datasets: ['ds-1'] })).toEqual({
+      datasets: ['ds-1']
+    });
+    expect(uiInputSchema.shape.datasets.meta()).toMatchObject({
+      format: 'datasetIds',
+      title: 'Datasets',
+      description: 'Select datasets to search',
+      'x-i18n': {
+        title: text('Datasets', '知识库'),
+        description: text('Select datasets to search', '选择要检索的知识库')
+      }
+    });
+    expect(z.toJSONSchema(uiInputSchema)).toMatchObject({
+      type: 'object',
+      properties: {
+        datasets: {
+          type: 'array',
+          items: { type: 'string' },
+          format: 'datasetIds',
+          title: 'Datasets',
+          description: 'Select datasets to search',
+          'x-i18n': {
+            title: text('Datasets', '知识库'),
+            description: text('Select datasets to search', '选择要检索的知识库')
+          }
+        },
+        optionalDatasets: {
+          type: 'array',
+          items: { type: 'string' },
+          format: 'datasetIds',
+          title: 'Fallback datasets',
+          'x-i18n': {
+            title: text('Fallback datasets', '备用知识库')
+          }
+        }
+      },
+      required: ['datasets']
+    });
+    expect(Datasets.meta()).toEqual({ format: 'datasetIds' });
   });
 });
 

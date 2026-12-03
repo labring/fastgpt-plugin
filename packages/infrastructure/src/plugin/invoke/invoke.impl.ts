@@ -4,6 +4,9 @@ import { Readable } from 'node:stream';
 import {
   type InvokeChatCompletionInputType,
   type InvokeChatCompletionOutputType,
+  type InvokeDatasetSearchInputType,
+  InvokeDatasetSearchOutputSchema,
+  type InvokeDatasetSearchOutputType,
   type InvokePort,
   type InvokeUploadFileInputType,
   InvokeUploadFileOutputSchema,
@@ -11,7 +14,8 @@ import {
   InvokeUserInfoOutputSchema,
   type InvokeUserInfoOutputType,
   type InvokeWecomCorpTokenOutputType,
-  parseInvokeChatCompletionInput
+  parseInvokeChatCompletionInput,
+  parseInvokeDatasetSearchInput
 } from '@domain/ports/invoke.port';
 import type { I18nStringType } from '@domain/value-objects/i18n-string.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
@@ -232,6 +236,50 @@ export class InvokeManager implements InvokePort {
       headers: responseHeaders,
       body: this.parseChatCompletionBody(rawText, contentType)
     });
+  }
+
+  async datasetSearch(
+    input: InvokeDatasetSearchInputType,
+    options?: { signal?: AbortSignal }
+  ): Promise<Result<InvokeDatasetSearchOutputType>> {
+    const [parsedInput, inputErr] = parseInvokeDatasetSearchInput(input);
+    if (inputErr) {
+      return [null, inputErr];
+    }
+
+    const [result, responseErr] = await this.requestFastGPT({
+      path: '/api/invoke/dataset/search',
+      init: {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(parsedInput),
+        ...(options?.signal ? { signal: options.signal } : {})
+      },
+      failureReason: {
+        en: 'Invoke dataset search failed',
+        'zh-CN': '反向调用知识库检索失败'
+      },
+      invalidJsonReason: {
+        en: 'Invalid invoke dataset search output',
+        'zh-CN': '反向调用知识库检索返回数据格式错误'
+      }
+    });
+
+    if (responseErr) return failureResult(responseErr);
+
+    try {
+      return successResult(InvokeDatasetSearchOutputSchema.parse(result));
+    } catch (error) {
+      return failureResult(
+        {
+          en: 'Invalid invoke dataset search output',
+          'zh-CN': '反向调用知识库检索返回数据格式错误'
+        },
+        error
+      );
+    }
   }
 
   private bridgeWebStreamToStreamData(

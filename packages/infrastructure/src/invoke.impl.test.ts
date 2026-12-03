@@ -334,4 +334,113 @@ describe('InvokeManager', () => {
       expect(stream.toReadable().destroyed).toBe(true);
     });
   });
+
+  it('calls /api/invoke/dataset/search with bearer auth and parses search results', async () => {
+    const searchResult = {
+      list: [
+        {
+          id: 'chunk-1',
+          datasetId: 'ds-1',
+          collectionId: 'col-1',
+          q: 'How to create a dataset?',
+          a: 'Click Create Dataset.',
+          updateTime: '2026-11-23T00:00:00.000Z',
+          sourceName: 'guide.md',
+          chunkIndex: 0,
+          score: [{ type: 'embedding', value: 0.92, index: 0 }]
+        }
+      ],
+      meta: {
+        durationMs: 42,
+        searchMode: 'embedding',
+        maxTokens: 0,
+        similarity: 0,
+        usingSimilarityFilter: false,
+        usingReRank: false
+      }
+    };
+
+    const fetchMock = vi.fn(
+      async (_url: string | URL | Request, _init?: RequestInit) =>
+        new Response(JSON.stringify({ code: 200, data: searchResult }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const manager = new InvokeManager({
+      token: 'invoke-jwt-token',
+      fastgptBaseUrl: 'https://fastgpt.example.com'
+    });
+
+    const abortController = new AbortController();
+    const [result, err] = await manager.datasetSearch(
+      {
+        scope: { datasetIds: ['ds-1'] },
+        query: { text: 'create dataset' }
+      },
+      { signal: abortController.signal }
+    );
+
+    expect(err).toBeNull();
+    expect(result).toEqual(searchResult);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('https://fastgpt.example.com/api/invoke/dataset/search');
+    expect(init?.method).toBe('POST');
+    expect(init?.signal).toBe(abortController.signal);
+    const sentHeaders = init?.headers as Headers;
+    expect(sentHeaders.get('Authorization')).toBe('Bearer invoke-jwt-token');
+    expect(sentHeaders.get('Content-Type')).toBe('application/json');
+    expect(JSON.parse(init?.body as string)).toEqual({
+      scope: { datasetIds: ['ds-1'] },
+      query: { text: 'create dataset' },
+      retrieval: { mode: 'embedding', embeddingWeight: 0.5 },
+      rerank: { enabled: false },
+      queryExtension: { enabled: false },
+      result: { topk: 20, similarity: 0 }
+    });
+  });
+
+  it('returns failureResult when datasetSearch input is invalid or FastGPT returns an error', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ code: 403, message: 'No dataset permission' }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' }
+        })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const manager = new InvokeManager({
+      token: 'invoke-jwt-token',
+      fastgptBaseUrl: 'https://fastgpt.example.com'
+    });
+
+    const [invalidResult, invalidErr] = await manager.datasetSearch({
+      scope: { datasetIds: [] },
+      query: { text: 'hello' }
+    });
+    expect(invalidResult).toBeNull();
+    expect(invalidErr).toMatchObject({
+      reason: {
+        en: 'Invalid invoke dataset search input',
+        'zh-CN': '反向调用知识库检索参数格式错误'
+      }
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const [httpResult, httpErr] = await manager.datasetSearch({
+      scope: { datasetIds: ['ds-1'] },
+      query: { text: 'hello' }
+    });
+    expect(httpResult).toBeNull();
+    expect(httpErr).toMatchObject({
+      reason: {
+        en: 'Invoke dataset search failed',
+        'zh-CN': '反向调用知识库检索失败'
+      }
+    });
+  });
 });
