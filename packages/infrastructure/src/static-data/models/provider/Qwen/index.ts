@@ -1,5 +1,190 @@
 import { ModelTypeEnum, type ProviderConfigType } from '../../type';
 
+const toVoices = (ids: readonly string[]) => ids.map((id) => ({ label: id, value: id }));
+
+const qwenAudio31TtsPlusVoices = toVoices([
+  'longanlingxin_v3.1',
+  'xunanchuan_v3.1',
+  'longanhuan_v3.1',
+  'longanfengyue_v3.1'
+]);
+
+const qwenAudio31TtsFlashVoices = toVoices([
+  'longanhuan_v3.1',
+  'longanlingxin_v3.1',
+  'longanfengyue_v3.1',
+  'xunanchuan_v3.1',
+  'yuxiaoyun_v3.1',
+  'qiaoxiaojiao_v3.1',
+  'xiaxiaochen_v3.1',
+  'anmingyuan_v3.1',
+  'wenhuaiqing_v3.1',
+  'anxiaolan_v3.1',
+  'xieshurou_v3.1',
+  'baiqinglan_v3.1',
+  'xuyuyuan_v3.1',
+  'anruorou_v3.1',
+  'wenhuaizhi_v3.1',
+  'xiaoxingzhi_v3.1',
+  'guyunshu_v3.1',
+  'huozhuoshi_v3.1',
+  'yeqinghe_v3.1',
+  'yunhuanhuan_v3.1',
+  'xuxiaoqiao_v3.1',
+  'baianran_v3.1',
+  'xuyanchu_v3.1',
+  'yezhiqing_v3.1',
+  'andi_v3.1',
+  'anyuqing_v3.1',
+  'linxiaoling_v3.1',
+  'longfeifei_v3.1',
+  'longjing_v3.1',
+  'longqiang_v3.1',
+  'longyan_v3.1',
+  'longxiaobai_v3.1',
+  'longyue_v3.1',
+  'longcheng_v3.1',
+  'longlaotie_v3.1',
+  'longshao_v3.1',
+  'longshu_v3.1',
+  'longze_v3.1',
+  'longhao_v3.1',
+  'longjin_v3.1',
+  'longnan_v3.1',
+  'longshuo_v3.1',
+  'longtian_v3.1',
+  'longxiaocheng_v3.1',
+  'longke_v3.1',
+  'loongbella_v3.1',
+  'Emily_v3.1',
+  'Luna_v3.1',
+  'Eric_v3.1',
+  'Luca_v3.1',
+  'Abby_v3.1',
+  'Annie_v3.1',
+  'Ava_v3.1',
+  'Beth_v3.1',
+  'Betty_v3.1',
+  'Cally_v3.1',
+  'Cindy_v3.1',
+  'Donna_v3.1',
+  'Andy_v3.1',
+  'Brian_v3.1',
+  'David_v3.1',
+  'longanyuanfei_v3.1',
+  'longjielidou_v3.1',
+  'longanlingxi_v3.1',
+  'longhuohuo_v3.1',
+  'longyingtao_v3.1',
+  'longanya_v3.1',
+  'longwan_v3.1',
+  'longxing_v3.1',
+  'longhua_v3.1',
+  'longhan_v3.1',
+  'longanzhi_v3.1',
+  'longzhe_v3.1',
+  'longanyang_v3.1',
+  'libai_v3.1',
+  'longling_v3.1',
+  'longniuniu_v3.1',
+  'longshanshan_v3.1',
+  'longpaopao_v3.1',
+  'loongstella_v3.1',
+  'longyuan_v3.1',
+  'longmiao_v3.1',
+  'longsanshu_v3.1',
+  'longanli_v3.1',
+  'longanwen_v3.1',
+  'longanlang_v3.1',
+  'longxiaoxia_v3.1',
+  'longanchong_v3.1',
+  'qwen-audio-3.1-tts-flash-zora_bg',
+  'qwen-audio-3.1-tts-flash-linde_nl',
+  'qwen-audio-3.1-tts-flash-hajnal_hu',
+  'qwen-audio-3.1-tts-flash-senin_ro',
+  'qwen-audio-3.1-tts-flash-birk_da',
+  'qwen-audio-3.1-tts-flash-lipa_hr',
+  'qwen-audio-3.1-tts-flash-avgi_el',
+  'qwen-audio-3.1-tts-flash-jitrenka_cs',
+  'qwen-audio-3.1-tts-flash-solglimt_nn',
+  'qwen-audio-3.1-tts-flash-glimma_sv',
+  'qwen-audio-3.1-tts-flash-svar_hi',
+  'qwen-audio-3.1-tts-flash-iskra_sk',
+  'qwen-audio-3.1-tts-flash-aava_fi',
+  'qwen-audio-3.1-tts-flash-sahar_ur',
+  'qwen-audio-3.1-tts-flash-jasna_sr',
+  'qwen-audio-3.1-tts-flash-brisa_es_mx',
+  'qwen-audio-3.1-tts-flash-ausra_lt',
+  'qwen-audio-3.1-tts-flash-rasa_lv',
+  'qwen-audio-3.1-tts-flash-deniz_tr',
+  'qwen-audio-3.1-tts-flash-ava_fa',
+  'qwen-audio-3.1-tts-flash-or_he',
+  'qwen-audio-3.1-tts-flash-ayalguu_mn',
+  'qwen-audio-3.1-tts-flash-zarja_sl',
+  'qwen-audio-3.1-tts-flash-ishiq_az',
+  'qwen-audio-3.1-tts-flash-zorza_pl',
+  'qwen-audio-3.1-tts-flash-alba_ca',
+  'qwen-audio-3.1-tts-flash-romduol_km',
+  'qwen-audio-3.1-tts-flash-aurora_pt_br',
+  'qwen-audio-3.1-tts-flash-dao_lo',
+  'qwen-audio-3.1-tts-flash-tsiskari_ka',
+  'qwen-audio-3.1-tts-flash-lente_af',
+  'qwen-audio-3.1-tts-flash-kiran_ne',
+  'qwen-audio-3.1-tts-flash-zorka_be',
+  'qwen-audio-3.1-tts-flash-nilaav_ml',
+  'qwen-audio-3.1-tts-flash-staer_lb',
+  'qwen-audio-3.1-tts-flash-drita_sq',
+  'qwen-audio-3.1-tts-flash-nila_ta',
+  'qwen-audio-3.1-tts-flash-aruna_si',
+  'qwen-audio-3.1-tts-flash-vennela_te',
+  'qwen-audio-3.1-tts-flash-sade_et',
+  'qwen-audio-3.1-tts-flash-bituon_ceb',
+  'qwen-audio-3.1-tts-flash-vedrina_bs',
+  'qwen-audio-3.1-tts-flash-layaung_my',
+  'qwen-audio-3.1-tts-flash-luys_hy',
+  'qwen-audio-3.1-tts-flash-lumen_la',
+  'qwen-audio-3.1-tts-flash-birta_is',
+  'qwen-audio-3.1-tts-flash-zerniq_mt',
+  'qwen-audio-3.1-tts-flash-nuru_sw',
+  'qwen-audio-3.1-tts-flash-arai_kk',
+  'qwen-audio-3.1-tts-flash-zetwal_crs',
+  'qwen-audio-3.1-tts-flash-zoria_uk',
+  'qwen-audio-3.1-tts-flash-nagi_ja',
+  'qwen-audio-3.1-tts-flash-haneul_ko',
+  'qwen-audio-3.1-tts-flash-aube_fr',
+  'qwen-audio-3.1-tts-flash-lerche_de',
+  'qwen-audio-3.1-tts-flash-veter_ru',
+  'qwen-audio-3.1-tts-flash-rugiada_it',
+  'qwen-audio-3.1-tts-flash-albor_es',
+  'qwen-audio-3.1-tts-flash-farol_pt',
+  'qwen-audio-3.1-tts-flash-naseem_ar',
+  'qwen-audio-3.1-tts-flash-embun_id',
+  'qwen-audio-3.1-tts-flash-may_vi',
+  'qwen-audio-3.1-tts-flash-bayu_ms',
+  'qwen-audio-3.1-tts-flash-sailom_th',
+  'qwen-audio-3.1-tts-flash-hiraya_tl'
+]);
+
+const qwenAudio30TtsPlusVoices = toVoices([
+  'longanlingxin',
+  'longanlufeng'
+]);
+
+const qwenAudio30TtsFlashVoices = toVoices([
+  'longanfengyue',
+  'longanyuanfei',
+  'longanlingxi',
+  'longanxiaoxin',
+  'longanhuan_v3.6',
+  'longjielidou_v3.6',
+  'longpaopao_v3.6',
+  'longhuohuo_v3.6',
+  'longchuanshu_v3.6',
+  'loongmary',
+  'loongeva_v3.6',
+  'loongjohn'
+]);
+
 const models: ProviderConfigType = {
   provider: 'Qwen',
   list: [
@@ -679,6 +864,30 @@ const models: ProviderConfigType = {
     },
     {
       type: ModelTypeEnum.embedding,
+      model: 'qwen2.5-vl-embedding',
+      defaultToken: 512,
+      maxToken: 32000,
+      vision: true,
+      defaultConfig: { dimensions: 1024 }
+    },
+    {
+      type: ModelTypeEnum.embedding,
+      model: 'tongyi-embedding-vision-plus',
+      defaultToken: 512,
+      maxToken: 1024,
+      vision: true,
+      defaultConfig: { dimensions: 1152 }
+    },
+    {
+      type: ModelTypeEnum.embedding,
+      model: 'tongyi-embedding-vision-flash',
+      defaultToken: 512,
+      maxToken: 1024,
+      vision: true,
+      defaultConfig: { dimensions: 768 }
+    },
+    {
+      type: ModelTypeEnum.embedding,
       model: 'text-embedding-v4',
       defaultToken: 512,
       maxToken: 8000,
@@ -713,6 +922,54 @@ const models: ProviderConfigType = {
       type: ModelTypeEnum.rerank,
       model: 'gte-rerank-v2',
       maxToken: 30000
+    },
+    {
+      type: ModelTypeEnum.tts,
+      model: 'qwen-audio-3.1-tts-plus',
+      voices: qwenAudio31TtsPlusVoices
+    },
+    {
+      type: ModelTypeEnum.tts,
+      model: 'qwen-audio-3.1-tts-flash',
+      voices: qwenAudio31TtsFlashVoices
+    },
+    {
+      type: ModelTypeEnum.tts,
+      model: 'qwen-audio-3.0-tts-plus',
+      voices: qwenAudio30TtsPlusVoices
+    },
+    {
+      type: ModelTypeEnum.tts,
+      model: 'qwen-audio-3.0-tts-flash',
+      voices: qwenAudio30TtsFlashVoices
+    },
+    {
+      type: ModelTypeEnum.stt,
+      model: 'qwen-audio-3.1-asr-flash'
+    },
+    {
+      type: ModelTypeEnum.stt,
+      model: 'qwen-audio-3.1-asr-flash-streaming'
+    },
+    {
+      type: ModelTypeEnum.stt,
+      model: 'qwen-audio-3.1-asr-flash-message'
+    },
+    {
+      type: ModelTypeEnum.stt,
+      model: 'qwen-audio-3.1-asr-flash-filetrans'
+    },
+    {
+      type: ModelTypeEnum.stt,
+      model: 'qwen-audio-3.0-asr-flash'
+    },
+    {
+      type: ModelTypeEnum.stt,
+      model: 'qwen-audio-3.0-asr-flash-streaming'
+    },
+    {
+      type: ModelTypeEnum.stt,
+      model: 'qwen-audio-3.0-asr-flash-filetrans'
     }
   ]
 };
