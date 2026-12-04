@@ -126,7 +126,7 @@ The handler context includes:
 | --- | --- |
 | `systemVar` | FastGPT 注入的系统变量。System variables injected by FastGPT. |
 | `secrets` | 按 `secretSchema` 校验后的密钥配置。Secret values validated by `secretSchema`. |
-| `invoke` | 反向调用宿主能力的客户端，例如上传文件。Client for invoking host capabilities, such as file upload. |
+| `invoke` | 反向调用宿主能力的客户端，支持文件上传（`uploadFile`）、模型反向调用（`createModelClient`）与用户信息读取（`userInfo`）。Client for invoking host capabilities, including file upload (`uploadFile`), reverse model invocation (`createModelClient`), and user info (`userInfo`). |
 | `streamResponse` | 发送流式工具回答。Sends streaming tool answers. |
 
 ### `defineInputSchema(fields)`、`defineOutputSchema(fields)` 与 `defineSecretSchema(fields)`
@@ -287,7 +287,7 @@ export default defineToolSet({
 | `repoUrl` | 否 / No | 仓库地址。Repository URL. |
 | `tutorialUrl` | 否 / No | 教程地址。Tutorial URL. |
 | `tags` | 否 / No | 插件标签。Plugin tags. |
-| `permission` | 否 / No | 插件权限声明。Plugin permission declarations. |
+| `permission` | 否 / No | 插件权限声明（如 `file-upload:allow`、`model:invoke`、`userInfo:read`）。Plugin permission declarations (such as `file-upload:allow`, `model:invoke`, `userInfo:read`). |
 | `icon` | 否 / No | 插件图标；构建流程可自动补齐。Plugin icon; the build pipeline can fill it automatically. |
 
 ## Schema 文案与工具描述 / Localized Schema Text and Tool Descriptions
@@ -383,9 +383,73 @@ const handler = createToolHandler({
 
 ## 反向调用 / Host Invocation
 
-`ctx.invoke` 用于调用 FastGPT 宿主能力。目前 SDK 提供文件上传能力。
+`ctx.invoke` 用于调用 FastGPT 宿主能力，使用前必须在 `manifest.permission` 中声明对应权限：
 
-Use `ctx.invoke` to call FastGPT host capabilities. The SDK currently exposes file upload.
+- `uploadFile()`：上传文件（需 `file-upload:allow`），返回 `[result, err]` 元组。
+- `createModelClient()`：创建经宿主通道代理的标准官方 `OpenAI` SDK 客户端（需 `model:invoke`），支持流式与非流式 `chat.completions.create()`；搭配 SDK 导出的 `Model` 常量（`z.string().meta({ format: 'modelId' })`）在 `inputSchema` 中声明单个模型选择器（建议 `isToolParam: false`），调用时 `model` 必须传入 FastGPT 提供的 `modelId`，平台自动处理团队鉴权与透明计费。
+- `userInfo()`：读取当前用户信息（需 `userInfo:read`），返回 `[result, err]` 元组。
+
+Use `ctx.invoke` to call FastGPT host capabilities. Declare the matching permission in `manifest.permission` before calling them:
+
+- `uploadFile()`: Upload a file (requires `file-upload:allow`), returning a `[result, err]` tuple.
+- `createModelClient()`: Create a standard official `OpenAI` SDK client proxied through the host channel (requires `model:invoke`), supporting streaming and non-streaming `chat.completions.create()`. Pair it with the exported `Model` schema constant (`z.string().meta({ format: 'modelId' })`, recommended `isToolParam: false`) in `inputSchema`, pass the FastGPT-provided `modelId` as `model`, and let FastGPT handle team authorization and transparent billing.
+- `userInfo()`: Read current user info (requires `userInfo:read`), returning a `[result, err]` tuple.
+
+```ts
+import {
+  createToolHandler,
+  defineInputSchema,
+  defineOutputSchema,
+  defineTool,
+  Model
+} from '@fastgpt-plugin/sdk-factory';
+import z from 'zod';
+
+const summarizeHandler = createToolHandler({
+  inputSchema: defineInputSchema({
+    model: {
+      type: Model,
+      title: { en: 'Model', 'zh-CN': '模型' },
+      isToolParam: false
+    },
+    text: {
+      type: z.string().min(1),
+      title: { en: 'Text', 'zh-CN': '文本' },
+      isToolParam: true
+    }
+  }),
+  outputSchema: defineOutputSchema({
+    summary: {
+      type: z.string(),
+      title: { en: 'Summary', 'zh-CN': '摘要' }
+    }
+  }),
+  handler: async (input, ctx) => {
+    const ai = ctx.invoke.createModelClient();
+    const completion = await ai.chat.completions.create({
+      model: input.model,
+      messages: [{ role: 'user', content: input.text }]
+    });
+
+    return {
+      summary: completion.choices[0]?.message?.content ?? ''
+    };
+  }
+});
+
+export default defineTool({
+  manifest: {
+    pluginId: 'text-summarizer',
+    version: '1.0.0',
+    name: { en: 'Text Summarizer', 'zh-CN': '文本总结器' },
+    description: { en: 'Summarize text with a FastGPT model', 'zh-CN': '使用 FastGPT 模型总结文本' },
+    permission: ['model:invoke']
+  },
+  handler: summarizeHandler
+});
+```
+
+文件上传示例 / File upload example:
 
 ```ts
 const handler = createToolHandler({
