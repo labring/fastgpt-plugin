@@ -4,6 +4,7 @@ import z from 'zod';
 import { InvokeMethodEnum } from '@domain/ports/invoke.port';
 import type { PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
 import { failureResult } from '@domain/value-objects/result.vo';
+import { PluginChannelHostMethod } from '@infrastructure/plugin/plugin-runtime/ports/channel';
 
 import {
   createLocalDebugRuntime,
@@ -119,6 +120,97 @@ describe('ToolFactory streaming', () => {
     } finally {
       finishHandler();
     }
+  });
+
+  it('passes AbortSignal on ctx.signal and aborts it on host.cancel', async () => {
+    const runtime = createLocalDebugRuntime();
+    setCurrentLocalDebugRuntime(runtime);
+    process.env.RUNTIME_MODE = 'dev';
+
+    let capturedSignal: AbortSignal | undefined;
+    let abortedObserved = false;
+
+    defineTool({
+      manifest: {
+        pluginId: 'abort-signal-test',
+        name: { en: 'Abort Signal Test', 'zh-CN': '取消信号测试' },
+        description: { en: 'Abort Signal Test', 'zh-CN': '取消信号测试' },
+        version: '0.0.1',
+        versionDescription: { en: 'Test version', 'zh-CN': '测试版本' },
+        tags: ['tools']
+      },
+      handler: createToolHandler({
+        inputSchema: z.object({}),
+        outputSchema: z.object({ ok: z.boolean() }),
+        handler: async (_input, ctx) => {
+          capturedSignal = ctx.signal;
+          ctx.streamResponse({ type: 'answer', content: 'chunk-0' });
+
+          await new Promise<void>((resolve) => {
+            if (ctx.signal?.aborted) {
+              abortedObserved = true;
+              resolve();
+              return;
+            }
+            ctx.signal?.addEventListener(
+              'abort',
+              () => {
+                abortedObserved = true;
+                resolve();
+              },
+              { once: true }
+            );
+          });
+
+          // Calling streamResponse after abort must be a safe no-op.
+          ctx.streamResponse({ type: 'answer', content: 'late-chunk' });
+          return { ok: false };
+        }
+      })
+    });
+
+    await runtime.waitUntilReady();
+
+    const response = await runtime.invokePlugin<
+      {
+        input: Record<string, unknown>;
+        systemVar: Record<string, unknown>;
+      },
+      void,
+      never,
+      PluginStreamMessageType
+    >(
+      'run',
+      {
+        input: {},
+        systemVar: {}
+      },
+      { id: 'req-abort-signal-test' }
+    );
+
+    const messages: PluginStreamMessageType[] = [];
+    await response.output!.stream.consume(async (chunk) => {
+      messages.push(chunk);
+      if (messages.length === 1) {
+        await runtime.hostChannel.notify(PluginChannelHostMethod.cancel, {
+          requestId: 'req-abort-signal-test',
+          reason: 'client_aborted'
+        });
+      }
+    });
+
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(abortedObserved).toBe(true);
+    expect(messages).toEqual([
+      {
+        type: 'stream',
+        data: {
+          type: 'answer',
+          content: 'chunk-0'
+        }
+      }
+    ]);
   });
 
   it('keeps reverse invocation errors in the tool stream error event', async () => {

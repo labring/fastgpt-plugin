@@ -11,6 +11,7 @@ import {
 import { StreamData } from '@domain/value-objects/stream.vo';
 
 import {
+  PluginChannelCancelParamsSchema,
   PluginChannelClientMethod,
   PluginChannelClientRequestParamsSchema,
   PluginChannelCommonMethod,
@@ -540,13 +541,10 @@ export class PluginIpcRuntimeChannel<TSide extends PluginChannelSide>
     descriptor: ChannelReplyDescriptor
   ): Promise<void> {
     if (descriptor.output !== undefined) {
-      void this.pipeStream(getRequestOutputStreamName(message.id), descriptor.output, {
-        traceId: descriptor.outputStream?.traceId ?? message.traceId,
-        streamId: descriptor.outputStream?.streamId,
-        streamName: descriptor.outputStream?.streamName,
-        meta: descriptor.outputStream?.meta
-      }).catch((error) => {
-        this.emitError(error instanceof Error ? error : new Error(String(error)));
+      void this.pipeReplyOutputStream(message, descriptor).catch((error) => {
+        if (!this.closed) {
+          this.emitError(error instanceof Error ? error : new Error(String(error)));
+        }
       });
     }
 
@@ -555,6 +553,27 @@ export class PluginIpcRuntimeChannel<TSide extends PluginChannelSide>
       hasOutputStream: descriptor.output !== undefined,
       ...(descriptor.result !== undefined ? { result: descriptor.result } : {})
     });
+  }
+
+  private async pipeReplyOutputStream(
+    message: PluginChannelRequestMessage,
+    descriptor: ChannelReplyDescriptor
+  ): Promise<void> {
+    const writable = await this.createWritableStream(getRequestOutputStreamName(message.id), {
+      traceId: descriptor.outputStream?.traceId ?? message.traceId,
+      streamId: descriptor.outputStream?.streamId,
+      streamName: descriptor.outputStream?.streamName,
+      meta: descriptor.outputStream?.meta
+    });
+
+    try {
+      for await (const chunk of toAsyncIterable(descriptor.output!)) {
+        await writable.write(chunk);
+      }
+      await writable.end();
+    } catch (error) {
+      await writable.fail(error instanceof Error ? error : new Error(String(error)));
+    }
   }
 
   private async reply(message: PluginChannelRequestMessage, result: unknown): Promise<void> {
@@ -607,20 +626,28 @@ export class PluginIpcRuntimeChannel<TSide extends PluginChannelSide>
           this.emitError(new Error(`Stream not found: ${frame.streamId}`));
           return;
         }
+        // 消费端提前关闭流（如请求被取消）后，忽略子进程尚未停止前发来的迟到分片，避免误杀共享 Pod。
+        if (incoming.stream.isClosed) {
+          return;
+        }
         incoming.stream.write(frame.chunk);
         return;
       }
       case 'end': {
         const incoming = this.incomingStreams.get(frame.streamId);
         if (!incoming) return;
-        incoming.stream.end();
+        if (!incoming.stream.isClosed) {
+          incoming.stream.end();
+        }
         this.incomingStreams.delete(frame.streamId);
         return;
       }
       case 'error': {
         const incoming = this.incomingStreams.get(frame.streamId);
         if (!incoming) return;
-        incoming.stream.fail(toError(frame.error));
+        if (!incoming.stream.isClosed) {
+          incoming.stream.fail(toError(frame.error));
+        }
         this.incomingStreams.delete(frame.streamId);
         return;
       }
@@ -752,9 +779,9 @@ function isIncomingMessageAllowed(
   if (isRequestMessage(message)) {
     return side === 'host'
       ? message.method === PluginChannelClientMethod.request
-      : Object.values(PluginChannelHostMethod).includes(
-          message.method as (typeof PluginChannelHostMethod)[keyof typeof PluginChannelHostMethod]
-        );
+      : message.method === PluginChannelHostMethod.request ||
+          message.method === PluginChannelHostMethod.ping ||
+          message.method === PluginChannelHostMethod.shutdown;
   }
 
   return side === 'host'
@@ -762,7 +789,8 @@ function isIncomingMessageAllowed(
         message.method === PluginChannelClientMethod.ready ||
         message.method === PluginChannelClientMethod.stdio ||
         message.method === PluginChannelClientMethod.fail
-    : message.method === PluginChannelCommonMethod.streamFrame;
+    : message.method === PluginChannelCommonMethod.streamFrame ||
+        message.method === PluginChannelHostMethod.cancel;
 }
 
 function parsePluginChannelMessage(rawMessage: unknown): PluginChannelMessage | null {
@@ -808,6 +836,8 @@ function hasValidIncomingParams(
         return PluginChannelPingParamsSchema.safeParse(message.params).success;
       case PluginChannelHostMethod.shutdown:
         return PluginChannelShutdownParamsSchema.safeParse(message.params).success;
+      case PluginChannelHostMethod.cancel:
+        return PluginChannelCancelParamsSchema.safeParse(message.params).success;
     }
   } catch {
     return false;

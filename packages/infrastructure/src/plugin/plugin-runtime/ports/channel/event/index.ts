@@ -14,6 +14,7 @@ import {
 import {
   PluginChannelHostMethod,
   PluginChannelHostMethodSchema,
+  type PluginChannelHostToClientNotifications,
   type PluginChannelHostToClientRequests
 } from './host';
 
@@ -40,7 +41,8 @@ export type PluginChannelClientSendNotificationMap = PluginChannelClientToHostNo
   PluginChannelCommonNotifications;
 
 export type PluginChannelHostSendRequestMap = PluginChannelHostToClientRequests;
-export type PluginChannelHostSendNotificationMap = PluginChannelCommonNotifications;
+export type PluginChannelHostSendNotificationMap = PluginChannelHostToClientNotifications &
+  PluginChannelCommonNotifications;
 
 export type PluginChannelKnownRequestMap = PluginChannelClientSendRequestMap &
   PluginChannelHostSendRequestMap;

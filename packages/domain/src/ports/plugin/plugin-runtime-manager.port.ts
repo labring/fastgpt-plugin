@@ -20,6 +20,7 @@ export type PluginRuntimeInvokeOptions = {
   invoke?: InvokePort;
   timeout?: number;
   priority?: number;
+  signal?: AbortSignal;
   debug?: {
     tmbId?: string;
     userId?: string;

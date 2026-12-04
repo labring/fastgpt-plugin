@@ -5,8 +5,14 @@ import { makeToolDetailUC, type ToolDetailUCDeps } from '@usecase/tool/tool-deta
 import { makeToolListUC, type ToolListUCDeps } from '@usecase/tool/tool-list.uc';
 import { makeToolRunUC, type ToolRunUCDeps } from '@usecase/tool/tool-run.uc';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
-import { createRoute } from '@infrastructure/hono/utils/response';
-import { createOpenAPIHono, R } from '@infrastructure/hono/utils/response';
+import {
+  createAbortableByteStream,
+  createClientClosedResponse,
+  createOpenAPIHono,
+  createRoute,
+  R
+} from '@infrastructure/hono/utils/response';
+import { bindAbortListener, linkAbortController } from '@shared/utils/abort';
 import { getErrText } from '@shared/utils/err';
 
 export type ToolRouteDeps = ToolRunUCDeps & ToolListUCDeps & ToolDetailUCDeps;
@@ -119,60 +125,93 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
               schema: ToolContract.RunStream.response[400]
             }
           }
+        },
+        499: {
+          description: 'Client closed request before streaming began'
         }
       }
     }),
     async (c) => {
       const encoder = new TextEncoder();
       const body = c.req.valid('json');
+      const requestSignal = c.req.raw.signal;
+      if (requestSignal?.aborted) {
+        return createClientClosedResponse();
+      }
+      const abortController = new AbortController();
+
+      const cleanupAbortListener = linkAbortController(requestSignal, abortController);
+
       const uc = makeToolRunUC(deps);
-      const [result, err] = await uc(body);
+      const [result, err] = await uc(body, { signal: abortController.signal });
       if (err) {
+        cleanupAbortListener();
+        if (abortController.signal.aborted) {
+          return createClientClosedResponse();
+        }
         return R.fail(c, 400, err.error);
       }
 
-      const stream = new ReadableStream<Uint8Array>({
-        start: async (controller) => {
-          try {
-            await result.consume(async (message) => {
-              if (message.type === 'error') {
-                deps.logger.debug('Tool Returned Error', {
-                  message: message.data,
-                  data: {
-                    pluginId: body.pluginId,
-                    source: body.source ?? 'system',
-                    ...(body.version ? { version: body.version } : {}),
-                    ...(body.childId ? { childId: body.childId } : {}),
-                    input: body.input
-                  }
-                });
-              }
-              controller.enqueue(encoder.encode(`${JSON.stringify(message)}\n\n`));
-            });
-          } catch (streamErr) {
-            const errorMessage: PluginStreamMessageType = {
-              type: 'error',
-              data: getErrText(streamErr, 'Tool stream failed')
-            };
-            deps.logger.error('Tool Stream Consume Error', {
-              code: ErrorCode.pluginInvokeFailed,
-              error: streamErr,
-              data: {
-                pluginId: body.pluginId,
-                source: body.source ?? 'system',
-                ...(body.version ? { version: body.version } : {}),
-                ...(body.childId ? { childId: body.childId } : {}),
-                input: body.input
-              }
-            });
-            controller.enqueue(encoder.encode(`${JSON.stringify(errorMessage)}\n\n`));
-          } finally {
-            controller.close();
-          }
+      if (abortController.signal.aborted) {
+        cleanupAbortListener();
+        result.close();
+        return createClientClosedResponse();
+      }
+
+      const cleanupStreamAbort = bindAbortListener(abortController.signal, () => {
+        result.close();
+      });
+
+      const cleanupAll = () => {
+        cleanupAbortListener();
+        cleanupStreamAbort();
+      };
+
+      const stream = createAbortableByteStream({
+        signal: abortController.signal,
+        start: async ({ enqueue, isClosed }) => {
+          await result.consume(async (message) => {
+            if (isClosed()) {
+              return;
+            }
+            if (message.type === 'error') {
+              deps.logger.debug('Tool Returned Error', {
+                message: message.data,
+                data: {
+                  pluginId: body.pluginId,
+                  source: body.source ?? 'system',
+                  ...(body.version ? { version: body.version } : {}),
+                  ...(body.childId ? { childId: body.childId } : {}),
+                  input: body.input
+                }
+              });
+            }
+            enqueue(encoder.encode(`${JSON.stringify(message)}\n\n`));
+          });
         },
-        cancel: () => {
+        onError: (streamErr, { enqueue }) => {
+          const errorMessage: PluginStreamMessageType = {
+            type: 'error',
+            data: getErrText(streamErr, 'Tool stream failed')
+          };
+          deps.logger.error('Tool Stream Consume Error', {
+            code: ErrorCode.pluginInvokeFailed,
+            error: streamErr,
+            data: {
+              pluginId: body.pluginId,
+              source: body.source ?? 'system',
+              ...(body.version ? { version: body.version } : {}),
+              ...(body.childId ? { childId: body.childId } : {}),
+              input: body.input
+            }
+          });
+          enqueue(encoder.encode(`${JSON.stringify(errorMessage)}\n\n`));
+        },
+        onCancel: () => {
+          abortController.abort();
           result.close();
-        }
+        },
+        onFinally: cleanupAll
       });
 
       return new Response(stream, {
