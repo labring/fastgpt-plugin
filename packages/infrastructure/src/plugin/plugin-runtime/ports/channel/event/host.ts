@@ -3,11 +3,12 @@ import z from 'zod';
 import type { PluginInvokeEventNameType } from '@domain/ports/plugin/plugin-runtime-manager.port';
 
 import {
+  PluginChannelMessageIdSchema,
   type PluginChannelStreamDescriptor,
   PluginChannelStreamDescriptorSchema
 } from '../message';
 
-import type { PluginChannelRpcSpec } from './common';
+import type { PluginChannelNotificationSpec, PluginChannelRpcSpec } from './common';
 
 /**
  * host -> client 的事件集合。
@@ -27,13 +28,18 @@ export const PluginChannelHostMethod = {
   /**
    * 通知插件 runtime 准备退出。
    */
-  shutdown: 'host.shutdown'
+  shutdown: 'host.shutdown',
+  /**
+   * 取消正在执行中的请求。
+   */
+  cancel: 'host.cancel'
 } as const;
 
 export const PluginChannelHostMethodSchema = z.enum([
   PluginChannelHostMethod.request,
   PluginChannelHostMethod.ping,
-  PluginChannelHostMethod.shutdown
+  PluginChannelHostMethod.shutdown,
+  PluginChannelHostMethod.cancel
 ]);
 export type PluginChannelHostMethodType = z.infer<typeof PluginChannelHostMethodSchema>;
 
@@ -92,6 +98,14 @@ export const PluginChannelShutdownResultSchema = z.object({
 });
 export type PluginChannelShutdownResult = z.infer<typeof PluginChannelShutdownResultSchema>;
 
+export const PluginChannelCancelParamsSchema = z
+  .object({
+    requestId: PluginChannelMessageIdSchema,
+    reason: z.string().optional()
+  })
+  .strict();
+export type PluginChannelCancelParams = z.infer<typeof PluginChannelCancelParamsSchema>;
+
 export interface PluginChannelHostToClientRequests {
   [PluginChannelHostMethod.request]: PluginChannelRpcSpec<
     PluginChannelHostRequestParams,
@@ -107,4 +121,8 @@ export interface PluginChannelHostToClientRequests {
     PluginChannelShutdownParams,
     PluginChannelShutdownResult
   >;
+}
+
+export interface PluginChannelHostToClientNotifications {
+  [PluginChannelHostMethod.cancel]: PluginChannelNotificationSpec<PluginChannelCancelParams>;
 }

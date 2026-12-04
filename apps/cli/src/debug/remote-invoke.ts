@@ -2,11 +2,13 @@ import {
   type InvokeChatCompletionReplyMetaType,
   InvokeMethodEnum,
   type InvokeUploadFileInputType,
-  parseInvokeChatCompletionInput
+  parseInvokeChatCompletionInput,
+  parseInvokeDatasetSearchInput
 } from '@domain/ports/invoke.port';
 import { successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { InvokeManager } from '@infrastructure/plugin/invoke/invoke.impl';
+import { withAbortLifecycle } from '@shared/utils/abort';
 
 import type { LocalDebugHostRequestContext, LocalDebugRuntime } from './runtime';
 
@@ -97,11 +99,7 @@ export class RemoteDebugInvokeBridge {
           return [null, inputErr];
         }
 
-        const abortController = new AbortController();
-        session.controllers.add(abortController);
-        let streamTransferred = false;
-
-        try {
+        return this.withSessionAbort(session, async ({ abortController, transferCleanup }) => {
           const invokeResult = await invoke.chatCompletion(chatInput, {
             signal: abortController.signal
           });
@@ -119,23 +117,46 @@ export class RemoteDebugInvokeBridge {
               output: response.stream
             }
           );
-          streamTransferred = true;
-          attachStreamAbortCleanup(response.stream, abortController, () => {
-            session.controllers.delete(abortController);
-          });
+          transferCleanup(response.stream);
           return reply;
-        } catch (error) {
-          abortController.abort();
-          throw error;
-        } finally {
-          if (!streamTransferred) {
-            session.controllers.delete(abortController);
-          }
+        });
+      }
+      case InvokeMethodEnum['dataset.search']: {
+        const [searchInput, inputErr] = parseInvokeDatasetSearchInput(args);
+        if (inputErr) {
+          return [null, inputErr];
         }
+
+        return this.withSessionAbort(session, ({ abortController }) =>
+          invoke.datasetSearch(searchInput, {
+            signal: abortController.signal
+          })
+        );
       }
       default:
         throw new Error(`远程调试宿主暂不支持反向调用: ${String(method)}`);
     }
+  }
+
+  private withSessionAbort<T>(
+    session: RemoteInvokeSession,
+    run: (context: {
+      abortController: AbortController;
+      transferCleanup: (stream: unknown) => void;
+    }) => Promise<T>
+  ): Promise<T> {
+    return withAbortLifecycle({
+      register: (abortController) => {
+        session.controllers.add(abortController);
+        return () => {
+          session.controllers.delete(abortController);
+        };
+      },
+      onTransferCleanup: (stream, abortController, cleanup) => {
+        attachStreamAbortCleanup(stream, abortController, cleanup);
+      },
+      run
+    });
   }
 }
 

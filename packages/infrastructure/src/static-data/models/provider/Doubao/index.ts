@@ -82,6 +82,21 @@ const models: ProviderConfigType = {
     },
     {
       type: ModelTypeEnum.llm,
+      model: 'glm-5-4-261123',
+      maxContext: 1024000,
+      maxTokens: 128000,
+      quoteMaxToken: 896000,
+      maxTemperature: 1,
+      vision: true,
+      video: true,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['low', 'high', 'xhigh'],
+      toolChoice: true,
+      responseFormatList: ['text', 'json_object']
+    },
+    {
+      type: ModelTypeEnum.llm,
       model: 'glm-5-3-flash-260828',
       maxContext: 1024000,
       maxTokens: 128000,

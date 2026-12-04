@@ -7,13 +7,15 @@ import {
   type InvokeChatCompletionReplyMetaType,
   InvokeMethodEnum,
   type InvokeUploadFileInputType,
-  parseInvokeChatCompletionInput
+  parseInvokeChatCompletionInput,
+  parseInvokeDatasetSearchInput
 } from '@domain/ports/invoke.port';
 import { getInvokeMethodPermission } from '@domain/ports/invoke-permission';
 import { PluginRuntimeModeEnum } from '@domain/value-objects/plugin.vo';
 import { failureResult, successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { env } from '@infrastructure/env';
+import { bindAbortListener, withAbortLifecycle } from '@shared/utils/abort';
 import { getProxyEnv } from '@shared/utils/proxy';
 
 import {
@@ -197,6 +199,32 @@ export class PluginPod {
     const requestId = randomUUID();
     const startedAt = Date.now();
     let streamTransferred = false;
+    let cancelSent = false;
+
+    const sendCancel = () => {
+      if (cancelSent || !this.channel) {
+        return;
+      }
+      cancelSent = true;
+      const reason =
+        options?.signal?.reason instanceof Error
+          ? options.signal.reason.message
+          : options?.signal?.reason !== undefined
+            ? String(options.signal.reason)
+            : undefined;
+      void this.channel
+        .notify(
+          PluginChannelHostMethod.cancel,
+          {
+            requestId,
+            ...(reason !== undefined ? { reason } : {})
+          },
+          { traceId: options?.invocationId }
+        )
+        .catch(() => {});
+    };
+
+    const cleanupCancelListener = bindAbortListener(options?.signal, sendCancel);
 
     this.activeRequests++;
     this.status = 'running';
@@ -253,6 +281,11 @@ export class PluginPod {
 
       if (result instanceof StreamData) {
         streamTransferred = true;
+        result.onClose(cleanupCancelListener);
+        if (options?.signal?.aborted) {
+          sendCancel();
+          cleanupCancelListener();
+        }
         return result as S extends true ? StreamData<R> : R;
       }
 
@@ -270,6 +303,7 @@ export class PluginPod {
       throw err;
     } finally {
       if (!streamTransferred) {
+        cleanupCancelListener();
         this.completeRequest();
       }
     }
@@ -468,11 +502,8 @@ export class PluginPod {
           return [null, inputErr];
         }
 
-        const abortController = new AbortController();
-        const unsubClose = this.channel?.onClose(() => abortController.abort());
-        let streamTransferred = false;
-        try {
-          const invokeResult = await invokeSession.chatCompletion(chatInput, {
+        return this.withChannelAbort(async ({ abortController, transferCleanup }) => {
+          const invokeResult = await invokeSession.chatCompletion!(chatInput, {
             signal: abortController.signal
           });
           const [response, responseErr] = invokeResult;
@@ -489,17 +520,31 @@ export class PluginPod {
               output: response.stream
             }
           );
-          streamTransferred = true;
-          this.cleanupOnStreamFinish(response.stream, () => unsubClose?.());
+          transferCleanup(response.stream);
           return reply;
-        } catch (error) {
-          abortController.abort();
-          throw error;
-        } finally {
-          if (!streamTransferred) {
-            unsubClose?.();
-          }
+        });
+      }
+      case InvokeMethodEnum['dataset.search']: {
+        if (!invokeSession.datasetSearch) {
+          return failureResult(
+            {
+              en: `Method not found: ${request.method}`,
+              'zh-CN': `未找到方法: ${request.method}`
+            },
+            null
+          );
         }
+
+        const [searchInput, inputErr] = parseInvokeDatasetSearchInput(request.args);
+        if (inputErr) {
+          return [null, inputErr];
+        }
+
+        return this.withChannelAbort(({ abortController }) =>
+          invokeSession.datasetSearch!(searchInput, {
+            signal: abortController.signal
+          })
+        );
       }
     }
     return failureResult(
@@ -509,6 +554,26 @@ export class PluginPod {
       },
       null
     );
+  }
+
+  private withChannelAbort<T>(
+    run: (context: {
+      abortController: AbortController;
+      transferCleanup: (stream: unknown) => void;
+    }) => Promise<T>
+  ): Promise<T> {
+    return withAbortLifecycle({
+      register: (abortController) => {
+        const unsubClose = this.channel?.onClose(() => abortController.abort());
+        return () => {
+          unsubClose?.();
+        };
+      },
+      onTransferCleanup: (stream, _abortController, cleanup) => {
+        this.cleanupOnStreamFinish(stream, cleanup);
+      },
+      run
+    });
   }
 
   private cleanupOnStreamFinish(stream: unknown, cleanup: () => void): void {

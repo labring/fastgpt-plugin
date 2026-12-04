@@ -105,6 +105,8 @@ const secretSchema = defineSecretSchema({
 
 The helpers add English plain compatibility strings and full `'x-i18n'` values, preserve other existing `.meta()` metadata, and return schema copies without mutating source schemas. Their results work with `createToolHandler`; Zod's default object behavior strips unknown keys, and `.strict()` is an optional author choice. Direct `.meta()` remains available for advanced low-level metadata.
 
+Use the exported `Model` schema constant (`z.string().meta({ format: 'modelId' })`) as the `type` of a single model input field when a tool calls FastGPT models via `ctx.invoke.createModelClient()`. Set `isToolParam: false` so FastGPT renders a model selector in Workflow and Agent configurations and prevents Agents from generating or overriding the model ID at runtime. Do not declare arrays of models for dynamic selection.
+
 ## Handler Rules
 
 - Define handlers with `createToolHandler({ inputSchema, outputSchema, secretSchema?, handler })`; use ordinary Zod object schemas, including those returned by the schema helpers, so TypeScript infers `input` and return types.
@@ -185,7 +187,7 @@ Supported permissions:
 - `userInfo:read`: read user information, for example through `ctx.invoke.userInfo()`.
 - `teamInfo:read`: read team information.
 - `model:invoke`: invoke host models via `ctx.invoke.createModelClient()` or `ctx.invoke.chatCompletion()` (pair with `Model` schema helper).
-- `dataset:read`: read dataset information.
+- `dataset:read`: search team datasets via `ctx.invoke.dataset.search(input)` (pair with `Datasets` schema helper `z.array(z.string()).meta({ format: 'datasetIds' })` to render the dataset selector and receive `string[]` dataset IDs).
 - `file-upload:allow`: upload files, for example through `ctx.invoke.uploadFile()`.
 
 Keep `pluginId`, child tool `id`, input field names, and output field names stable for compatibility.
@@ -263,7 +265,78 @@ export default defineToolSet({
 
 ## Host Invocation
 
-Use `ctx.invoke` for host capabilities. The SDK exposes `userInfo()` and `uploadFile()`. Declare the corresponding `manifest.permission` item before using a host capability; for example, `ctx.invoke.uploadFile()` requires `file-upload:allow`. These methods return a `Result` tuple shaped as `[result, err]`; check `err` before using `result`. When `err` is present, throw or return that original `err` so host-side error details are preserved.
+Use `ctx.invoke` for host capabilities. Always declare the matching `manifest.permission` item before using a host capability:
+
+- `ctx.invoke.uploadFile()` (requires `file-upload:allow`) and `ctx.invoke.userInfo()` (requires `userInfo:read`) return a `Result` tuple shaped as `[result, err]`; check `err` before using `result`, and throw or return the original `err` so host-side error details are preserved.
+- `ctx.invoke.createModelClient()` (requires `model:invoke`) returns a standard official `OpenAI` SDK client proxied through the host runtime channel.
+  - Only `chat.completions` (`POST /chat/completions`, streaming and non-streaming) is supported.
+  - Pass the FastGPT `modelId` received from a `Model` (`format: 'modelId'`) input field as `model`; never hardcode or pass raw upstream model names.
+  - Billing and `usageId` attribution are handled transparently by FastGPT; handlers never receive `usageId` or manage billing.
+  - Streaming responses can be forwarded to users with `ctx.streamResponse({ type: 'answer' | 'fastAnswer', content })`.
+
+```ts
+import {
+  createToolHandler,
+  defineInputSchema,
+  defineOutputSchema,
+  defineTool,
+  Model
+} from '@fastgpt-plugin/sdk-factory';
+import z from 'zod';
+
+const modelHandler = createToolHandler({
+  inputSchema: defineInputSchema({
+    model: {
+      type: Model,
+      title: { en: 'Model', 'zh-CN': '模型' },
+      isToolParam: false
+    },
+    prompt: {
+      type: z.string().min(1),
+      title: { en: 'Prompt', 'zh-CN': '提示词' },
+      isToolParam: true
+    }
+  }),
+  outputSchema: defineOutputSchema({
+    answer: {
+      type: z.string(),
+      title: { en: 'Answer', 'zh-CN': '回答' }
+    }
+  }),
+  handler: async (input, ctx) => {
+    const ai = ctx.invoke.createModelClient();
+    const stream = await ai.chat.completions.create({
+      model: input.model,
+      messages: [{ role: 'user', content: input.prompt }],
+      stream: true
+    });
+
+    let answer = '';
+    for await (const chunk of stream) {
+      const delta = chunk.choices[0]?.delta?.content ?? '';
+      if (delta) {
+        answer += delta;
+        ctx.streamResponse({ type: 'answer', content: delta });
+      }
+    }
+
+    return { answer };
+  }
+});
+
+export default defineTool({
+  manifest: {
+    pluginId: 'model-helper',
+    version: '1.0.0',
+    name: { en: 'Model Helper', 'zh-CN': '模型助手' },
+    description: { en: 'Run a FastGPT chat model', 'zh-CN': '调用 FastGPT 对话模型' },
+    permission: ['model:invoke']
+  },
+  handler: modelHandler
+});
+```
+
+File upload example:
 
 ```ts
 const uploadHandler = createToolHandler({
