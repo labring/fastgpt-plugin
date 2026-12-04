@@ -638,6 +638,50 @@ describe('simple usecases', () => {
     );
   });
 
+  it('forwards abort signal and logs aborted tool runs at debug level', async () => {
+    const controller = new AbortController();
+    const abortResult = failureResult({
+      reason: reason('Request aborted'),
+      error: new Error('Request aborted'),
+      code: 'plugin.invoke.failed',
+      message: 'Request aborted'
+    });
+    const run = vi.fn().mockImplementation(async (_input, options?: { signal?: AbortSignal }) => {
+      controller.abort();
+      expect(options?.signal).toBe(controller.signal);
+      return abortResult;
+    });
+    const usecaseLogger = logger();
+
+    await expect(
+      makeToolRunUC({
+        toolManager: baseToolManager({ run }),
+        logger: usecaseLogger
+      })(
+        {
+          pluginId: 'plugin-a',
+          input: {},
+          systemVar: {
+            app: { id: 'app', name: 'app' },
+            chat: { chatId: 'chat' },
+            invokeToken: 'invoke-token',
+            time: '2026-01-01T00:00:00Z'
+          }
+        },
+        { signal: controller.signal }
+      )
+    ).resolves.toEqual(abortResult);
+
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(usecaseLogger.debug).toHaveBeenCalledWith(
+      'Tool Run Aborted',
+      expect.objectContaining({
+        input: expect.objectContaining({ pluginId: 'plugin-a' })
+      })
+    );
+    expect(usecaseLogger.error).not.toHaveBeenCalled();
+  });
+
   it('logs moderation check verdicts without exposing raw content or secrets', async () => {
     const usecaseLogger = logger();
     const passResult: ModerationResultType = {

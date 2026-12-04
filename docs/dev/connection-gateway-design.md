@@ -159,7 +159,7 @@ HTTP APIs are exposed from `apps/connection-gateway/src/routes.ts`.
 | `PATCH /internal/sessions/:sessionId/metadata` | Update session metadata. |
 | `DELETE /internal/sessions/:sessionId` | Delete a session and try to close the live WebSocket held by this Gateway process. |
 
-`requests:stream` reads from a reply mailbox. It ends on terminal response, `stream.end`, or `stream.error`; timeout raises a Gateway request timeout.
+`requests:stream` reads from a reply mailbox. It ends on terminal response, `stream.end`, or `stream.error`; timeout raises a Gateway request timeout. Callers may also pass an optional `cancelPayload`: if the HTTP consumer disconnects before the stream completes, the route exits mailbox polling (returning `499` if aborted before streaming starts) and forwards a best-effort `event` envelope carrying `cancelPayload` with the same `requestId`.
 
 ## Redis Data
 

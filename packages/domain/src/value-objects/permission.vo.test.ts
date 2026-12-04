@@ -13,8 +13,8 @@ describe('PluginPermissionEnumSchema', () => {
     expect(PluginPermissionEnumSchema.parse('teamInfo:read')).toBe(
       PluginPermissionEnum['teamInfo:read']
     );
-    expect(PluginPermissionEnumSchema.parse('model:read')).toBe(
-      PluginPermissionEnum['model:read']
+    expect(PluginPermissionEnumSchema.parse('model:invoke')).toBe(
+      PluginPermissionEnum['model:invoke']
     );
     expect(PluginPermissionEnumSchema.parse('dataset:read')).toBe(
       PluginPermissionEnum['dataset:read']

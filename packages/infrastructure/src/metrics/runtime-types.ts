@@ -6,6 +6,7 @@ export type RuntimeMode = 'localPool' | 'serverless';
 export type RuntimeFailureKind =
   | 'queue_timeout'
   | 'queue_overflow'
+  | 'request_aborted'
   | 'startup_timeout'
   | 'startup_blocked'
   | 'pod_invoke_error'

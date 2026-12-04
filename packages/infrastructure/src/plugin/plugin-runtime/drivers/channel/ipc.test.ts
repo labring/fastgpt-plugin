@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createError, createReasonError, RegisteredError } from '@domain/value-objects/error.vo';
+import { StreamData } from '@domain/value-objects/stream.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { PluginChannelClientMethod, PluginChannelHostMethod } from '../../ports/channel';
@@ -252,6 +253,69 @@ describe('PluginIpcRuntimeChannel errors', () => {
       cause: expect.objectContaining({
         message: 'upstream user info unavailable'
       })
+    });
+
+    await host.close();
+    await client.close();
+  });
+
+  it('drops late stream chunks without emitting channel errors when host closes an incoming stream early', async () => {
+    const { host, client } = createChannelPair();
+    const channelErrors: Error[] = [];
+    host.onError((error) => {
+      channelErrors.push(error);
+    });
+
+    const outputStream = StreamData.create<string>();
+    client.setRequestHandler(() =>
+      client.createReply(undefined, {
+        output: outputStream
+      })
+    );
+
+    const response = await host.request(PluginChannelHostMethod.request, {
+      eventName: 'run',
+      payload: {},
+      returnStream: true
+    });
+    expect(response.output).toBeDefined();
+
+    // Host aborts and closes the incoming stream early before the child stops emitting chunks.
+    response.output!.stream.close();
+
+    outputStream.write('late-chunk-1');
+    outputStream.write('late-chunk-2');
+    outputStream.end();
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(channelErrors).toEqual([]);
+
+    await host.close();
+    await client.close();
+  });
+
+  it('delivers host.cancel notifications from host to client', async () => {
+    const { host, client } = createChannelPair();
+    const received: Array<{ requestId: string | number; reason?: string }> = [];
+
+    client.setNotificationHandler((notification) => {
+      if (notification.method === PluginChannelHostMethod.cancel) {
+        received.push(notification.params);
+      }
+    });
+
+    await host.notify(PluginChannelHostMethod.cancel, {
+      requestId: 'req-ipc-cancel',
+      reason: 'client_aborted'
+    });
+
+    await vi.waitFor(() => {
+      expect(received).toEqual([
+        {
+          requestId: 'req-ipc-cancel',
+          reason: 'client_aborted'
+        }
+      ]);
     });
 
     await host.close();

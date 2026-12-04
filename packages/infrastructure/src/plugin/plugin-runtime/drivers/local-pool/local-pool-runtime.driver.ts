@@ -21,6 +21,7 @@ import { failureResult, type Result, successResult } from '@domain/value-objects
 import type { StreamData } from '@domain/value-objects/stream.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 import type { RedisClient } from '@infrastructure/redis/redis-client';
+import { isAbortError } from '@shared/utils/abort';
 
 import { env } from '../../../../env';
 import { getLogger, mod } from '../../../../logger';
@@ -331,6 +332,10 @@ export class LocalPoolPluginRuntimeManager
             // }
           },
           onRequestFailed: ({ error }: { requestId: string; error: unknown }) => {
+            if (isAbortError(error)) {
+              this.logger.debug(`Plugin request aborted`, { pluginId: id });
+              return;
+            }
             this.logger.error(`Plugin request failed`, { pluginId: id, error });
             // this.globalMetrics.globalTotalRequests++;
             // this.globalMetrics.globalErrors++;

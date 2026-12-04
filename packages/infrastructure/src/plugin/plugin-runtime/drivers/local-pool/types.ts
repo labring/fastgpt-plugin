@@ -79,6 +79,7 @@ export interface InvokeOptions {
   invocationId?: string;
   priority?: number;
   invoke?: InvokePort;
+  signal?: AbortSignal;
 }
 
 // ============ 监控指标类型 ============
