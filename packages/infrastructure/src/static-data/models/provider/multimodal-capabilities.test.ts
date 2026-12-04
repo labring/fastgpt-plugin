@@ -192,6 +192,18 @@ describe('static model multimodal capabilities', () => {
       type: ModelTypeEnum.embedding,
       vision: true
     });
+    expect(getModel('Qwen', 'qwen2.5-vl-embedding')).toMatchObject({
+      type: ModelTypeEnum.embedding,
+      vision: true
+    });
+    expect(getModel('Qwen', 'tongyi-embedding-vision-plus')).toMatchObject({
+      type: ModelTypeEnum.embedding,
+      vision: true
+    });
+    expect(getModel('Qwen', 'tongyi-embedding-vision-flash')).toMatchObject({
+      type: ModelTypeEnum.embedding,
+      vision: true
+    });
     expect(getModel('Qwen', 'qwen3.7-text-embedding')).toMatchObject({
       type: ModelTypeEnum.embedding,
       vision: false
