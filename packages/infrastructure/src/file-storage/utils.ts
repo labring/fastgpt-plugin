@@ -3,7 +3,31 @@ import type { WriteStream } from 'node:fs';
 import { Readable, Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
-import { detectMimeTypeFromContent } from '@domain/value-objects/file/MIME.vo';
+import {
+  detectMimeTypeFromContent,
+  getMimeTypeFromFilename,
+  type MIMEType
+} from '@domain/value-objects/file/MIME.vo';
+
+export function resolveContentType({
+  provided,
+  detected,
+  fileName
+}: {
+  provided?: MIMEType;
+  detected: MIMEType;
+  fileName: string;
+}): MIMEType {
+  if (provided) {
+    return provided;
+  }
+
+  if (detected !== 'application/octet-stream' && detected !== 'text/plain') {
+    return detected;
+  }
+
+  return getMimeTypeFromFilename(fileName) ?? detected;
+}
 
 export function calculateMD5(buffer: Buffer): string {
   return createHash('md5').update(buffer).digest('hex');

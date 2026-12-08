@@ -31,7 +31,7 @@ import { failureResult, successResult } from '@domain/value-objects/result.vo';
 
 import { env } from '../env';
 
-import { calculateMD5, saveFileAndGetMeta } from './utils';
+import { calculateMD5, resolveContentType, saveFileAndGetMeta } from './utils';
 
 type PersistedMeta = {
   fileName: string;
@@ -166,7 +166,7 @@ export class LocalFileStorageRepo implements LocalFileStoragePort {
         metaData = FileMetaSchema.parse({
           fileKey: relativeFileKey,
           fileName,
-          contentType: this.resolveContentType({
+          contentType: resolveContentType({
             provided: input.contentType,
             detected: detectMimeTypeFromContent(file),
             fileName
@@ -187,7 +187,7 @@ export class LocalFileStorageRepo implements LocalFileStoragePort {
           metaData = FileMetaSchema.parse({
             fileKey: relativeFileKey,
             fileName,
-            contentType: this.resolveContentType({
+            contentType: resolveContentType({
               provided: input.contentType,
               detected: trackedMeta.contentType,
               fileName
@@ -449,26 +449,6 @@ export class LocalFileStorageRepo implements LocalFileStoragePort {
     }
 
     return absolutePath;
-  }
-
-  private resolveContentType({
-    provided,
-    detected,
-    fileName
-  }: {
-    provided?: MIMEType;
-    detected: MIMEType;
-    fileName: string;
-  }): MIMEType {
-    if (provided) {
-      return provided;
-    }
-
-    if (detected !== 'application/octet-stream') {
-      return detected;
-    }
-
-    return getMimeTypeFromFilename(fileName) ?? detected;
   }
 
   private async pathExists(targetPath: string) {
