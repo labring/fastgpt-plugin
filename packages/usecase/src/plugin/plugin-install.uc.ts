@@ -5,20 +5,23 @@
  * Author：FinleyGe
  */
 
-import { randomUUID } from 'node:crypto';
-
 import { isRunnablePluginType } from '@domain/entities/plugin.entity';
-import type { LocalFileStoragePort } from '@domain/ports/file-storage/local-file-storage.port';
 import type { PluginPKGFilePort } from '@domain/ports/plugin/plugin-pkg-file.port';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
 import type { URLFileFetcherPort } from '@domain/ports/url-file-fetcher.port';
-import type { FileObject } from '@domain/value-objects/file/file-object.vo';
+import {
+  createMemoryFileObjectFromStream,
+  type FileObject
+} from '@domain/value-objects/file/file-object.vo';
 import type { I18nStringType } from '@domain/value-objects/i18n-string.vo';
-import { type PluginSourceType, PluginUniqueIdSchema,type PluginUniqueIdType } from '@domain/value-objects/plugin.vo';
-import { type Result, successResult } from '@domain/value-objects/result.vo';
+import {
+  type PluginSourceType,
+  PluginUniqueIdSchema,
+  type PluginUniqueIdType
+} from '@domain/value-objects/plugin.vo';
+import { type Result, type ResultFailure, successResult } from '@domain/value-objects/result.vo';
 import type { UsecaseLogger } from '@usecase/logger.port';
-import { batch } from '@shared/utils/fn';
 
 import {
   disableAndUnregisterReplacedPlugins,
@@ -27,7 +30,6 @@ import {
 
 /** Dependencies */
 export type PluginInstallUCDeps = {
-  localFileStorageRepo: LocalFileStoragePort;
   urlFileFetcher: URLFileFetcherPort;
   pluginPKGFileResolver: PluginPKGFilePort;
   pluginRepo: PluginRepoPort;
@@ -38,27 +40,124 @@ export type PluginInstallUCDeps = {
 /** Input Type*/
 type Input = { urls: string[]; source?: PluginSourceType; batchDownloadSize: number };
 
-type DownloadedFile = {
-  file: FileObject;
+type InstallFailure = {
   url: string;
+  reason: I18nStringType;
 };
 
+type DownloadedBatchItem =
+  | {
+      url: string;
+      file: FileObject;
+      err?: undefined;
+    }
+  | {
+      url: string;
+      err: ResultFailure;
+      file?: undefined;
+    };
+
 const isZipFile = (file: FileObject) => file.metaData.fileName.toLowerCase().endsWith('.zip');
+
+const resolveNextDownloadedPkgFiles = async (
+  pluginPKGFileResolver: PluginPKGFilePort,
+  downloadedBatch: DownloadedBatchItem[]
+) => {
+  const item = downloadedBatch.shift()!;
+  if (item.err) {
+    return {
+      stage: 'download' as const,
+      url: item.url,
+      err: item.err
+    };
+  }
+
+  const { url, file } = item;
+  if (!isZipFile(file)) {
+    return {
+      stage: 'ok' as const,
+      url,
+      pkgFiles: [file]
+    };
+  }
+
+  const [extractedPkgFiles, extractErr] = await pluginPKGFileResolver.parsePluginZipFiles(file);
+  if (extractErr) {
+    return {
+      stage: 'extract' as const,
+      url,
+      err: extractErr
+    };
+  }
+
+  return {
+    stage: 'ok' as const,
+    url,
+    pkgFiles: [...extractedPkgFiles]
+  };
+};
+
+const parseNextInstallPkg = async (
+  pluginPKGFileResolver: PluginPKGFilePort,
+  pkgFiles: FileObject[],
+  source: PluginSourceType
+) => {
+  const pkgFile = pkgFiles.shift()!;
+  return pluginPKGFileResolver.parsePluginPkg(
+    pkgFile,
+    false,
+    ...(source === 'system' ? ([] as const) : ([source] as const))
+  );
+};
+
+const persistNextInstallPkg = async (
+  deps: Pick<PluginInstallUCDeps, 'pluginPKGFileResolver' | 'pluginRepo'>,
+  pkgFiles: FileObject[],
+  source: PluginSourceType
+) => {
+  const [parsed, parseErr] = await parseNextInstallPkg(
+    deps.pluginPKGFileResolver,
+    pkgFiles,
+    source
+  );
+  if (parseErr) {
+    return { err: parseErr };
+  }
+
+  const uniqueId = PluginUniqueIdSchema.parse(parsed.info);
+  const [replacedPlugins, replacedErr] = await listReplacedActivePlugins(deps.pluginRepo, uniqueId);
+  if (replacedErr) {
+    return { err: replacedErr };
+  }
+
+  const [createResult, createErr] = await deps.pluginRepo.createPlugin({
+    files: parsed.files,
+    plugin: parsed.info,
+    source,
+    pending: false
+  });
+  if (createErr) {
+    return { err: createErr };
+  }
+
+  return {
+    uniqueId,
+    pluginType: parsed.info.type,
+    runtimeRegistrationRequired: createResult.runtimeRegistrationRequired,
+    replacedPlugins
+  };
+};
 
 /** Output Type */
 type Output = Promise<
   Result<{
     installed?: { pluginId: string; version: string; etag: string }[];
-    failed?: {
-      url: string;
-      reason: I18nStringType;
-    }[];
+    failed?: InstallFailure[];
   }>
 >;
 
 export const makePluginInstallUC =
   ({
-    localFileStorageRepo,
     urlFileFetcher,
     pluginPKGFileResolver,
     pluginRepo,
@@ -68,6 +167,7 @@ export const makePluginInstallUC =
   async (input: Input): Output => {
     logger.debug('plugin install', { input });
     const source = input.source ?? 'system';
+    const batchSize = Math.max(1, Math.floor(input.batchDownloadSize) || 1);
 
     const getDownloadedFileName = (url: string) => {
       try {
@@ -78,156 +178,124 @@ export const makePluginInstallUC =
       }
     };
 
-    // 1. download the files.
-    const results = await batch(
-      input.batchDownloadSize,
-      input.urls.map((url) => {
-        return async () => {
+    const installed: PluginUniqueIdType[] = [];
+    const failedDownloads: InstallFailure[] = [];
+    const failedInstalls: InstallFailure[] = [];
+
+    for (let offset = 0; offset < input.urls.length; offset += batchSize) {
+      const urlBatch = input.urls.slice(offset, offset + batchSize);
+      const downloadedBatch = await Promise.all(
+        urlBatch.map(async (url) => {
           const [stream, err] = await urlFileFetcher.getFileStream(url);
-          if (err)
+          if (err) {
             return {
               err,
               url
             };
-          const [file, err2] = await localFileStorageRepo.save({
+          }
+
+          const [file, readErr] = await createMemoryFileObjectFromStream({
             file: stream,
-            fileKey: randomUUID(),
             fileName: getDownloadedFileName(url)
           });
-          if (err2)
+          if (readErr) {
             return {
-              err: err2,
+              err: readErr,
               url
             };
+          }
+
           return {
             file,
             url
           };
-        };
-      })
-    );
-
-    const successDownloadedFiles = results.filter((result) => !result.err);
-    const failedDownloadFiles = results.filter((result) => result.err);
-
-    const installed: PluginUniqueIdType[] = [];
-    const failToInstalled: { fileKey: string; reason: I18nStringType }[] = [];
-    const installableFiles: DownloadedFile[] = [];
-
-    for await (const { file, url } of successDownloadedFiles) {
-      if (!isZipFile(file)) {
-        installableFiles.push({ file, url });
-        continue;
-      }
-
-      const [pkgFiles, extractErr] = await pluginPKGFileResolver.parsePluginZipFiles(file);
-
-      if (extractErr) {
-        failToInstalled.push({
-          fileKey: file.metaData.fileKey,
-          reason: extractErr.reason
-        });
-        continue;
-      }
-
-      installableFiles.push(...pkgFiles.map((pkgFile) => ({ file: pkgFile, url })));
-    }
-
-    for await (const { file } of installableFiles) {
-      const [info, parseErr] = await pluginPKGFileResolver.parsePluginPkg(
-        file,
-        false,
-        ...(source === 'system' ? ([] as const) : ([source] as const))
+        })
       );
 
-      if (parseErr) {
-        failToInstalled.push({
-          fileKey: file.metaData.fileKey,
-          reason: parseErr.reason
-        });
-        continue;
-      }
+      while (downloadedBatch.length > 0) {
+        const resolved = await resolveNextDownloadedPkgFiles(
+          pluginPKGFileResolver,
+          downloadedBatch
+        );
 
-      const uniqueId = PluginUniqueIdSchema.parse(info.info);
-      const [replacedPlugins, replacedErr] = await listReplacedActivePlugins(pluginRepo, uniqueId);
-
-      if (replacedErr) {
-        failToInstalled.push({
-          fileKey: file.metaData.fileKey,
-          reason: replacedErr.reason
-        });
-        continue;
-      }
-
-      const [createResult, createErr] = await pluginRepo.createPlugin({
-        files: info.files,
-        plugin: info.info,
-        source,
-        pending: false
-      });
-
-      if (createErr) {
-        failToInstalled.push({
-          fileKey: file.metaData.fileKey,
-          reason: createErr.reason
-        });
-        continue;
-      }
-
-      if (isRunnablePluginType(info.info.type)) {
-        if (createResult.runtimeRegistrationRequired) {
-          const [, registerErr] = await pluginRuntimeManager.register(uniqueId);
-
-          if (registerErr) {
-            failToInstalled.push({
-              fileKey: file.metaData.fileKey,
-              reason: registerErr.reason
-            });
-            continue;
-          }
-        }
-
-        const [, replaceErr] = await disableAndUnregisterReplacedPlugins({
-          pluginRepo,
-          pluginRuntimeManager,
-          logger,
-          replacementUniqueId: uniqueId,
-          replacedPlugins
-        });
-
-        if (replaceErr) {
-          failToInstalled.push({
-            fileKey: file.metaData.fileKey,
-            reason: replaceErr.reason
+        if (resolved.stage === 'download') {
+          failedDownloads.push({
+            url: resolved.url,
+            reason: {
+              en: `Download failed:` + resolved.err.reason.en,
+              'zh-CN': `下载失败:` + resolved.err.reason['zh-CN']
+            }
           });
           continue;
         }
+
+        if (resolved.stage === 'extract') {
+          failedInstalls.push({
+            url: resolved.url,
+            reason: resolved.err.reason
+          });
+          continue;
+        }
+
+        const { url, pkgFiles } = resolved;
+
+        while (pkgFiles.length > 0) {
+          const persisted = await persistNextInstallPkg(
+            { pluginPKGFileResolver, pluginRepo },
+            pkgFiles,
+            source
+          );
+
+          if (persisted.err) {
+            failedInstalls.push({
+              url,
+              reason: persisted.err.reason
+            });
+            continue;
+          }
+
+          const { uniqueId, pluginType, runtimeRegistrationRequired, replacedPlugins } = persisted;
+
+          if (isRunnablePluginType(pluginType)) {
+            if (runtimeRegistrationRequired) {
+              const [, registerErr] = await pluginRuntimeManager.register(uniqueId);
+
+              if (registerErr) {
+                failedInstalls.push({
+                  url,
+                  reason: registerErr.reason
+                });
+                continue;
+              }
+            }
+
+            const [, replaceErr] = await disableAndUnregisterReplacedPlugins({
+              pluginRepo,
+              pluginRuntimeManager,
+              logger,
+              replacementUniqueId: uniqueId,
+              replacedPlugins
+            });
+
+            if (replaceErr) {
+              failedInstalls.push({
+                url,
+                reason: replaceErr.reason
+              });
+              continue;
+            }
+          }
+
+          installed.push(uniqueId);
+        }
       }
-      installed.push(uniqueId);
     }
 
-    const failed = [
-      ...failedDownloadFiles.map((item) => ({
-        url: item.url,
-        reason: {
-          en: `Download failed:` + item.err?.reason.en,
-          'zh-CN': `下载失败:` + item.err?.reason['zh-CN']
-        }
-      })),
-      ...failToInstalled.map((item) => ({
-        url:
-          installableFiles.find((s) => s.file?.metaData.fileKey === item.fileKey)?.url ??
-          successDownloadedFiles.find((s) => s.file?.metaData.fileKey === item.fileKey)?.url ??
-          '',
-        reason: item.reason
-      }))
-    ];
+    const failed = [...failedDownloads, ...failedInstalls];
 
     logger.debug('plugin install', {
       failed,
-      failToInstalled,
-      successDownloadedFiles,
-      installableFiles
+      installedCount: installed.length
     });
     if (failed.length) return successResult({ failed, installed }); // partial success
 

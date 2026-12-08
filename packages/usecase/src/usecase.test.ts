@@ -60,23 +60,18 @@ const logger = (): UsecaseLogger => ({
 
 const stream = () => Readable.from(['pkg']);
 
+const failingStream = () =>
+  new Readable({
+    read() {
+      this.destroy(new Error('stream read failed'));
+    }
+  });
+
 const fileObject = (fileKey: string, etag = `${fileKey}-etag`) =>
   ({
     metaData: {
       fileKey,
       fileName: `${fileKey}.pkg`,
-      contentType: 'application/zip',
-      size: 3,
-      etag,
-      createTime: new Date('2026-01-01T00:00:00Z')
-    }
-  }) as FileObject;
-
-const namedFileObject = (fileKey: string, fileName: string, etag = `${fileKey}-etag`) =>
-  ({
-    metaData: {
-      fileKey,
-      fileName,
       contentType: 'application/zip',
       size: 3,
       etag,
@@ -776,10 +771,6 @@ describe('simple usecases', () => {
 describe('makePluginUploadUC', () => {
   const makeDeps = (overrides: Record<string, unknown> = {}) =>
     ({
-      localFileStorageRepo: {
-        save: vi.fn().mockResolvedValue(successResult(fileObject('upload'))),
-        delete: vi.fn().mockResolvedValue(successResult(true))
-      },
       pluginPKGFileResolver: {
         parsePluginZipFiles: vi.fn(),
         parsePluginPkg: vi.fn().mockResolvedValue(successResult(pluginPkgInfo()))
@@ -792,21 +783,12 @@ describe('makePluginUploadUC', () => {
       ...overrides
     }) as unknown as PluginUploadUCDeps;
 
-  it('records save failures and continues uploading the rest of the batch', async () => {
-    const successfulFile = fileObject('second');
-    const deps = makeDeps({
-      localFileStorageRepo: {
-        save: vi
-          .fn()
-          .mockResolvedValueOnce(failureResult(reason('save failed')))
-          .mockResolvedValueOnce(successResult(successfulFile)),
-        delete: vi.fn().mockResolvedValue(successResult(true))
-      }
-    });
+  it('records stream read failures and continues uploading the rest of the batch', async () => {
+    const deps = makeDeps();
 
     const [uploaded, err] = await makePluginUploadUC(deps)({
       files: [
-        { file: stream(), fileName: 'bad.pkg' },
+        { file: failingStream(), fileName: 'bad.pkg' },
         { file: stream(), fileName: 'second.pkg' }
       ]
     });
@@ -817,11 +799,23 @@ describe('makePluginUploadUC', () => {
       failed: [
         {
           fileName: 'bad.pkg',
-          reason: reason('save failed')
+          reason: {
+            en: 'Failed to read file into memory',
+            'zh-CN': '读取文件到内存失败'
+          }
         }
       ]
     });
-    expect(deps.pluginPKGFileResolver.parsePluginPkg).toHaveBeenCalledWith(successfulFile, true);
+    expect(deps.pluginPKGFileResolver.parsePluginPkg).toHaveBeenCalledTimes(1);
+    expect(deps.pluginPKGFileResolver.parsePluginPkg).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metaData: expect.objectContaining({
+          fileName: 'second.pkg',
+          contentType: 'application/zip'
+        })
+      }),
+      true
+    );
   });
 
   it('requires at least one uploaded package', async () => {
@@ -830,20 +824,11 @@ describe('makePluginUploadUC', () => {
     const [, err] = await makePluginUploadUC(deps)({ files: [] });
 
     expect(err?.reason.en).toBe('file is required');
-    expect(deps.localFileStorageRepo.save).not.toHaveBeenCalled();
+    expect(deps.pluginPKGFileResolver.parsePluginPkg).not.toHaveBeenCalled();
   });
 
   it('records extraction failures and continues uploading the rest of the batch', async () => {
-    const bundleFile = namedFileObject('bundle', 'bundle.zip');
-    const pkgFile = fileObject('second');
     const deps = makeDeps({
-      localFileStorageRepo: {
-        save: vi
-          .fn()
-          .mockResolvedValueOnce(successResult(bundleFile))
-          .mockResolvedValueOnce(successResult(pkgFile)),
-        delete: vi.fn().mockResolvedValue(successResult(true))
-      },
       pluginPKGFileResolver: {
         parsePluginZipFiles: vi.fn().mockResolvedValue(failureResult(reason('extract failed'))),
         parsePluginPkg: vi.fn().mockResolvedValue(successResult(pluginPkgInfo()))
@@ -867,21 +852,16 @@ describe('makePluginUploadUC', () => {
         }
       ]
     });
-    expect(deps.localFileStorageRepo.delete).toHaveBeenCalledWith('bundle');
-    expect(deps.pluginPKGFileResolver.parsePluginPkg).toHaveBeenCalledWith(pkgFile, true);
+    expect(deps.pluginPKGFileResolver.parsePluginPkg).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metaData: expect.objectContaining({ fileName: 'second.pkg' })
+      }),
+      true
+    );
   });
 
   it('records parsing failures and keeps uploading other packages', async () => {
-    const badFile = fileObject('bad');
-    const goodFile = fileObject('good');
     const deps = makeDeps({
-      localFileStorageRepo: {
-        save: vi
-          .fn()
-          .mockResolvedValueOnce(successResult(badFile))
-          .mockResolvedValueOnce(successResult(goodFile)),
-        delete: vi.fn().mockResolvedValue(successResult(true))
-      },
       pluginPKGFileResolver: {
         parsePluginZipFiles: vi.fn(),
         parsePluginPkg: vi
@@ -908,20 +888,14 @@ describe('makePluginUploadUC', () => {
         }
       ]
     });
-    expect(deps.localFileStorageRepo.delete).toHaveBeenCalledWith('bad');
   });
 
-  it('records unsupported package failures without blocking supported packages', async () => {
-    const unsupportedFile = namedFileObject('upload', 'plugin.txt');
-    const supportedFile = fileObject('good');
+  it('records unsupported package failures without blocking supported packages or buffering them', async () => {
+    const unsupportedRead = vi.fn(function (this: Readable) {
+      this.push(null);
+    });
+    const unsupportedStream = new Readable({ read: unsupportedRead });
     const deps = makeDeps({
-      localFileStorageRepo: {
-        save: vi
-          .fn()
-          .mockResolvedValueOnce(successResult(unsupportedFile))
-          .mockResolvedValueOnce(successResult(supportedFile)),
-        delete: vi.fn().mockResolvedValue(successResult(true))
-      },
       pluginPKGFileResolver: {
         parsePluginZipFiles: vi.fn(),
         parsePluginPkg: vi.fn().mockResolvedValue(successResult(pluginPkgInfo()))
@@ -930,7 +904,7 @@ describe('makePluginUploadUC', () => {
 
     const [uploaded, err] = await makePluginUploadUC(deps)({
       files: [
-        { file: stream(), fileName: 'plugin.txt' },
+        { file: unsupportedStream, fileName: 'plugin.txt' },
         { file: stream(), fileName: 'good.pkg' }
       ]
     });
@@ -948,9 +922,15 @@ describe('makePluginUploadUC', () => {
         }
       ]
     });
-    expect(deps.localFileStorageRepo.delete).toHaveBeenCalledWith('upload');
+    expect(unsupportedRead).not.toHaveBeenCalled();
+    expect(unsupportedStream.destroyed).toBe(true);
     expect(deps.pluginPKGFileResolver.parsePluginZipFiles).not.toHaveBeenCalled();
-    expect(deps.pluginPKGFileResolver.parsePluginPkg).toHaveBeenCalledWith(supportedFile, true);
+    expect(deps.pluginPKGFileResolver.parsePluginPkg).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metaData: expect.objectContaining({ fileName: 'good.pkg' })
+      }),
+      true
+    );
   });
 
   it('records create failures instead of failing the whole upload request', async () => {
@@ -970,7 +950,7 @@ describe('makePluginUploadUC', () => {
       plugins: [],
       failed: [
         {
-          fileName: 'upload.pkg',
+          fileName: 'plugin.pkg',
           reason: reason('create failed')
         }
       ]
@@ -1002,13 +982,16 @@ describe('makePluginUploadUC', () => {
 
     expect(err).toBeNull();
     expect(uploaded).toEqual({ plugins: [plugin()] });
-    expect(deps.localFileStorageRepo.save).toHaveBeenCalledWith({
-      file: expect.any(Readable),
-      fileKey: expect.any(String),
-      fileName: 'plugin.pkg',
-      contentType: 'application/zip',
-      overwrite: true
-    });
+    expect(deps.pluginPKGFileResolver.parsePluginPkg).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metaData: expect.objectContaining({
+          fileName: 'plugin.pkg',
+          contentType: 'application/zip',
+          size: 3
+        })
+      }),
+      true
+    );
     expect(deps.pluginRepo.createPlugin).toHaveBeenCalledWith({
       files: files(),
       plugin: plugin(),
@@ -1017,16 +1000,7 @@ describe('makePluginUploadUC', () => {
   });
 
   it('keeps pending plugins created before a later package parse failure', async () => {
-    const firstFile = fileObject('first');
-    const secondFile = fileObject('second');
     const deps = makeDeps({
-      localFileStorageRepo: {
-        save: vi
-          .fn()
-          .mockResolvedValueOnce(successResult(firstFile))
-          .mockResolvedValueOnce(successResult(secondFile)),
-        delete: vi.fn().mockResolvedValue(successResult(true))
-      },
       pluginPKGFileResolver: {
         parsePluginZipFiles: vi.fn(),
         parsePluginPkg: vi
@@ -1055,20 +1029,12 @@ describe('makePluginUploadUC', () => {
     });
     expect(deps.pluginRepo.createPlugin).toHaveBeenCalledTimes(1);
     expect(deps.pluginRepo.deletePendingPlugin).not.toHaveBeenCalled();
-    expect(deps.localFileStorageRepo.delete).toHaveBeenCalledWith('second');
   });
 
   it('rolls back only the current pending plugin when its create fails after partial writes', async () => {
     const firstPlugin = plugin({ pluginId: 'first', etag: 'first-etag' });
     const secondPlugin = plugin({ pluginId: 'second', etag: 'second-etag' });
     const deps = makeDeps({
-      localFileStorageRepo: {
-        save: vi
-          .fn()
-          .mockResolvedValueOnce(successResult(fileObject('first')))
-          .mockResolvedValueOnce(successResult(fileObject('second'))),
-        delete: vi.fn().mockResolvedValue(successResult(true))
-      },
       pluginPKGFileResolver: {
         parsePluginZipFiles: vi.fn(),
         parsePluginPkg: vi
@@ -1147,13 +1113,6 @@ describe('makePluginUploadUC', () => {
     const firstPlugin = plugin({ pluginId: 'first', etag: 'first-etag' });
     const secondPlugin = plugin({ pluginId: 'second', etag: 'second-etag' });
     const deps = makeDeps({
-      localFileStorageRepo: {
-        save: vi
-          .fn()
-          .mockResolvedValueOnce(successResult(fileObject('first')))
-          .mockResolvedValueOnce(successResult(fileObject('second'))),
-        delete: vi.fn().mockResolvedValue(successResult(true))
-      },
       pluginPKGFileResolver: {
         parsePluginZipFiles: vi.fn(),
         parsePluginPkg: vi
@@ -1198,16 +1157,7 @@ describe('makePluginUploadUC', () => {
   });
 
   it('stores every uploaded package in a batch as pending', async () => {
-    const firstFile = fileObject('first');
-    const secondFile = fileObject('second');
     const deps = makeDeps({
-      localFileStorageRepo: {
-        save: vi
-          .fn()
-          .mockResolvedValueOnce(successResult(firstFile))
-          .mockResolvedValueOnce(successResult(secondFile)),
-        delete: vi.fn().mockResolvedValue(successResult(true))
-      },
       pluginPKGFileResolver: {
         parsePluginZipFiles: vi.fn(),
         parsePluginPkg: vi
@@ -1230,14 +1180,9 @@ describe('makePluginUploadUC', () => {
   });
 
   it('extracts zip uploads and stores every package as pending', async () => {
-    const bundleFile = namedFileObject('bundle', 'bundle.zip');
     const firstFile = fileObject('first');
     const secondFile = fileObject('second');
     const deps = makeDeps({
-      localFileStorageRepo: {
-        save: vi.fn().mockResolvedValue(successResult(bundleFile)),
-        delete: vi.fn().mockResolvedValue(successResult(true))
-      },
       pluginPKGFileResolver: {
         parsePluginZipFiles: vi.fn().mockResolvedValue(successResult([firstFile, secondFile])),
         parsePluginPkg: vi
@@ -1253,17 +1198,16 @@ describe('makePluginUploadUC', () => {
 
     expect(err).toBeNull();
     expect(uploaded?.plugins.map((item) => item.pluginId)).toEqual(['first', 'second']);
-    expect(deps.pluginPKGFileResolver.parsePluginZipFiles).toHaveBeenCalledWith(bundleFile);
+    expect(deps.pluginPKGFileResolver.parsePluginZipFiles).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metaData: expect.objectContaining({ fileName: 'bundle.zip' })
+      })
+    );
     expect(deps.pluginRepo.createPlugin).toHaveBeenCalledTimes(2);
   });
 
   it('passes custom source when uploading and rolling back failed pending plugins', async () => {
-    const pkgFile = fileObject('upload');
     const deps = makeDeps({
-      localFileStorageRepo: {
-        save: vi.fn().mockResolvedValue(successResult(pkgFile)),
-        delete: vi.fn().mockResolvedValue(successResult(true))
-      },
       pluginRepo: basePluginRepo({
         getPendingPluginIds: vi.fn().mockResolvedValue(successResult([])),
         createPlugin: vi.fn().mockResolvedValue(failureResult(reason('create failed'))),
@@ -1279,10 +1223,16 @@ describe('makePluginUploadUC', () => {
     expect(err).toBeNull();
     expect(uploaded).toEqual({
       plugins: [],
-      failed: [{ fileName: 'upload.pkg', reason: reason('create failed') }]
+      failed: [{ fileName: 'plugin.pkg', reason: reason('create failed') }]
     });
     expect(deps.pluginRepo.getPendingPluginIds).toHaveBeenCalledWith('team-a');
-    expect(deps.pluginPKGFileResolver.parsePluginPkg).toHaveBeenCalledWith(pkgFile, true, 'team-a');
+    expect(deps.pluginPKGFileResolver.parsePluginPkg).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metaData: expect.objectContaining({ fileName: 'plugin.pkg' })
+      }),
+      true,
+      'team-a'
+    );
     expect(deps.pluginRepo.createPlugin).toHaveBeenCalledWith(
       expect.objectContaining({ source: 'team-a', pending: true })
     );
@@ -1293,11 +1243,8 @@ describe('makePluginUploadUC', () => {
 describe('makePluginInstallUC', () => {
   const makeDeps = (overrides: Record<string, unknown> = {}) =>
     ({
-      localFileStorageRepo: {
-        save: vi.fn().mockResolvedValue(successResult(fileObject('downloaded')))
-      },
       urlFileFetcher: {
-        getFileStream: vi.fn().mockResolvedValue(successResult(stream()))
+        getFileStream: vi.fn().mockImplementation(async () => successResult(stream()))
       },
       pluginPKGFileResolver: {
         parsePluginZipFiles: vi.fn(),
@@ -1318,27 +1265,24 @@ describe('makePluginInstallUC', () => {
       ...overrides
     }) as unknown as PluginInstallUCDeps;
 
-  it('collects download failures from fetch and local save failures', async () => {
+  it('collects download failures from fetch and stream read failures', async () => {
     const deps = makeDeps({
       urlFileFetcher: {
         getFileStream: vi
           .fn()
           .mockResolvedValueOnce(failureResult(reason('fetch failed')))
-          .mockResolvedValueOnce(successResult(stream()))
-      },
-      localFileStorageRepo: {
-        save: vi.fn().mockResolvedValue(failureResult(reason('save failed')))
+          .mockResolvedValueOnce(successResult(failingStream()))
       }
     });
 
     const [result, err] = await makePluginInstallUC(deps)({
-      urls: ['fetch-failed', 'save-failed'],
+      urls: ['fetch-failed', 'stream-failed'],
       batchDownloadSize: 1
     });
 
     expect(err).toBeNull();
     expect(result?.failed).toHaveLength(2);
-    expect(result?.failed?.map((item) => item.url)).toEqual(['fetch-failed', 'save-failed']);
+    expect(result?.failed?.map((item) => item.url)).toEqual(['fetch-failed', 'stream-failed']);
   });
 
   it('reports package parse failures for downloaded files', async () => {
@@ -1363,13 +1307,9 @@ describe('makePluginInstallUC', () => {
   });
 
   it('expands zip package downloads before direct installation', async () => {
-    const zipFile = namedFileObject('bundle', 'bundle.zip', 'bundle-etag');
     const firstPkg = fileObject('first-pkg', 'first-etag');
     const secondPkg = fileObject('second-pkg', 'second-etag');
     const deps = makeDeps({
-      localFileStorageRepo: {
-        save: vi.fn().mockResolvedValue(successResult(zipFile))
-      },
       pluginPKGFileResolver: {
         parsePluginZipFiles: vi.fn().mockResolvedValue(successResult([firstPkg, secondPkg])),
         parsePluginPkg: vi
@@ -1385,12 +1325,17 @@ describe('makePluginInstallUC', () => {
     });
 
     expect(err).toBeNull();
-    expect(result).toEqual({ installed: [{ ...uniqueId, pluginId: 'first' }, { ...uniqueId, pluginId: 'second' }] });
-    expect(deps.localFileStorageRepo.save).toHaveBeenCalledWith({
-      file: expect.any(Readable),
-      fileKey: expect.any(String),
-      fileName: 'plugins.zip'
+    expect(result).toEqual({
+      installed: [
+        { ...uniqueId, pluginId: 'first' },
+        { ...uniqueId, pluginId: 'second' }
+      ]
     });
+    expect(deps.pluginPKGFileResolver.parsePluginZipFiles).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metaData: expect.objectContaining({ fileName: 'plugins.zip' })
+      })
+    );
     expect(deps.pluginPKGFileResolver.parsePluginPkg).toHaveBeenCalledTimes(2);
     expect(deps.pluginRepo.createPlugin).toHaveBeenNthCalledWith(1, {
       files: files(),
@@ -1461,11 +1406,7 @@ describe('makePluginInstallUC', () => {
   });
 
   it('reports extract failures for downloaded files', async () => {
-    const zipFile = namedFileObject('bad', 'bad.zip', 'bad-etag');
     const deps = makeDeps({
-      localFileStorageRepo: {
-        save: vi.fn().mockResolvedValue(successResult(zipFile))
-      },
       pluginPKGFileResolver: {
         parsePluginZipFiles: vi.fn().mockResolvedValue(failureResult(reason('extract failed'))),
         parsePluginPkg: vi.fn()
@@ -1487,12 +1428,8 @@ describe('makePluginInstallUC', () => {
   });
 
   it('maps parse failures from zip entries back to the downloaded url', async () => {
-    const zipFile = namedFileObject('bundle', 'bundle.zip', 'bundle-etag');
     const entryPkg = fileObject('entry-pkg', 'entry-etag');
     const deps = makeDeps({
-      localFileStorageRepo: {
-        save: vi.fn().mockResolvedValue(successResult(zipFile))
-      },
       pluginPKGFileResolver: {
         parsePluginZipFiles: vi.fn().mockResolvedValue(successResult([entryPkg])),
         parsePluginPkg: vi.fn().mockResolvedValue(failureResult(reason('parse failed')))
@@ -1512,55 +1449,42 @@ describe('makePluginInstallUC', () => {
     ]);
   });
 
-  it('uses an empty URL fallback when an install failure cannot be matched to a download', async () => {
-    let metadataReads = 0;
-    const shiftingFile = {
-      get metaData() {
-        metadataReads += 1;
-        const fileKeys = [
-          'initial-file-key',
-          'failed-file-key',
-          'installable-mismatch-file-key',
-          'download-mismatch-file-key'
-        ];
-        return {
-          fileKey: fileKeys[metadataReads - 1] ?? 'extra-mismatch-file-key',
-          fileName: 'changed.pkg',
-          contentType: 'application/zip',
-          size: 3,
-          etag: 'changed-etag',
-          createTime: new Date('2026-01-01T00:00:00Z')
-        };
-      }
-    } as FileObject;
+  it('installs each download batch before downloading the next batch to bound memory usage', async () => {
+    const events: string[] = [];
     const deps = makeDeps({
-      localFileStorageRepo: {
-        save: vi
-          .fn()
-          .mockResolvedValueOnce(successResult(fileObject('ghost')))
-          .mockResolvedValueOnce(successResult(shiftingFile))
+      urlFileFetcher: {
+        getFileStream: vi.fn(async (url: string) => {
+          events.push(`download:${url}`);
+          return successResult(stream());
+        })
       },
       pluginPKGFileResolver: {
         parsePluginZipFiles: vi.fn(),
-        parsePluginPkg: vi
-          .fn()
-          .mockResolvedValueOnce(
-            successResult(pluginPkgInfo(nonRunnablePlugin({ pluginId: 'ghost' })))
-          )
-          .mockResolvedValueOnce(failureResult(reason('parse failed')))
+        parsePluginPkg: vi.fn(async (file: FileObject) => {
+          events.push(`parse:${file.metaData.fileName}`);
+          return successResult(pluginPkgInfo(plugin({ pluginId: file.metaData.fileName })));
+        })
       }
     });
 
-    const [result] = await makePluginInstallUC(deps)({
-      urls: ['ghost-url', 'changed-url'],
-      batchDownloadSize: 1
+    const [result, err] = await makePluginInstallUC(deps)({
+      urls: [
+        'https://example.com/first.pkg',
+        'https://example.com/second.pkg',
+        'https://example.com/third.pkg'
+      ],
+      batchDownloadSize: 2
     });
 
-    expect(result?.failed).toEqual([
-      {
-        url: '',
-        reason: reason('parse failed')
-      }
+    expect(err).toBeNull();
+    expect(result?.installed).toHaveLength(3);
+    expect(events).toEqual([
+      'download:https://example.com/first.pkg',
+      'download:https://example.com/second.pkg',
+      'parse:first.pkg',
+      'parse:second.pkg',
+      'download:https://example.com/third.pkg',
+      'parse:third.pkg'
     ]);
   });
 
@@ -1581,12 +1505,6 @@ describe('makePluginInstallUC', () => {
 
   it('reports create and register failures during installation', async () => {
     const deps = makeDeps({
-      localFileStorageRepo: {
-        save: vi
-          .fn()
-          .mockResolvedValueOnce(successResult(fileObject('create')))
-          .mockResolvedValueOnce(successResult(fileObject('register')))
-      },
       pluginPKGFileResolver: {
         parsePluginZipFiles: vi.fn(),
         parsePluginPkg: vi
@@ -1623,12 +1541,6 @@ describe('makePluginInstallUC', () => {
 
   it('returns full success after installing runnable and non-runnable plugin packages', async () => {
     const deps = makeDeps({
-      localFileStorageRepo: {
-        save: vi
-          .fn()
-          .mockResolvedValueOnce(successResult(fileObject('tool')))
-          .mockResolvedValueOnce(successResult(fileObject('workflow')))
-      },
       pluginPKGFileResolver: {
         parsePluginZipFiles: vi.fn(),
         parsePluginPkg: vi

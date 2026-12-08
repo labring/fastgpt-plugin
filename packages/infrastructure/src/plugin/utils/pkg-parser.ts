@@ -12,7 +12,7 @@ import type { I18nLangType } from '@domain/value-objects/i18n-string.vo';
 import { validatePluginReadmeFilenames } from '@domain/value-objects/plugin/readme-filenames.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 
-import { bufferToReadable, readStreamToBuffer, unpkg } from './pkg';
+import { bufferToReadable, unpkgStream } from './pkg';
 import { loadPlugin } from './plugin-loader';
 
 const IMAGE_CONTENT_TYPES = new Set<MIMEType>([
@@ -43,6 +43,7 @@ export type ParsedPkgFile = {
   filename: string;
   contentType: MIMEType;
   size: number;
+  buffer: Buffer;
   stream: Readable;
 };
 
@@ -65,14 +66,6 @@ export type ParsePkgParams = {
   }) => Promise<Result<string>>;
 };
 
-const ensureBuffer = async (input: Buffer | Readable): Promise<Result<Buffer>> => {
-  if (Buffer.isBuffer(input)) {
-    return successResult(input);
-  }
-
-  return readStreamToBuffer(input);
-};
-
 const getContentType = (filename: string, buffer: Buffer): MIMEType => {
   return detectMimeTypeFromContent(
     buffer,
@@ -84,6 +77,7 @@ const createParsedPkgFile = (filename: string, buffer: Buffer): ParsedPkgFile =>
   filename,
   contentType: getContentType(filename, buffer),
   size: buffer.length,
+  buffer,
   stream: bufferToReadable(buffer)
 });
 
@@ -118,39 +112,36 @@ export const parsePkg = async ({
   input,
   getAccessURL
 }: ParsePkgParams): Promise<Result<{ info: PluginType; files: ParsedPkgFiles }>> => {
-  const [pkgBuffer, pkgBufferErr] = await ensureBuffer(input);
+  const fileEntries: PkgFileEntry[] = [];
 
-  if (pkgBufferErr) {
+  try {
+    for await (const entry of unpkgStream(input)) {
+      if (entry.directory || !entry.getBuffer) continue;
+
+      try {
+        const buffer = await entry.getBuffer();
+        fileEntries.push({
+          filename: entry.filename,
+          buffer
+        });
+      } catch (bufferErr) {
+        return failureResult(
+          {
+            en: `Failed to read extracted file: ${entry.filename}`,
+            'zh-CN': `读取解压文件失败: ${entry.filename}`
+          },
+          bufferErr
+        );
+      }
+    }
+  } catch (error) {
     return failureResult(
       {
         en: 'Failed to read plugin package',
         'zh-CN': '读取插件包失败'
       },
-      pkgBufferErr
+      error
     );
-  }
-
-  const entries = await unpkg(bufferToReadable(pkgBuffer));
-  const fileEntries: PkgFileEntry[] = [];
-
-  for (const entry of entries) {
-    if (entry.directory || !entry.stream) continue;
-
-    const [buffer, bufferErr] = await readStreamToBuffer(entry.stream);
-    if (bufferErr) {
-      return failureResult(
-        {
-          en: `Failed to read extracted file: ${entry.filename}`,
-          'zh-CN': `读取解压文件失败: ${entry.filename}`
-        },
-        bufferErr
-      );
-    }
-
-    fileEntries.push({
-      filename: entry.filename,
-      buffer
-    });
   }
 
   const [, readmeFilenameErr] = validateReadmeFilenames(fileEntries);

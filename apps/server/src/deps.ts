@@ -54,7 +54,6 @@ export const pluginRepo = new DebugPluginRepoOverlay({
 });
 
 export const pluginPKGFileResolver = new PluginPKFFileResolver({
-  localFileStorageRepo,
   pluginRepo
 });
 

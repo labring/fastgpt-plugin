@@ -18,7 +18,6 @@ const moderationItem = {
 function createRoute(list: ReturnType<typeof vi.fn>) {
   return makePluginRoute({
     pluginRepo: { list } as unknown as PluginRouteDeps['pluginRepo'],
-    localFileStorageRepo: {} as PluginRouteDeps['localFileStorageRepo'],
     urlFileFetcher: {} as PluginRouteDeps['urlFileFetcher'],
     pluginPKGFileResolver: {} as PluginRouteDeps['pluginPKGFileResolver'],
     pluginRuntimeManager: {} as PluginRouteDeps['pluginRuntimeManager']

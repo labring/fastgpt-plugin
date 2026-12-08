@@ -206,7 +206,7 @@ sequenceDiagram
 1. `apps/server/src/routes/plugin.route.ts` 接收请求并校验 DTO。
 2. route 创建 `makePluginInstallUC`。
 3. usecase 通过 `URLFileFetcherPort` 下载插件包。
-4. usecase 通过 `LocalFileStoragePort` 保存临时文件。
+4. usecase 通过 `createMemoryFileObjectFromStream` 将下载流读入内存 `FileObject`。
 5. usecase 通过 `PluginPKGFilePort` 解析 `.pkg` 或 zip 内的插件包。
 6. usecase 通过 `PluginRepoPort` 写入插件信息与文件。
 7. 如果插件类型可运行（`tool` 或 `moderation`），usecase 通过 `PluginRuntimeManagerPort` 注册运行时。

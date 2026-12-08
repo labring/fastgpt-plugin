@@ -1,3 +1,5 @@
+import { Readable } from 'node:stream';
+
 import { BlobWriter, Uint8ArrayReader, ZipWriter } from '@zip.js/zip.js';
 import { describe, expect, it } from 'vitest';
 
@@ -134,5 +136,36 @@ describe('parsePkg', () => {
     expect(loaded.meta).toEqual({ provider: 'keyword' });
     expect(loaded.icon).toBe('https://cdn.example.com/logo.svg');
     expect(loaded.readmeUrl).toBe('https://cdn.example.com/README.md');
+  });
+
+  it('parses packages with entries larger than stream highWaterMark without deadlocking', async () => {
+    const largeIndex = `export const payload = "${'a'.repeat(1024 * 1024 + 128)}";\n`;
+    const pkg = await createPkg({
+      index: largeIndex,
+      lastModDate: new Date('2026-01-01T00:00:00Z'),
+      withReadme: true
+    });
+
+    const [parsed, err] = await parsePkg({
+      input: Readable.from([pkg], { objectMode: false })
+    });
+
+    expect(err).toBeNull();
+    expect(parsed?.files.index.size).toBe(Buffer.byteLength(largeIndex));
+    expect(parsed?.files.index.buffer.toString('utf8')).toBe(largeIndex);
+    expect(parsed?.files.readme?.buffer.toString('utf8')).toBe('# readme\n');
+  });
+
+  it('returns failureResult when the input stream fails', async () => {
+    const failingStream = new Readable({
+      read() {
+        this.destroy(new Error('read boom'));
+      }
+    });
+
+    const [parsed, err] = await parsePkg({ input: failingStream });
+
+    expect(parsed).toBeNull();
+    expect(err?.reason.en).toBe('Failed to read plugin package');
   });
 });

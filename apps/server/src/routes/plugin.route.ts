@@ -4,7 +4,6 @@ import type { ReadableStream } from 'node:stream/web';
 import { PluginContract } from '@interface-adapter/contracts/route/plugin.contract';
 import type { Context } from 'hono';
 
-import type { LocalFileStoragePort } from '@domain/ports/file-storage/local-file-storage.port';
 import type { PluginPKGFilePort } from '@domain/ports/plugin/plugin-pkg-file.port';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
@@ -25,7 +24,6 @@ import { createOpenAPIHono, R } from '@infrastructure/hono/utils/response';
 import { getLogger, mod } from '@infrastructure/logger';
 
 export type PluginRouteDeps = {
-  localFileStorageRepo: LocalFileStoragePort;
   urlFileFetcher: URLFileFetcherPort;
   pluginPKGFileResolver: PluginPKGFilePort;
   pluginRepo: PluginRepoPort;
