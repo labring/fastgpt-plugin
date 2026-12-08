@@ -3,7 +3,7 @@ import { Readable } from 'node:stream';
 import { BlobWriter, Uint8ArrayReader, ZipWriter } from '@zip.js/zip.js';
 import { describe, expect, it } from 'vitest';
 
-import { bufferToReadable, iterZipEntries, unpkg } from './pkg';
+import { bufferToReadable, iterZipEntries, unpkg, withZipEntries } from './pkg';
 
 const readAll = async (stream: Readable): Promise<Buffer> => {
   const chunks: Buffer[] = [];
@@ -104,5 +104,30 @@ describe('pkg zip utilities', () => {
     expect(entries[0]?.stream).toBeUndefined();
     expect((await readAll(entries[1]!.stream!)).toString('utf8')).toBe('{"ok":true}');
     expect((await readAll(entries[2]!.stream!)).length).toBe(0);
+  });
+
+  it('lists central-directory entries and lazily extracts one entry at a time via withZipEntries', async () => {
+    const zip = await createZipBuffer([
+      { filename: 'dir/', directory: true },
+      { filename: 'first.pkg', content: 'first-data' },
+      { filename: 'second.pkg', content: 'second-data' }
+    ]);
+
+    const seen = await withZipEntries(zip, async (entries) => {
+      expect(entries.map(({ filename, directory }) => ({ filename, directory }))).toEqual([
+        { filename: 'dir/', directory: true },
+        { filename: 'first.pkg', directory: false },
+        { filename: 'second.pkg', directory: false }
+      ]);
+
+      const contents: string[] = [];
+      for (const entry of entries) {
+        if (!entry.getBuffer) continue;
+        contents.push((await entry.getBuffer()).toString('utf8'));
+      }
+      return contents;
+    });
+
+    expect(seen).toEqual(['first-data', 'second-data']);
   });
 });

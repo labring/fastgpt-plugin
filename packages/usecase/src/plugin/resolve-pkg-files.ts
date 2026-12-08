@@ -1,22 +1,19 @@
 import type { PluginPKGFilePort } from '@domain/ports/plugin/plugin-pkg-file.port';
 import type { FileObject } from '@domain/value-objects/file/file-object.vo';
-import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
+import { type Result, successResult } from '@domain/value-objects/result.vo';
 
 export const isZipFileName = (fileName?: string): boolean =>
   fileName?.toLowerCase().endsWith('.zip') ?? false;
 
-export const resolvePkgFiles = async (
+export const forEachPkgFile = async (
   pluginPKGFileResolver: PluginPKGFilePort,
-  file: FileObject
-): Promise<Result<FileObject[]>> => {
+  file: FileObject,
+  onPkgFile: (pkgFile: FileObject) => Promise<void>
+): Promise<Result<void>> => {
   if (!isZipFileName(file.metaData.fileName)) {
-    return successResult([file]);
+    await onPkgFile(file);
+    return successResult(undefined);
   }
 
-  const [extractedPkgFiles, extractErr] = await pluginPKGFileResolver.parsePluginZipFiles(file);
-  if (extractErr) {
-    return failureResult(extractErr);
-  }
-
-  return successResult([...extractedPkgFiles]);
+  return pluginPKGFileResolver.forEachPluginZipPkg(file, onPkgFile);
 };

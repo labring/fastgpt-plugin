@@ -27,7 +27,7 @@ import {
   disableAndUnregisterReplacedPlugins,
   listReplacedActivePlugins
 } from './plugin-replace-active';
-import { resolvePkgFiles } from './resolve-pkg-files';
+import { forEachPkgFile } from './resolve-pkg-files';
 
 /** Dependencies */
 export type PluginInstallUCDeps = {
@@ -45,6 +45,18 @@ type InstallFailure = {
   url: string;
   reason: I18nStringType;
 };
+
+type DownloadedBatchItem =
+  | {
+      url: string;
+      file: FileObject;
+      err?: undefined;
+    }
+  | {
+      url: string;
+      err: { reason: I18nStringType };
+      file?: undefined;
+    };
 
 const persistInstallPkg = async (
   deps: Pick<PluginInstallUCDeps, 'pluginPKGFileResolver' | 'pluginRepo'>,
@@ -82,6 +94,91 @@ const persistInstallPkg = async (
     runtimeRegistrationRequired: createResult.runtimeRegistrationRequired,
     replacedPlugins
   });
+};
+
+const installDownloadedItem = async (
+  deps: Pick<
+    PluginInstallUCDeps,
+    'pluginPKGFileResolver' | 'pluginRepo' | 'pluginRuntimeManager' | 'logger'
+  >,
+  item: DownloadedBatchItem,
+  source: PluginSourceType,
+  installed: PluginUniqueIdType[],
+  failedDownloads: InstallFailure[],
+  failedInstalls: InstallFailure[]
+) => {
+  const { url } = item;
+  if (item.err) {
+    failedDownloads.push({
+      url,
+      reason: {
+        en: `Download failed:` + item.err.reason.en,
+        'zh-CN': `下载失败:` + item.err.reason['zh-CN']
+      }
+    });
+    return;
+  }
+
+  const [, extractErr] = await forEachPkgFile(
+    deps.pluginPKGFileResolver,
+    item.file,
+    async (pkgFile) => {
+      const [persisted, persistErr] = await persistInstallPkg(
+        { pluginPKGFileResolver: deps.pluginPKGFileResolver, pluginRepo: deps.pluginRepo },
+        pkgFile,
+        source
+      );
+
+      if (persistErr) {
+        failedInstalls.push({
+          url,
+          reason: persistErr.reason
+        });
+        return;
+      }
+
+      const { uniqueId, pluginType, runtimeRegistrationRequired, replacedPlugins } = persisted;
+
+      if (isRunnablePluginType(pluginType)) {
+        if (runtimeRegistrationRequired) {
+          const [, registerErr] = await deps.pluginRuntimeManager.register(uniqueId);
+
+          if (registerErr) {
+            failedInstalls.push({
+              url,
+              reason: registerErr.reason
+            });
+            return;
+          }
+        }
+
+        const [, replaceErr] = await disableAndUnregisterReplacedPlugins({
+          pluginRepo: deps.pluginRepo,
+          pluginRuntimeManager: deps.pluginRuntimeManager,
+          logger: deps.logger,
+          replacementUniqueId: uniqueId,
+          replacedPlugins
+        });
+
+        if (replaceErr) {
+          failedInstalls.push({
+            url,
+            reason: replaceErr.reason
+          });
+          return;
+        }
+      }
+
+      installed.push(uniqueId);
+    }
+  );
+
+  if (extractErr) {
+    failedInstalls.push({
+      url,
+      reason: extractErr.reason
+    });
+  }
 };
 
 /** Output Type */
@@ -149,87 +246,14 @@ export const makePluginInstallUC =
       );
 
       while (downloadedBatch.length > 0) {
-        let url: string;
-        let pkgFiles: FileObject[];
-        {
-          const item = downloadedBatch.shift()!;
-          url = item.url;
-          if (item.err) {
-            failedDownloads.push({
-              url,
-              reason: {
-                en: `Download failed:` + item.err.reason.en,
-                'zh-CN': `下载失败:` + item.err.reason['zh-CN']
-              }
-            });
-            continue;
-          }
-
-          const [resolvedPkgFiles, extractErr] = await resolvePkgFiles(
-            pluginPKGFileResolver,
-            item.file
-          );
-          if (extractErr) {
-            failedInstalls.push({
-              url,
-              reason: extractErr.reason
-            });
-            continue;
-          }
-
-          pkgFiles = resolvedPkgFiles;
-        }
-
-        while (pkgFiles.length > 0) {
-          const pkgFile = pkgFiles.shift()!;
-          const [persisted, persistErr] = await persistInstallPkg(
-            { pluginPKGFileResolver, pluginRepo },
-            pkgFile,
-            source
-          );
-
-          if (persistErr) {
-            failedInstalls.push({
-              url,
-              reason: persistErr.reason
-            });
-            continue;
-          }
-
-          const { uniqueId, pluginType, runtimeRegistrationRequired, replacedPlugins } = persisted;
-
-          if (isRunnablePluginType(pluginType)) {
-            if (runtimeRegistrationRequired) {
-              const [, registerErr] = await pluginRuntimeManager.register(uniqueId);
-
-              if (registerErr) {
-                failedInstalls.push({
-                  url,
-                  reason: registerErr.reason
-                });
-                continue;
-              }
-            }
-
-            const [, replaceErr] = await disableAndUnregisterReplacedPlugins({
-              pluginRepo,
-              pluginRuntimeManager,
-              logger,
-              replacementUniqueId: uniqueId,
-              replacedPlugins
-            });
-
-            if (replaceErr) {
-              failedInstalls.push({
-                url,
-                reason: replaceErr.reason
-              });
-              continue;
-            }
-          }
-
-          installed.push(uniqueId);
-        }
+        await installDownloadedItem(
+          { pluginPKGFileResolver, pluginRepo, pluginRuntimeManager, logger },
+          downloadedBatch.shift()!,
+          source,
+          installed,
+          failedDownloads,
+          failedInstalls
+        );
       }
     }
 

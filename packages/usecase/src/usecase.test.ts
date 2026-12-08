@@ -772,7 +772,7 @@ describe('makePluginUploadUC', () => {
   const makeDeps = (overrides: Record<string, unknown> = {}) =>
     ({
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn(),
+        forEachPluginZipPkg: vi.fn(),
         parsePluginPkg: vi.fn().mockResolvedValue(successResult(pluginPkgInfo()))
       },
       pluginRepo: basePluginRepo({
@@ -830,7 +830,7 @@ describe('makePluginUploadUC', () => {
   it('records extraction failures and continues uploading the rest of the batch', async () => {
     const deps = makeDeps({
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn().mockResolvedValue(failureResult(reason('extract failed'))),
+        forEachPluginZipPkg: vi.fn().mockResolvedValue(failureResult(reason('extract failed'))),
         parsePluginPkg: vi.fn().mockResolvedValue(successResult(pluginPkgInfo()))
       }
     });
@@ -863,7 +863,7 @@ describe('makePluginUploadUC', () => {
   it('records parsing failures and keeps uploading other packages', async () => {
     const deps = makeDeps({
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn(),
+        forEachPluginZipPkg: vi.fn(),
         parsePluginPkg: vi
           .fn()
           .mockResolvedValueOnce(failureResult(reason('parse failed')))
@@ -897,7 +897,7 @@ describe('makePluginUploadUC', () => {
     const unsupportedStream = new Readable({ read: unsupportedRead });
     const deps = makeDeps({
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn(),
+        forEachPluginZipPkg: vi.fn(),
         parsePluginPkg: vi.fn().mockResolvedValue(successResult(pluginPkgInfo()))
       }
     });
@@ -924,7 +924,7 @@ describe('makePluginUploadUC', () => {
     });
     expect(unsupportedRead).not.toHaveBeenCalled();
     expect(unsupportedStream.destroyed).toBe(true);
-    expect(deps.pluginPKGFileResolver.parsePluginZipFiles).not.toHaveBeenCalled();
+    expect(deps.pluginPKGFileResolver.forEachPluginZipPkg).not.toHaveBeenCalled();
     expect(deps.pluginPKGFileResolver.parsePluginPkg).toHaveBeenCalledWith(
       expect.objectContaining({
         metaData: expect.objectContaining({ fileName: 'good.pkg' })
@@ -1002,7 +1002,7 @@ describe('makePluginUploadUC', () => {
   it('keeps pending plugins created before a later package parse failure', async () => {
     const deps = makeDeps({
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn(),
+        forEachPluginZipPkg: vi.fn(),
         parsePluginPkg: vi
           .fn()
           .mockResolvedValueOnce(successResult(pluginPkgInfo(plugin({ pluginId: 'first' }))))
@@ -1036,7 +1036,7 @@ describe('makePluginUploadUC', () => {
     const secondPlugin = plugin({ pluginId: 'second', etag: 'second-etag' });
     const deps = makeDeps({
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn(),
+        forEachPluginZipPkg: vi.fn(),
         parsePluginPkg: vi
           .fn()
           .mockResolvedValueOnce(successResult(pluginPkgInfo(firstPlugin)))
@@ -1114,7 +1114,7 @@ describe('makePluginUploadUC', () => {
     const secondPlugin = plugin({ pluginId: 'second', etag: 'second-etag' });
     const deps = makeDeps({
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn(),
+        forEachPluginZipPkg: vi.fn(),
         parsePluginPkg: vi
           .fn()
           .mockResolvedValueOnce(successResult(pluginPkgInfo(firstPlugin)))
@@ -1159,7 +1159,7 @@ describe('makePluginUploadUC', () => {
   it('stores every uploaded package in a batch as pending', async () => {
     const deps = makeDeps({
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn(),
+        forEachPluginZipPkg: vi.fn(),
         parsePluginPkg: vi
           .fn()
           .mockResolvedValueOnce(successResult(pluginPkgInfo(plugin({ pluginId: 'first' }))))
@@ -1182,14 +1182,31 @@ describe('makePluginUploadUC', () => {
   it('extracts zip uploads and stores every package as pending', async () => {
     const firstFile = fileObject('first');
     const secondFile = fileObject('second');
+    const events: string[] = [];
     const deps = makeDeps({
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn().mockResolvedValue(successResult([firstFile, secondFile])),
-        parsePluginPkg: vi
-          .fn()
-          .mockResolvedValueOnce(successResult(pluginPkgInfo(plugin({ pluginId: 'first' }))))
-          .mockResolvedValueOnce(successResult(pluginPkgInfo(plugin({ pluginId: 'second' }))))
-      }
+        forEachPluginZipPkg: vi.fn(
+          async (_zipFile: FileObject, onPkgFile: (pkgFile: FileObject) => Promise<void>) => {
+            events.push('extract:first');
+            await onPkgFile(firstFile);
+            events.push('extract:second');
+            await onPkgFile(secondFile);
+            return successResult(undefined);
+          }
+        ),
+        parsePluginPkg: vi.fn(async (pkgFile: FileObject) => {
+          const pluginId = pkgFile.metaData.fileName.replace(/\.pkg$/, '');
+          events.push(`parse:${pluginId}`);
+          return successResult(pluginPkgInfo(plugin({ pluginId })));
+        })
+      },
+      pluginRepo: basePluginRepo({
+        getPendingPluginIds: vi.fn().mockResolvedValue(successResult([])),
+        createPlugin: vi.fn(async ({ plugin: created }: { plugin: { pluginId: string } }) => {
+          events.push(`create:${created.pluginId}`);
+          return successResult({});
+        })
+      })
     });
 
     const [uploaded, err] = await makePluginUploadUC(deps)({
@@ -1198,10 +1215,19 @@ describe('makePluginUploadUC', () => {
 
     expect(err).toBeNull();
     expect(uploaded?.plugins.map((item) => item.pluginId)).toEqual(['first', 'second']);
-    expect(deps.pluginPKGFileResolver.parsePluginZipFiles).toHaveBeenCalledWith(
+    expect(events).toEqual([
+      'extract:first',
+      'parse:first',
+      'create:first',
+      'extract:second',
+      'parse:second',
+      'create:second'
+    ]);
+    expect(deps.pluginPKGFileResolver.forEachPluginZipPkg).toHaveBeenCalledWith(
       expect.objectContaining({
         metaData: expect.objectContaining({ fileName: 'bundle.zip' })
-      })
+      }),
+      expect.any(Function)
     );
     expect(deps.pluginRepo.createPlugin).toHaveBeenCalledTimes(2);
   });
@@ -1247,7 +1273,7 @@ describe('makePluginInstallUC', () => {
         getFileStream: vi.fn().mockImplementation(async () => successResult(stream()))
       },
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn(),
+        forEachPluginZipPkg: vi.fn(),
         parsePluginPkg: vi.fn().mockResolvedValue(successResult(pluginPkgInfo()))
       },
       pluginRepo: basePluginRepo({
@@ -1288,7 +1314,7 @@ describe('makePluginInstallUC', () => {
   it('reports package parse failures for downloaded files', async () => {
     const deps = makeDeps({
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn(),
+        forEachPluginZipPkg: vi.fn(),
         parsePluginPkg: vi.fn().mockResolvedValue(failureResult(reason('parse failed')))
       }
     });
@@ -1311,7 +1337,13 @@ describe('makePluginInstallUC', () => {
     const secondPkg = fileObject('second-pkg', 'second-etag');
     const deps = makeDeps({
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn().mockResolvedValue(successResult([firstPkg, secondPkg])),
+        forEachPluginZipPkg: vi.fn(
+          async (_zipFile: FileObject, onPkgFile: (pkgFile: FileObject) => Promise<void>) => {
+            await onPkgFile(firstPkg);
+            await onPkgFile(secondPkg);
+            return successResult(undefined);
+          }
+        ),
         parsePluginPkg: vi
           .fn()
           .mockResolvedValueOnce(successResult(pluginPkgInfo(plugin({ pluginId: 'first' }))))
@@ -1331,10 +1363,11 @@ describe('makePluginInstallUC', () => {
         { ...uniqueId, pluginId: 'second' }
       ]
     });
-    expect(deps.pluginPKGFileResolver.parsePluginZipFiles).toHaveBeenCalledWith(
+    expect(deps.pluginPKGFileResolver.forEachPluginZipPkg).toHaveBeenCalledWith(
       expect.objectContaining({
         metaData: expect.objectContaining({ fileName: 'plugins.zip' })
-      })
+      }),
+      expect.any(Function)
     );
     expect(deps.pluginPKGFileResolver.parsePluginPkg).toHaveBeenCalledTimes(2);
     expect(deps.pluginRepo.createPlugin).toHaveBeenNthCalledWith(1, {
@@ -1408,7 +1441,7 @@ describe('makePluginInstallUC', () => {
   it('reports extract failures for downloaded files', async () => {
     const deps = makeDeps({
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn().mockResolvedValue(failureResult(reason('extract failed'))),
+        forEachPluginZipPkg: vi.fn().mockResolvedValue(failureResult(reason('extract failed'))),
         parsePluginPkg: vi.fn()
       }
     });
@@ -1431,7 +1464,12 @@ describe('makePluginInstallUC', () => {
     const entryPkg = fileObject('entry-pkg', 'entry-etag');
     const deps = makeDeps({
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn().mockResolvedValue(successResult([entryPkg])),
+        forEachPluginZipPkg: vi.fn(
+          async (_zipFile: FileObject, onPkgFile: (pkgFile: FileObject) => Promise<void>) => {
+            await onPkgFile(entryPkg);
+            return successResult(undefined);
+          }
+        ),
         parsePluginPkg: vi.fn().mockResolvedValue(failureResult(reason('parse failed')))
       }
     });
@@ -1459,7 +1497,7 @@ describe('makePluginInstallUC', () => {
         })
       },
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn(),
+        forEachPluginZipPkg: vi.fn(),
         parsePluginPkg: vi.fn(async (file: FileObject) => {
           events.push(`parse:${file.metaData.fileName}`);
           return successResult(pluginPkgInfo(plugin({ pluginId: file.metaData.fileName })));
@@ -1506,7 +1544,7 @@ describe('makePluginInstallUC', () => {
   it('reports create and register failures during installation', async () => {
     const deps = makeDeps({
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn(),
+        forEachPluginZipPkg: vi.fn(),
         parsePluginPkg: vi
           .fn()
           .mockResolvedValueOnce(successResult(pluginPkgInfo(plugin({ pluginId: 'create' }))))
@@ -1542,7 +1580,7 @@ describe('makePluginInstallUC', () => {
   it('returns full success after installing runnable and non-runnable plugin packages', async () => {
     const deps = makeDeps({
       pluginPKGFileResolver: {
-        parsePluginZipFiles: vi.fn(),
+        forEachPluginZipPkg: vi.fn(),
         parsePluginPkg: vi
           .fn()
           .mockResolvedValueOnce(successResult(pluginPkgInfo(plugin())))

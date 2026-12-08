@@ -1,5 +1,4 @@
 import { Readable } from 'node:stream';
-import type { ReadableStream } from 'node:stream/web';
 
 import { PluginContract } from '@interface-adapter/contracts/route/plugin.contract';
 import type { Context } from 'hono';
@@ -47,33 +46,93 @@ export const makePluginRoute = (deps: PluginRouteDeps) => {
     return R.empty(c);
   });
 
-  const handleUpload = async (c: Context) => {
-    const pluginUploadUC = makePluginUploadUC(usecaseDeps);
-    const formData = await c.req.formData();
-    const files = formData.getAll('files');
+  const createLazyFileStream = (file: File): Readable => {
+    let pendingFile: File | undefined = file;
+    let started = false;
 
-    if (!files.length) {
-      return R.fail(c, 400, {
-        en: 'file is required',
-        'zh-CN': '没有上传文件'
-      });
+    return new Readable({
+      read() {
+        if (started) return;
+        started = true;
+
+        if (!pendingFile) {
+          this.push(null);
+          return;
+        }
+
+        const current = pendingFile;
+        pendingFile = undefined;
+
+        current
+          .arrayBuffer()
+          .then((arrayBuffer) => {
+            if (this.destroyed) return;
+            if (arrayBuffer.byteLength > 0) {
+              this.push(Buffer.from(arrayBuffer));
+            }
+            this.push(null);
+          })
+          .catch((error) => {
+            if (!this.destroyed) {
+              this.destroy(error instanceof Error ? error : new Error(String(error)));
+            }
+          });
+      },
+      destroy(err, cb) {
+        pendingFile = undefined;
+        cb(err);
+      }
+    });
+  };
+
+  const extractUploadInput = async (c: Context) => {
+    const formData = await c.req.formData();
+    const rawFiles = formData.getAll('files');
+    formData.delete('files');
+
+    if (!rawFiles.length) {
+      return {
+        error: {
+          en: 'file is required',
+          'zh-CN': '没有上传文件'
+        }
+      };
     }
 
-    const invalidFile = files.find((file) => !(file instanceof File));
+    const invalidFile = rawFiles.find((file) => !(file instanceof File));
     if (invalidFile) {
-      return R.fail(c, 400, {
-        en: 'file must be a File instance',
-        'zh-CN': '上传的文件必须是一个 File 实例'
-      });
+      return {
+        error: {
+          en: 'file must be a File instance',
+          'zh-CN': '上传的文件必须是一个 File 实例'
+        }
+      };
     }
 
     const source = String(formData.get('source') ?? 'system');
+    const files: { file: Readable; fileName?: string }[] = [];
+    while (rawFiles.length > 0) {
+      const file = rawFiles.shift() as File;
+      files.push({
+        file: createLazyFileStream(file),
+        fileName: file.name
+      });
+    }
+
+    return { source, files };
+  };
+
+  const handleUpload = async (c: Context) => {
+    const pluginUploadUC = makePluginUploadUC(usecaseDeps);
+    const extracted = await extractUploadInput(c);
+
+    if (extracted.error) {
+      return R.fail(c, 400, extracted.error);
+    }
+
     const [result, err] = await pluginUploadUC({
-      source,
-      files: files.map((file) => ({
-        file: Readable.fromWeb((file as File).stream() as ReadableStream),
-        fileName: (file as File).name
-      }))
+      source: extracted.source,
+      files: extracted.files
     });
 
     if (err) {
@@ -234,7 +293,7 @@ export const makePluginRoute = (deps: PluginRouteDeps) => {
       const [result, err] = await pluginInstallUC({
         urls: body.urls,
         source: body.source,
-        batchDownloadSize: 5
+        batchDownloadSize: 1
       });
 
       if (err) {

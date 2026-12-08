@@ -81,7 +81,7 @@ export const createMemoryFileObjectFromStream = async (
     for await (const chunk of input.file) {
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     }
-    const buffer = Buffer.concat(chunks);
+    const buffer = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
 
     return successResult(
       createMemoryFileObject({

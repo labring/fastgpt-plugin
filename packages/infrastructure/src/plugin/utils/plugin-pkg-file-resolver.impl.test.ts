@@ -4,10 +4,16 @@ import { Readable } from 'node:stream';
 import { BlobWriter, Uint8ArrayReader, ZipWriter } from '@zip.js/zip.js';
 import { describe, expect, it, vi } from 'vitest';
 
+import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
 import type { FileObject } from '@domain/value-objects/file/file-object.vo';
 import { failureResult, successResult } from '@domain/value-objects/result.vo';
 
 import { PluginPKFFileResolver } from './plugin-pkg-file-resolver.impl';
+
+const createResolver = (pluginRepo: Partial<PluginRepoPort> = {}) =>
+  new PluginPKFFileResolver({
+    pluginRepo: pluginRepo as unknown as PluginRepoPort
+  });
 
 const zipBuffer = async (entries: { filename: string; buffer: Buffer }[]) => {
   const writer = new ZipWriter(new BlobWriter('application/zip'));
@@ -67,11 +73,9 @@ const fileObject = (fileName: string, buffer: Buffer) =>
 describe('PluginPKFFileResolver.parsePluginPkg', () => {
   it('preserves the legacy single README file in memory without touching local disk', async () => {
     const pkg = await createPkgBuffer([{ filename: 'README.md', content: 'Legacy README' }]);
-    const resolver = new PluginPKFFileResolver({
-      pluginRepo: {
-        getPluginFileAccessURL: vi.fn().mockResolvedValue(successResult('https://example.com/readme'))
-      }
-    } as never);
+    const resolver = createResolver({
+      getPluginFileAccessURL: vi.fn().mockResolvedValue(successResult('https://example.com/readme'))
+    });
 
     const [parsed, err] = await resolver.parsePluginPkg(fileObject('tool.pkg', pkg), false);
 
@@ -92,11 +96,9 @@ describe('PluginPKFFileResolver.parsePluginPkg', () => {
       { filename: 'README.zh-CN.md', content: '简体中文 README' },
       { filename: 'README.zh-Hant.md', content: '繁體中文 README' }
     ]);
-    const resolver = new PluginPKFFileResolver({
-      pluginRepo: {
-        getPluginFileAccessURL: vi.fn().mockResolvedValue(successResult('https://example.com/readme'))
-      }
-    } as never);
+    const resolver = createResolver({
+      getPluginFileAccessURL: vi.fn().mockResolvedValue(successResult('https://example.com/readme'))
+    });
 
     const [parsed, err] = await resolver.parsePluginPkg(fileObject('tool.pkg', pkg), false);
 
@@ -115,9 +117,7 @@ describe('PluginPKFFileResolver.parsePluginPkg', () => {
 
   it('keeps the no-README result shape for older packages', async () => {
     const pkg = await createPkgBuffer();
-    const resolver = new PluginPKFFileResolver({
-      pluginRepo: {}
-    } as never);
+    const resolver = createResolver();
 
     const [parsed, err] = await resolver.parsePluginPkg(fileObject('tool.pkg', pkg), false);
 
@@ -135,9 +135,7 @@ describe('PluginPKFFileResolver.parsePluginPkg', () => {
         return Promise.resolve(failureResult({ en: 'read failed', 'zh-CN': '读取失败' }));
       }
     } as FileObject;
-    const resolver = new PluginPKFFileResolver({
-      pluginRepo: {}
-    } as never);
+    const resolver = createResolver();
 
     const [parsed, err] = await resolver.parsePluginPkg(failingPkgFile, false);
 
@@ -146,8 +144,8 @@ describe('PluginPKFFileResolver.parsePluginPkg', () => {
   });
 });
 
-describe('PluginPKFFileResolver.parsePluginZipFiles', () => {
-  it('rejects zip packages that contain non-pkg files', async () => {
+describe('PluginPKFFileResolver.forEachPluginZipPkg', () => {
+  it('rejects zip packages that contain non-pkg files before invoking callback', async () => {
     const toolPkg = await fixturePkgBuffer();
     const bundle = await zipBuffer([
       {
@@ -159,16 +157,16 @@ describe('PluginPKFFileResolver.parsePluginZipFiles', () => {
         buffer: Buffer.from('demo')
       }
     ]);
-    const resolver = new PluginPKFFileResolver({
-      pluginRepo: {}
-    } as never);
+    const resolver = createResolver();
+    const onPkgFile = vi.fn();
 
-    const [, err] = await resolver.parsePluginZipFiles(fileObject('bundle.zip', bundle));
+    const [, err] = await resolver.forEachPluginZipPkg(fileObject('bundle.zip', bundle), onPkgFile);
 
     expect(err?.reason.en).toBe('Zip package must contain only .pkg files');
+    expect(onPkgFile).not.toHaveBeenCalled();
   });
 
-  it('extracts pkg files from a zip package into in-memory FileObjects', async () => {
+  it('extracts and streams pkg files from a zip package one entry at a time', async () => {
     const firstPkg = await fixturePkgBuffer();
     const secondPkg = await createPkgBuffer([], `export const large = "${'x'.repeat(256 * 1024)}";\n`);
     const bundle = await zipBuffer([
@@ -181,30 +179,32 @@ describe('PluginPKFFileResolver.parsePluginZipFiles', () => {
         buffer: secondPkg
       }
     ]);
-    const resolver = new PluginPKFFileResolver({
-      pluginRepo: {}
-    } as never);
+    const resolver = createResolver();
+    const seen: { metaData: FileObject['metaData']; buffer: Buffer }[] = [];
 
-    const [files, err] = await resolver.parsePluginZipFiles(fileObject('bundle.zip', bundle));
+    const [, err] = await resolver.forEachPluginZipPkg(
+      fileObject('bundle.zip', bundle),
+      async (pkgFile) => {
+        const [buf] = await pkgFile.fileBuffer;
+        seen.push({ metaData: pkgFile.metaData, buffer: buf! });
+      }
+    );
 
     expect(err).toBeNull();
-    expect(files).toHaveLength(2);
-    expect(files?.[0]?.metaData).toMatchObject({
+    expect(seen).toHaveLength(2);
+    expect(seen[0]?.metaData).toMatchObject({
       fileName: 'first.pkg',
       contentType: 'application/zip',
       size: firstPkg.length
     });
-    expect(files?.[1]?.metaData).toMatchObject({
+    expect(seen[1]?.metaData).toMatchObject({
       fileName: 'nested/second.pkg',
       contentType: 'application/zip',
       size: secondPkg.length
     });
-    expect(files?.[0]?.metaData.fileKey).not.toBe(files?.[1]?.metaData.fileKey);
-
-    const [firstBuf] = await files![0]!.fileBuffer;
-    const [secondBuf] = await files![1]!.fileBuffer;
-    expect(firstBuf?.equals(firstPkg)).toBe(true);
-    expect(secondBuf?.equals(secondPkg)).toBe(true);
+    expect(seen[0]?.metaData.fileKey).not.toBe(seen[1]?.metaData.fileKey);
+    expect(seen[0]?.buffer.equals(firstPkg)).toBe(true);
+    expect(seen[1]?.buffer.equals(secondPkg)).toBe(true);
   });
 
   it('returns failure when reading the uploaded zip buffer fails', async () => {
@@ -214,27 +214,26 @@ describe('PluginPKFFileResolver.parsePluginZipFiles', () => {
         return Promise.resolve(failureResult({ en: 'read failed', 'zh-CN': '读取失败' }));
       }
     } as FileObject;
-    const resolver = new PluginPKFFileResolver({
-      pluginRepo: {}
-    } as never);
+    const resolver = createResolver();
+    const onPkgFile = vi.fn();
 
-    const [files, err] = await resolver.parsePluginZipFiles(failingZipFile);
+    const [, err] = await resolver.forEachPluginZipPkg(failingZipFile, onPkgFile);
 
-    expect(files).toBeNull();
     expect(err?.reason.en).toBe('Failed to read uploaded zip package');
+    expect(onPkgFile).not.toHaveBeenCalled();
   });
 
   it('returns failure when the zip package itself is corrupt', async () => {
-    const resolver = new PluginPKFFileResolver({
-      pluginRepo: {}
-    } as never);
+    const resolver = createResolver();
+    const onPkgFile = vi.fn();
 
-    const [files, err] = await resolver.parsePluginZipFiles(
-      fileObject('broken.zip', Buffer.from('not-a-valid-zip'))
+    const [, err] = await resolver.forEachPluginZipPkg(
+      fileObject('broken.zip', Buffer.from('not-a-valid-zip')),
+      onPkgFile
     );
 
-    expect(files).toBeNull();
     expect(err?.reason.en).toBe('Failed to parse zip package');
+    expect(onPkgFile).not.toHaveBeenCalled();
   });
 
   it('rejects a .pkg entry inside a zip whose content is not a valid zip archive', async () => {
@@ -244,14 +243,13 @@ describe('PluginPKFFileResolver.parsePluginZipFiles', () => {
         buffer: Buffer.from('plain text masquerading as pkg')
       }
     ]);
-    const resolver = new PluginPKFFileResolver({
-      pluginRepo: {}
-    } as never);
+    const resolver = createResolver();
+    const onPkgFile = vi.fn();
 
-    const [files, err] = await resolver.parsePluginZipFiles(fileObject('bundle.zip', bundle));
+    const [, err] = await resolver.forEachPluginZipPkg(fileObject('bundle.zip', bundle), onPkgFile);
 
-    expect(files).toBeNull();
     expect(err?.reason.en).toBe('Invalid pkg file in zip package: fake.pkg');
+    expect(onPkgFile).not.toHaveBeenCalled();
   });
 
   it('returns failure when extracting a corrupt .pkg entry from a zip fails', async () => {
@@ -271,13 +269,15 @@ describe('PluginPKFFileResolver.parsePluginZipFiles', () => {
       tampered[dataOffset + i] = (tampered[dataOffset + i]! ^ 0xff) & 0xff;
     }
 
-    const resolver = new PluginPKFFileResolver({
-      pluginRepo: {}
-    } as never);
+    const resolver = createResolver();
+    const onPkgFile = vi.fn();
 
-    const [files, err] = await resolver.parsePluginZipFiles(fileObject('bundle.zip', tampered));
+    const [, err] = await resolver.forEachPluginZipPkg(
+      fileObject('bundle.zip', tampered),
+      onPkgFile
+    );
 
-    expect(files).toBeNull();
     expect(err?.reason.en).toBe('Failed to read pkg file in zip package: corrupt.pkg');
+    expect(onPkgFile).not.toHaveBeenCalled();
   });
 });

@@ -97,21 +97,41 @@ const openZipReader = (input: Buffer | Readable): ZipReader<unknown> => {
   return new ZipReader(Readable.toWeb(input) as globalThis.ReadableStream<Uint8Array>);
 };
 
+const toPkgBufferEntry = (entry: {
+  filename: string;
+  directory: boolean;
+  getData?: (writer: Uint8ArrayWriter) => Promise<Uint8Array>;
+}): PkgBufferEntry => {
+  const getData =
+    !entry.directory && typeof entry.getData === 'function' ? entry.getData.bind(entry) : undefined;
+
+  return {
+    filename: entry.filename,
+    directory: entry.directory,
+    getBuffer: getData ? async () => toBuffer(await getData(new Uint8ArrayWriter())) : undefined
+  };
+};
+
+export const withZipEntries = async <T>(
+  input: Buffer | Readable,
+  callback: (entries: PkgBufferEntry[]) => Promise<T>
+): Promise<T> => {
+  const zipReader = openZipReader(input);
+
+  try {
+    const entries = await zipReader.getEntries();
+    return await callback(entries.map(toPkgBufferEntry));
+  } finally {
+    await zipReader.close().catch(() => {});
+  }
+};
+
 export async function* iterZipEntries(input: Buffer | Readable): AsyncGenerator<PkgBufferEntry> {
   const zipReader = openZipReader(input);
 
   try {
     for await (const entry of zipReader.getEntriesGenerator()) {
-      const getData =
-        !entry.directory && 'getData' in entry && typeof entry.getData === 'function'
-          ? entry.getData.bind(entry)
-          : undefined;
-
-      yield {
-        filename: entry.filename,
-        directory: entry.directory,
-        getBuffer: getData ? async () => toBuffer(await getData(new Uint8ArrayWriter())) : undefined
-      };
+      yield toPkgBufferEntry(entry);
     }
   } finally {
     await zipReader.close().catch(() => {});

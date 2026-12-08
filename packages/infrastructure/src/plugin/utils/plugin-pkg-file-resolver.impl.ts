@@ -11,7 +11,7 @@ import { I18nLangSchema } from '@domain/value-objects/i18n-string.vo';
 import type { PluginSourceType } from '@domain/value-objects/plugin.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 
-import { iterZipEntries } from './pkg';
+import { withZipEntries } from './pkg';
 import { type ParsedPkgFile, parsePkg } from './pkg-parser';
 
 export type PluginFileResolverDeps = {
@@ -29,7 +29,10 @@ export class PluginPKFFileResolver implements PluginPKGFilePort {
     });
   }
 
-  async parsePluginZipFiles(zipFile: FileObject): Promise<Result<FileObject[]>> {
+  async forEachPluginZipPkg(
+    zipFile: FileObject,
+    onPkgFile: (pkgFile: FileObject) => Promise<void>
+  ): Promise<Result<void>> {
     const [buffer, bufferErr] = await zipFile.fileBuffer;
 
     if (bufferErr) {
@@ -43,69 +46,58 @@ export class PluginPKFFileResolver implements PluginPKGFilePort {
     }
 
     try {
-      let fileCount = 0;
+      return await withZipEntries(buffer, async (entries) => {
+        const fileEntries = entries.filter((entry) => !entry.directory);
+        const hasInvalidFile = fileEntries.some(
+          (entry) => !entry.filename.toLowerCase().endsWith('.pkg')
+        );
 
-      for await (const entry of iterZipEntries(buffer)) {
-        if (entry.directory) continue;
-        fileCount += 1;
-
-        if (!entry.filename.toLowerCase().endsWith('.pkg')) {
+        if (fileEntries.length === 0 || hasInvalidFile) {
           return failureResult({
             en: 'Zip package must contain only .pkg files',
             'zh-CN': 'zip 包内只能包含 .pkg 文件'
           });
         }
-      }
 
-      if (fileCount === 0) {
-        return failureResult({
-          en: 'Zip package must contain only .pkg files',
-          'zh-CN': 'zip 包内只能包含 .pkg 文件'
-        });
-      }
+        for (const entry of fileEntries) {
+          if (!entry.getBuffer) {
+            return failureResult({
+              en: `Missing file stream in zip package: ${entry.filename}`,
+              'zh-CN': `zip 包内文件流缺失: ${entry.filename}`
+            });
+          }
 
-      const pkgFiles: FileObject[] = [];
+          let entryBuffer: Buffer;
+          try {
+            entryBuffer = await entry.getBuffer();
+          } catch (entryErr) {
+            return failureResult(
+              {
+                en: `Failed to read pkg file in zip package: ${entry.filename}`,
+                'zh-CN': `读取 zip 包内 pkg 文件失败: ${entry.filename}`
+              },
+              entryErr
+            );
+          }
 
-      for await (const entry of iterZipEntries(buffer)) {
-        if (entry.directory) continue;
+          if (detectMimeTypeFromContent(entryBuffer) !== 'application/zip') {
+            return failureResult({
+              en: `Invalid pkg file in zip package: ${entry.filename}`,
+              'zh-CN': `zip 包内 pkg 文件无效: ${entry.filename}`
+            });
+          }
 
-        if (!entry.getBuffer) {
-          return failureResult({
-            en: `Missing file stream in zip package: ${entry.filename}`,
-            'zh-CN': `zip 包内文件流缺失: ${entry.filename}`
-          });
-        }
-
-        let entryBuffer: Buffer;
-        try {
-          entryBuffer = await entry.getBuffer();
-        } catch (entryErr) {
-          return failureResult(
-            {
-              en: `Failed to read pkg file in zip package: ${entry.filename}`,
-              'zh-CN': `读取 zip 包内 pkg 文件失败: ${entry.filename}`
-            },
-            entryErr
-          );
-        }
-
-        if (detectMimeTypeFromContent(entryBuffer) !== 'application/zip') {
-          return failureResult({
-            en: `Invalid pkg file in zip package: ${entry.filename}`,
-            'zh-CN': `zip 包内 pkg 文件无效: ${entry.filename}`
-          });
-        }
-
-        pkgFiles.push(
-          createMemoryFileObject({
+          const pkgFile = createMemoryFileObject({
             file: entryBuffer,
             fileName: entry.filename,
             contentType: 'application/zip'
-          })
-        );
-      }
+          });
 
-      return successResult(pkgFiles);
+          await onPkgFile(pkgFile);
+        }
+
+        return successResult(undefined);
+      });
     } catch (error) {
       return failureResult(
         {
