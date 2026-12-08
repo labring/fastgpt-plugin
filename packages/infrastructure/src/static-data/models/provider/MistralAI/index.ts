@@ -5,14 +5,28 @@ const models: ProviderConfigType = {
   list: [
     {
       type: ModelTypeEnum.llm,
+      model: 'zai-glm-5-4',
+      maxContext: 1000000,
+      maxTokens: 128000,
+      quoteMaxToken: 872000,
+      maxTemperature: 1.2,
+      vision: true,
+      reasoning: true,
+      reasoningEffort: false,
+      responseFormatList: ['text', 'json_object', 'json_schema'],
+      toolChoice: true
+    },
+    {
+      type: ModelTypeEnum.llm,
       model: 'zai-glm-5-3-flash',
       maxContext: 1000000,
       maxTokens: 128000,
       quoteMaxToken: 900000,
       maxTemperature: 1.2,
       vision: true,
-      reasoning: false,
-      reasoningEffort: false,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['low', 'high'],
       toolChoice: true
     },
     {
@@ -23,8 +37,9 @@ const models: ProviderConfigType = {
       quoteMaxToken: 900000,
       maxTemperature: 1.2,
       vision: false,
-      reasoning: false,
-      reasoningEffort: false,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['low', 'high'],
       toolChoice: true
     },
     {

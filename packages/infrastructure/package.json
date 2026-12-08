@@ -18,7 +18,7 @@
     "hono": "^4.13.16",
     "ioredis": "^5.9.2",
     "json5": "^2.2.3",
-    "mongoose": "8",
+    "mongoose": "^8.24.12",
     "undici": "^7.29.1",
     "zod": "catalog:"
   },

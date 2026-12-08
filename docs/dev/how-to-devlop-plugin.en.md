@@ -63,7 +63,8 @@ Clarify these items before coding:
 | Outputs | Type, meaning, and downstream usage for each field. |
 | Secrets | API Key, Base URL, username/password, and similar values, described through `secretSchema`. |
 | External API | Request method, auth method, timeout, rate limit, error response, and test account. |
-| File capability | Whether file upload is needed. Use `ctx.invoke.uploadFile()` when uploading. |
+| File capability | Whether file upload is needed. Use `ctx.invoke.uploadFile()` and declare `file-upload:allow`. |
+| Model invocation | Whether the tool calls FastGPT platform models. Declare a single model input with `Model`, add `model:invoke` to `manifest.permission`, and call via `ctx.invoke.createModelClient()`. |
 | Streaming output | Whether intermediate progress should be shown to the user. Use `ctx.streamResponse()` for streaming output. |
 | Test cases | Include at least success, invalid parameters, auth failure, and upstream failure. |
 
@@ -241,7 +242,8 @@ Core rules:
 - Define input, output, and secret fields with `defineInputSchema()`, `defineOutputSchema()`, and `defineSecretSchema()`. Each field's `type` is a Zod schema, and its required `title` includes `en` and `zh-CN`; optional `description` is localized UI and tool-description text. Input fields support optional boolean `isToolParam`; secret fields require boolean `isSecret`.
 - Advanced metadata can use Zod `.meta()` directly. Low-level `SecretSchemaMetaType` remains available when authoring `z.object()` schemas manually.
 - Convert external API errors into actionable messages and avoid exposing secrets, tokens, or complete sensitive responses.
-- Use `ctx.invoke.uploadFile()` when host file upload is needed, and prefer preserving the returned `err`.
+- Use `ctx.invoke.uploadFile()` with `file-upload:allow` in `manifest.permission` when host file upload is needed, and prefer preserving the returned `err`.
+- To invoke FastGPT platform models from a tool, declare `model:invoke` in `manifest.permission`, declare a single model input with `Model` (`format: 'modelId'`, recommended `isToolParam: false`), and call `chat.completions.create()` on the standard official `OpenAI` SDK client returned by `ctx.invoke.createModelClient()` (passing `input.model` as `model`; FastGPT handles authorization and transparent billing).
 - Use `ctx.streamResponse()` when progress should be shown to users.
 
 For tool suites, use `defineToolSet()`. Put shared information in the top-level `manifest` and `secretSchema`, and declare each child tool's independent `id`, name, description, and handler in `children`.
@@ -299,6 +301,7 @@ pnpx @fastgpt-plugin/cli debug . --run --input-file input.json --secrets-file se
 Local debug boundaries:
 
 - `ctx.invoke.uploadFile()` uses a local mock implementation and defaults to `.fastgpt-plugin-debug/uploads`.
+- Host capabilities that rely on real FastGPT authorization and billing (such as `ctx.invoke.createModelClient()`) are not mocked in local `cli debug`; use remote debugging (`pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev`) connected to a FastGPT test environment with `model:invoke` support (pure debug calls without a `usageId` do not create billing records; verify billing through a workflow/conversation with usage tracking or after installing the `.pkg` package).
 - Local debug does not simulate the production child-process pool, real Node.js IPC, network environment, server timeout, or queue scheduling.
 - Reverse host invocation is suitable only for validating plugin-side parameters and error handling.
 - Before listing official plugins, still manually install plugins in a test environment and complete end-to-end testing.
@@ -342,6 +345,7 @@ Before submitting, confirm:
 - `inputSchema` covers all user inputs and includes required type and range constraints.
 - `outputSchema` matches handler return values.
 - `secretSchema` covers all secret configuration and sensitive fields set `isSecret: true`.
+- `manifest.permission` declares only the minimum required capabilities: `file-upload:allow` for file uploads and `model:invoke` (paired with a `Model` / `format: 'modelId'` input field) for reverse model invocation.
 - External API success, failure, empty response, timeout, and auth failure are handled.
 - Error messages help locate issues and do not leak secrets or sensitive responses.
 - `pnpm run test` passes, or the reason it cannot be tested is documented.

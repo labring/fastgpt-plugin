@@ -63,7 +63,8 @@ FastGPT Marketplace 是插件分发渠道，用于集中展示和分发官方及
 | 输出 | 每个字段的类型、含义和下游使用方式。 |
 | 密钥 | API Key、Base URL、账号密码等，通过 `secretSchema` 描述。 |
 | 外部 API | 请求方式、鉴权方式、超时、限流、错误响应和测试账号。 |
-| 文件能力 | 是否需要上传文件，上传时使用 `ctx.invoke.uploadFile()`。 |
+| 文件能力 | 是否需要上传文件，上传时使用 `ctx.invoke.uploadFile()` 并声明 `file-upload:allow` 权限。 |
+| 模型调用 | 是否需要反向调用 FastGPT 平台模型；需要时用 `Model` 声明单个模型入参、声明 `model:invoke` 权限，并通过 `ctx.invoke.createModelClient()` 调用。 |
 | 流式输出 | 是否需要向用户展示中间进度，流式输出使用 `ctx.streamResponse()`。 |
 | 测试样例 | 至少包含成功路径、参数错误、鉴权失败和上游失败。 |
 
@@ -241,7 +242,8 @@ const outputSchema = defineOutputSchema({
 - 输入、输出和密钥字段优先分别使用 `defineInputSchema()`、`defineOutputSchema()` 和 `defineSecretSchema()`，其字段 `type` 为 Zod schema，`title` 必填且包含 `en` 与 `zh-CN`；可选 `description` 为本地化 UI 与工具说明。输入支持可选 boolean `isToolParam`；密钥字段必须包含 boolean `isSecret`。
 - 高级 metadata 可直接通过 Zod `.meta()` 设置；手写 `z.object()` 密钥时使用 `SecretSchemaMetaType`。
 - 外部 API 错误需要转成可定位的错误信息，同时避免输出密钥、令牌和完整敏感响应。
-- 需要调用宿主文件上传能力时，使用 `ctx.invoke.uploadFile()`，并优先保留返回的 `err`。
+- 需要调用宿主文件上传能力时，使用 `ctx.invoke.uploadFile()` 并在 `manifest.permission` 中声明 `file-upload:allow`，优先保留返回的 `err`。
+- 需要反向调用 FastGPT 平台模型时，在 `manifest.permission` 中声明 `model:invoke`，在 `inputSchema` 中使用 SDK 导出的 `Model`（`format: 'modelId'`）声明单个模型入参（建议设置 `isToolParam: false`），并通过 `ctx.invoke.createModelClient()` 创建标准官方 `OpenAI` SDK 客户端调用 `chat.completions.create()`（`model` 传入 `input.model`，由平台自动鉴权与透明计费）。
 - 需要向用户展示进度时，使用 `ctx.streamResponse()`。
 
 工具集使用 `defineToolSet()`，把共用信息放在顶层 `manifest` 和 `secretSchema`，每个子工具在 `children` 中声明独立 `id`、名称、描述和 handler。
@@ -299,6 +301,7 @@ pnpx @fastgpt-plugin/cli debug . --run --input-file input.json --secrets-file se
 本地 debug 的边界：
 
 - `ctx.invoke.uploadFile()` 使用本地虚拟实现，默认输出到 `.fastgpt-plugin-debug/uploads`。
+- `ctx.invoke.createModelClient()` 等依赖 FastGPT 平台鉴权与计费的宿主能力不在本地模拟环境提供虚拟实现；验证模型反向调用时，请使用 `pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev` 远程联调连接支持 `model:invoke` 的 FastGPT 测试环境（无 `usageId` 的纯调试调用不产生账单，验证计费需走带用量记录的工作流/对话路径或安装插件后测试）。
 - 本地 debug 不模拟生产子进程池、真实 Node.js IPC、网络环境、服务端超时和队列调度。
 - 反向调用宿主能力只适合验证插件侧调用参数和错误处理。
 - 上架官方插件前仍需在测试环境中手动安装插件并完成端到端测试。
@@ -342,6 +345,7 @@ pnpx @fastgpt-plugin/cli pack --entry packages/tools/my-tool --dist ./dist --out
 - `inputSchema` 覆盖所有用户输入，并有必要的类型和范围约束。
 - `outputSchema` 与 handler 返回值一致。
 - `secretSchema` 覆盖全部密钥配置，敏感字段设置 `isSecret: true`。
+- `manifest.permission` 按最小权限声明：上传文件声明 `file-upload:allow`，模型反向调用声明 `model:invoke` 并使用 `Model`（`format: 'modelId'`）定义模型入参。
 - 外部 API 的成功、失败、空响应、超时和鉴权失败都有处理。
 - 错误信息可定位问题，并且不会泄露密钥或敏感响应。
 - `pnpm run test` 通过，或明确说明无法测试的原因。

@@ -15,6 +15,7 @@ import { PluginStreamMessageSchema, type PluginStreamMessageType } from '@domain
 import { successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { SystemVarSchema, type SystemVarType } from '@domain/value-objects/system-var.vo';
+import { PluginChannelHostMethod } from '@infrastructure/plugin/plugin-runtime/ports/channel';
 import { bindAbortListener } from '@shared/utils/abort';
 
 import {
@@ -160,8 +161,10 @@ export async function runDebugPlugin({
   input,
   secrets,
   systemVar,
+  requestId,
   traceId,
-  signal
+  signal,
+  onStreamMessage
 }: {
   runtime: LocalDebugRuntime;
   snapshot: DebugPluginSnapshot;
@@ -170,8 +173,10 @@ export async function runDebugPlugin({
   input: Record<string, unknown>;
   secrets?: Record<string, unknown>;
   systemVar?: Partial<SystemVarType>;
+  requestId?: string;
   traceId?: string;
   signal?: AbortSignal;
+  onStreamMessage?: (message: PluginStreamMessageType) => void | Promise<void>;
 }): Promise<DebugPluginRunResult> {
   const targetTool = snapshot.type === 'tool' ? pickTargetTool(snapshot, toolId) : undefined;
   const mergedSystemVar = createDebugSystemVar(snapshot, targetTool?.id ?? '', systemVar);
@@ -191,47 +196,81 @@ export async function runDebugPlugin({
     return createEmptyResult();
   }
 
-  const response = await runtime.invokePlugin<
-    {
-      input: Record<string, unknown>;
-      systemVar: SystemVarType;
-      childId?: string;
-      secrets?: Record<string, unknown>;
-    },
-    void,
-    never,
-    PluginStreamMessageType
-  >(
-    resolvedEventName,
-    {
-      input,
-      systemVar: mergedSystemVar,
-      ...(snapshot.isToolSet && targetTool ? { childId: targetTool.id } : {}),
-      ...(secrets ? { secrets } : {})
-    },
-    {
-      traceId: traceId ?? randomUUID()
+  const resolvedRequestId = requestId ?? randomUUID();
+  const resolvedTraceId = traceId ?? randomUUID();
+  let cancelNotified = false;
+  let activeOutputStream: StreamData<PluginStreamMessageType> | undefined;
+
+  const notifyCancel = () => {
+    if (cancelNotified) {
+      return;
     }
-  );
-
-  if (!response.output) {
-    throw new Error('调试运行未返回输出流。');
-  }
-
-  const streamMessages: PluginStreamMessageType[] = [];
-  let finalResponse: Record<string, unknown> | undefined;
-  let finalError: string | undefined;
-
-  if (signal?.aborted) {
-    response.output.stream.close();
-    return createEmptyResult();
-  }
+    cancelNotified = true;
+    if (typeof runtime.hostChannel?.notify === 'function') {
+      const reason =
+        signal?.reason instanceof Error
+          ? signal.reason.message
+          : signal?.reason !== undefined
+            ? String(signal.reason)
+            : undefined;
+      void runtime.hostChannel
+        .notify(
+          PluginChannelHostMethod.cancel,
+          {
+            requestId: resolvedRequestId,
+            ...(reason !== undefined ? { reason } : {})
+          },
+          { traceId: resolvedTraceId }
+        )
+        .catch(() => {});
+    }
+  };
 
   const cleanupAbort = bindAbortListener(signal, () => {
-    response.output?.stream.close();
+    notifyCancel();
+    activeOutputStream?.close();
   });
 
   try {
+    const response = await runtime.invokePlugin<
+      {
+        input: Record<string, unknown>;
+        systemVar: SystemVarType;
+        childId?: string;
+        secrets?: Record<string, unknown>;
+      },
+      void,
+      never,
+      PluginStreamMessageType
+    >(
+      resolvedEventName,
+      {
+        input,
+        systemVar: mergedSystemVar,
+        ...(snapshot.isToolSet && targetTool ? { childId: targetTool.id } : {}),
+        ...(secrets ? { secrets } : {})
+      },
+      {
+        id: resolvedRequestId,
+        traceId: resolvedTraceId
+      }
+    );
+
+    if (!response.output) {
+      throw new Error('调试运行未返回输出流。');
+    }
+
+    activeOutputStream = response.output.stream;
+    const streamMessages: PluginStreamMessageType[] = [];
+    let finalResponse: Record<string, unknown> | undefined;
+    let finalError: string | undefined;
+
+    if (signal?.aborted) {
+      notifyCancel();
+      response.output.stream.close();
+      return createEmptyResult();
+    }
+
     await response.output.stream.consume(async (chunk) => {
       if (signal?.aborted) {
         return;
@@ -246,17 +285,19 @@ export async function runDebugPlugin({
       if (parsed.type === 'error') {
         finalError = parsed.data;
       }
+
+      await onStreamMessage?.(parsed);
     });
+
+    return {
+      systemVar: mergedSystemVar,
+      response: finalResponse,
+      error: finalError,
+      streamMessages
+    };
   } finally {
     cleanupAbort();
   }
-
-  return {
-    systemVar: mergedSystemVar,
-    response: finalResponse,
-    error: finalError,
-    streamMessages
-  };
 }
 
 export function createDebugSystemVar(

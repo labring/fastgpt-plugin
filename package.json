@@ -28,7 +28,7 @@
     "@eslint/json": "^1.2.0",
     "@inquirer/prompts": "^7.5.3",
     "@types/node": "^25.5.0",
-    "@vitest/coverage-v8": "4.1.11",
+    "@vitest/coverage-v8": "4.1.12",
     "chalk": "^5.4.1",
     "date-fns": "^4.1.0",
     "eslint": "^9.24.0",
@@ -37,9 +37,9 @@
     "husky": "^8.0.3",
     "json5": "^2.2.3",
     "lint-staged": "^16.4.0",
-    "tsx": "^4.19.2",
-    "typescript-eslint": "^8.29.1",
-    "vitest": "4.1.11"
+    "tsx": "^4.23.15",
+    "typescript-eslint": "^8.75.0",
+    "vitest": "4.1.12"
   },
   "peerDependencies": {
     "typescript": "catalog:",
@@ -54,10 +54,10 @@
       "@opentelemetry/core": "2.8.0",
       "@opentelemetry/otlp-transformer>protobufjs": "7.6.5",
       "@scalar/types>nanoid": "5.1.16",
-      "fast-uri": "3.1.5",
-      "js-yaml": "4.3.1",
-      "minimatch@10>brace-expansion": "5.0.9",
-      "minimatch@3>brace-expansion": "1.1.18",
+      "fast-uri": "^3.1.9",
+      "js-yaml": "^4.3.2",
+      "minimatch@10>brace-expansion": "^5.0.12",
+      "minimatch@3>brace-expansion": "^1.1.21",
       "minimatch@9>brace-expansion": "2.1.4"
     }
   },

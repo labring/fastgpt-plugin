@@ -17,6 +17,17 @@ describe('invoke-permission', () => {
     expect(getInvokeMethodPermission('chatCompletion')).toBe('model:invoke');
   });
 
+  it('maps dataset.search to dataset:read permission', () => {
+    expect(PluginPermissionEnumSchema.safeParse('dataset:read')).toEqual({
+      success: true,
+      data: 'dataset:read'
+    });
+    expect(InvokeMethodPermission[InvokeMethodEnum['dataset.search']]).toBe(
+      PluginPermissionEnum['dataset:read']
+    );
+    expect(getInvokeMethodPermission('dataset.search')).toBe('dataset:read');
+  });
+
   it('maps existing invoke methods to their required permissions and rejects unknown methods', () => {
     expect(getInvokeMethodPermission('uploadFile')).toBe('file-upload:allow');
     expect(getInvokeMethodPermission('userInfo')).toBe('userInfo:read');

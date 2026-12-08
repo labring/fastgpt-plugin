@@ -1,21 +1,28 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const originalEnv = process.env;
-const otelMetricsMock = vi.hoisted(() => ({
-  configureMetrics: vi.fn(async () => {}),
-  disposeMetrics: vi.fn(async () => {}),
-  getMeter: vi.fn(() => ({
+const { createMockMeter, otelMetricsMock } = vi.hoisted(() => {
+  const createMockMeter = (counterAdd = vi.fn(), histogramRecord = vi.fn()) => ({
     createCounter: vi.fn(() => ({
-      add: vi.fn()
+      add: counterAdd
     })),
     createHistogram: vi.fn(() => ({
-      record: vi.fn()
+      record: histogramRecord
     })),
     createObservableGauge: vi.fn(() => ({
       addCallback: vi.fn()
     }))
-  }))
-}));
+  });
+
+  return {
+    createMockMeter,
+    otelMetricsMock: {
+      configureMetrics: vi.fn(async () => {}),
+      disposeMetrics: vi.fn(async () => {}),
+      getMeter: vi.fn(() => createMockMeter())
+    }
+  };
+});
 
 vi.mock('@fastgpt-sdk/otel/metrics', () => otelMetricsMock);
 
@@ -30,6 +37,8 @@ function resetEnv() {
 }
 
 describe('metrics facade', () => {
+  const baseAttributes = { runtimeMode: 'localPool', pluginId: 'plugin-a' } as const;
+
   beforeEach(() => {
     vi.resetModules();
     resetEnv();
@@ -204,5 +213,91 @@ describe('metrics facade', () => {
 
     await shutdownError;
     vi.useRealTimers();
+  });
+
+  it('forwards calls from a pre-captured recorder after configureMetrics and reverts to noop after destroyMetrics', async () => {
+    process.env.METRICS_ENABLE_OTEL = 'true';
+
+    const counterAdd = vi.fn();
+    const histogramRecord = vi.fn();
+    otelMetricsMock.getMeter.mockReturnValueOnce(createMockMeter(counterAdd, histogramRecord));
+
+    const metrics = await import('./index');
+    const recorder = metrics.getRuntimeMetrics();
+    const recordAllEvents = () => {
+      recorder.recordInvocationStarted(baseAttributes);
+      recorder.recordInvocationCompleted({
+        ...baseAttributes,
+        durationMs: 42
+      });
+      recorder.recordInvocationFailed({
+        ...baseAttributes,
+        failureKind: 'unknown'
+      });
+      recorder.recordPodCrash(baseAttributes);
+      recorder.recordPodStartup({
+        ...baseAttributes,
+        outcome: 'success'
+      });
+    };
+
+    recordAllEvents();
+    expect(counterAdd).not.toHaveBeenCalled();
+    expect(histogramRecord).not.toHaveBeenCalled();
+
+    await metrics.configureMetrics();
+    expect(metrics.getRuntimeMetrics()).toBe(recorder);
+
+    recordAllEvents();
+
+    expect(counterAdd).toHaveBeenCalledTimes(4);
+    expect(histogramRecord).toHaveBeenCalledTimes(1);
+    expect(histogramRecord).toHaveBeenCalledWith(42, {
+      'runtime.mode': 'localPool',
+      'plugin.id': 'plugin-a'
+    });
+
+    counterAdd.mockClear();
+    histogramRecord.mockClear();
+
+    await metrics.destroyMetrics();
+
+    recordAllEvents();
+
+    expect(counterAdd).not.toHaveBeenCalled();
+    expect(histogramRecord).not.toHaveBeenCalled();
+  });
+
+  it('delegates to test recorder set via __setRuntimeMetricsRecorderForTest for pre-captured and newly-fetched references', async () => {
+    const metrics = await import('./index');
+    const preCaptured = metrics.getRuntimeMetrics();
+    const testRecorder = {
+      recordInvocationStarted: vi.fn(),
+      recordInvocationCompleted: vi.fn(),
+      recordInvocationFailed: vi.fn(),
+      recordPodCrash: vi.fn(),
+      recordPodStartup: vi.fn()
+    };
+
+    const restore = metrics.__setRuntimeMetricsRecorderForTest(testRecorder);
+    const newlyFetched = metrics.getRuntimeMetrics();
+    const recordEvents = () => {
+      preCaptured.recordInvocationStarted(baseAttributes);
+      newlyFetched.recordPodCrash(baseAttributes);
+    };
+
+    recordEvents();
+
+    expect(testRecorder.recordInvocationStarted).toHaveBeenCalledTimes(1);
+    expect(testRecorder.recordPodCrash).toHaveBeenCalledTimes(1);
+
+    restore();
+    testRecorder.recordInvocationStarted.mockClear();
+    testRecorder.recordPodCrash.mockClear();
+
+    recordEvents();
+
+    expect(testRecorder.recordInvocationStarted).not.toHaveBeenCalled();
+    expect(testRecorder.recordPodCrash).not.toHaveBeenCalled();
   });
 });
