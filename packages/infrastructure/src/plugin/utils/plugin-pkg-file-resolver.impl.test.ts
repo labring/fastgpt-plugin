@@ -127,6 +127,23 @@ describe('PluginPKFFileResolver.parsePluginPkg', () => {
     expect(parsed?.files).not.toHaveProperty('readme');
     expect(parsed?.files).not.toHaveProperty('readmes');
   });
+
+  it('returns failure when reading the pkg file buffer fails', async () => {
+    const failingPkgFile = {
+      ...fileObject('tool.pkg', Buffer.alloc(0)),
+      get fileBuffer() {
+        return Promise.resolve(failureResult({ en: 'read failed', 'zh-CN': '读取失败' }));
+      }
+    } as FileObject;
+    const resolver = new PluginPKFFileResolver({
+      pluginRepo: {}
+    } as never);
+
+    const [parsed, err] = await resolver.parsePluginPkg(failingPkgFile, false);
+
+    expect(parsed).toBeNull();
+    expect(err?.reason.en).toBe('get file buffer error');
+  });
 });
 
 describe('PluginPKFFileResolver.parsePluginZipFiles', () => {

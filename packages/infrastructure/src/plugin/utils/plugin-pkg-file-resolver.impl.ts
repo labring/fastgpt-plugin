@@ -1,5 +1,3 @@
-import { Uint8ArrayWriter } from '@zip.js/zip.js';
-
 import type { PluginType } from '@domain/entities/plugin.entity';
 import { type PluginPKGFilePort } from '@domain/ports/plugin/plugin-pkg-file.port';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
@@ -13,29 +11,11 @@ import { I18nLangSchema } from '@domain/value-objects/i18n-string.vo';
 import type { PluginSourceType } from '@domain/value-objects/plugin.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 
-import { openZipReader } from './pkg';
+import { iterZipEntries } from './pkg';
 import { type ParsedPkgFile, parsePkg } from './pkg-parser';
 
 export type PluginFileResolverDeps = {
   pluginRepo: PluginRepoPort;
-};
-
-const readZipEntryBuffer = async (entry: {
-  filename: string;
-  getData: (writer: Uint8ArrayWriter) => Promise<Uint8Array>;
-}): Promise<Result<Buffer>> => {
-  try {
-    const data = await entry.getData(new Uint8ArrayWriter());
-    return successResult(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
-  } catch (entryErr) {
-    return failureResult(
-      {
-        en: `Failed to read pkg file in zip package: ${entry.filename}`,
-        'zh-CN': `读取 zip 包内 pkg 文件失败: ${entry.filename}`
-      },
-      entryErr
-    );
-  }
 };
 
 export class PluginPKFFileResolver implements PluginPKGFilePort {
@@ -62,14 +42,22 @@ export class PluginPKFFileResolver implements PluginPKGFilePort {
       );
     }
 
-    const zipReader = openZipReader(buffer);
-
     try {
-      const entries = await zipReader.getEntries();
-      const files = entries.filter((entry) => !entry.directory);
-      const invalidFile = files.find((entry) => !entry.filename.toLowerCase().endsWith('.pkg'));
+      let fileCount = 0;
 
-      if (files.length === 0 || invalidFile) {
+      for await (const entry of iterZipEntries(buffer)) {
+        if (entry.directory) continue;
+        fileCount += 1;
+
+        if (!entry.filename.toLowerCase().endsWith('.pkg')) {
+          return failureResult({
+            en: 'Zip package must contain only .pkg files',
+            'zh-CN': 'zip 包内只能包含 .pkg 文件'
+          });
+        }
+      }
+
+      if (fileCount === 0) {
         return failureResult({
           en: 'Zip package must contain only .pkg files',
           'zh-CN': 'zip 包内只能包含 .pkg 文件'
@@ -78,17 +66,27 @@ export class PluginPKFFileResolver implements PluginPKGFilePort {
 
       const pkgFiles: FileObject[] = [];
 
-      for (const entry of files) {
-        if (!('getData' in entry) || typeof entry.getData !== 'function') {
+      for await (const entry of iterZipEntries(buffer)) {
+        if (entry.directory) continue;
+
+        if (!entry.getBuffer) {
           return failureResult({
             en: `Missing file stream in zip package: ${entry.filename}`,
             'zh-CN': `zip 包内文件流缺失: ${entry.filename}`
           });
         }
 
-        const [entryBuffer, entryErr] = await readZipEntryBuffer(entry);
-        if (entryErr) {
-          return failureResult(entryErr);
+        let entryBuffer: Buffer;
+        try {
+          entryBuffer = await entry.getBuffer();
+        } catch (entryErr) {
+          return failureResult(
+            {
+              en: `Failed to read pkg file in zip package: ${entry.filename}`,
+              'zh-CN': `读取 zip 包内 pkg 文件失败: ${entry.filename}`
+            },
+            entryErr
+          );
         }
 
         if (detectMimeTypeFromContent(entryBuffer) !== 'application/zip') {
@@ -116,8 +114,6 @@ export class PluginPKFFileResolver implements PluginPKGFilePort {
         },
         error
       );
-    } finally {
-      await zipReader.close().catch(() => {});
     }
   }
 

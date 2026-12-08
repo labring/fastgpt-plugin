@@ -3,7 +3,15 @@ import { Readable } from 'node:stream';
 import { BlobWriter, Uint8ArrayReader, ZipWriter } from '@zip.js/zip.js';
 import { describe, expect, it } from 'vitest';
 
-import { bufferToReadable, openZipReader, unpkgStream } from './pkg';
+import { bufferToReadable, iterZipEntries, unpkg } from './pkg';
+
+const readAll = async (stream: Readable): Promise<Buffer> => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+};
 
 const createZipBuffer = async (
   entries: { filename: string; content?: string; directory?: boolean }[]
@@ -30,20 +38,14 @@ describe('pkg zip utilities', () => {
       { filename: 'assets/note.txt', content: 'hello' }
     ]);
 
-    const reader = openZipReader(zip);
-    try {
-      const entries = await reader.getEntries();
-      expect(entries.map((entry) => entry.filename)).toEqual([
-        'assets/',
-        'manifest.json',
-        'assets/note.txt'
-      ]);
-    } finally {
-      await reader.close();
+    const fromBuffer: string[] = [];
+    for await (const entry of iterZipEntries(zip)) {
+      fromBuffer.push(entry.filename);
     }
+    expect(fromBuffer).toEqual(['assets/', 'manifest.json', 'assets/note.txt']);
 
     const fromStream: Record<string, string | undefined> = {};
-    for await (const entry of unpkgStream(bufferToReadable(zip))) {
+    for await (const entry of iterZipEntries(bufferToReadable(zip))) {
       fromStream[entry.filename] = entry.getBuffer
         ? (await entry.getBuffer()).toString('utf8')
         : undefined;
@@ -63,7 +65,7 @@ describe('pkg zip utilities', () => {
     ]);
 
     const seen: string[] = [];
-    for await (const entry of unpkgStream(zip)) {
+    for await (const entry of iterZipEntries(zip)) {
       seen.push(entry.filename);
       break;
     }
@@ -76,12 +78,31 @@ describe('pkg zip utilities', () => {
     const zip = await createZipBuffer([{ filename: 'index.js', content: largeContent }]);
 
     const files = new Map<string, string>();
-    for await (const entry of unpkgStream(Readable.from([zip], { objectMode: false }))) {
+    for await (const entry of iterZipEntries(Readable.from([zip], { objectMode: false }))) {
       if (entry.getBuffer) {
         files.set(entry.filename, (await entry.getBuffer()).toString('utf8'));
       }
     }
 
     expect(files.get('index.js')).toBe(largeContent);
+  });
+
+  it('extracts directory and file entries as readable streams via unpkg', async () => {
+    const zip = await createZipBuffer([
+      { filename: 'assets/', directory: true },
+      { filename: 'manifest.json', content: '{"ok":true}' },
+      { filename: 'assets/empty.txt', content: '' }
+    ]);
+
+    const entries = await unpkg(bufferToReadable(zip));
+
+    expect(entries.map(({ filename, directory }) => ({ filename, directory }))).toEqual([
+      { filename: 'assets/', directory: true },
+      { filename: 'manifest.json', directory: false },
+      { filename: 'assets/empty.txt', directory: false }
+    ]);
+    expect(entries[0]?.stream).toBeUndefined();
+    expect((await readAll(entries[1]!.stream!)).toString('utf8')).toBe('{"ok":true}');
+    expect((await readAll(entries[2]!.stream!)).length).toBe(0);
   });
 });

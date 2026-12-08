@@ -34,60 +34,36 @@ export class FileObject {
 
 export type CreateMemoryFileObjectInput = {
   file: Buffer | Uint8Array;
-  fileKey?: string;
   fileName?: string;
   contentType?: MIMEType;
-  etag?: string;
-  createTime?: Date;
 };
 
 export type CreateMemoryFileObjectFromStreamInput = {
   file: Readable;
-  fileKey?: string;
   fileName?: string;
   contentType?: MIMEType;
-  createTime?: Date;
 };
 
 const createBufferReadable = (buffer: Buffer): Readable =>
   Readable.from(buffer.length > 0 ? [buffer] : [], { objectMode: false });
 
-const resolveMemoryContentType = ({
-  provided,
-  detected,
-  fileName
-}: {
-  provided?: MIMEType;
-  detected: MIMEType;
-  fileName: string;
-}): MIMEType => {
-  if (provided) {
-    return provided;
-  }
-
-  if (detected !== 'application/octet-stream') {
-    return detected;
-  }
-
-  return getMimeTypeFromFilename(fileName) ?? detected;
-};
-
 export const createMemoryFileObject = (input: CreateMemoryFileObjectInput): FileObject => {
   const buffer = Buffer.isBuffer(input.file) ? input.file : Buffer.from(input.file);
-  const fileKey = input.fileKey ?? randomUUID();
+  const fileKey = randomUUID();
   const fileName = input.fileName ?? fileKey;
-  const contentType = resolveMemoryContentType({
-    provided: input.contentType,
-    detected: detectMimeTypeFromContent(buffer),
-    fileName
-  });
+  const contentType =
+    input.contentType ??
+    detectMimeTypeFromContent(
+      buffer,
+      getMimeTypeFromFilename(fileName) ?? 'application/octet-stream'
+    );
   const metaData: FileMetaType = {
     fileKey,
     fileName,
     contentType,
     size: buffer.length,
-    etag: input.etag ?? createHash('md5').update(buffer).digest('hex'),
-    createTime: input.createTime ?? new Date()
+    etag: createHash('md5').update(buffer).digest('hex'),
+    createTime: new Date()
   };
 
   return new FileObject({
@@ -110,10 +86,8 @@ export const createMemoryFileObjectFromStream = async (
     return successResult(
       createMemoryFileObject({
         file: buffer,
-        fileKey: input.fileKey,
         fileName: input.fileName,
-        contentType: input.contentType,
-        createTime: input.createTime
+        contentType: input.contentType
       })
     );
   } catch (error) {

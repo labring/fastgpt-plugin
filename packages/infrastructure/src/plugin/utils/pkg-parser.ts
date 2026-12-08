@@ -12,7 +12,7 @@ import type { I18nLangType } from '@domain/value-objects/i18n-string.vo';
 import { validatePluginReadmeFilenames } from '@domain/value-objects/plugin/readme-filenames.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 
-import { bufferToReadable, unpkgStream } from './pkg';
+import { bufferToReadable, iterZipEntries } from './pkg';
 import { loadPlugin } from './plugin-loader';
 
 const IMAGE_CONTENT_TYPES = new Set<MIMEType>([
@@ -115,7 +115,7 @@ export const parsePkg = async ({
   const fileEntries: PkgFileEntry[] = [];
 
   try {
-    for await (const entry of unpkgStream(input)) {
+    for await (const entry of iterZipEntries(input)) {
       if (entry.directory || !entry.getBuffer) continue;
 
       try {

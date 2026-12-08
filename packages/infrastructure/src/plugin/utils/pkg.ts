@@ -3,33 +3,11 @@ import { ReadableStream } from 'node:stream/web';
 
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriterStream } from '@zip.js/zip.js';
 
-import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-
 export const bufferToReadable = (buffer: Buffer): Readable =>
   Readable.from(buffer.length > 0 ? [buffer] : [], { objectMode: false });
 
 const toBuffer = (data: Uint8Array): Buffer =>
   Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-
-export const readStreamToBuffer = async (stream: Readable): Promise<Result<Buffer>> => {
-  try {
-    const chunks: Buffer[] = [];
-
-    for await (const chunk of stream) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    }
-
-    return successResult(Buffer.concat(chunks));
-  } catch (error) {
-    return failureResult(
-      {
-        en: 'Failed to read stream into buffer',
-        'zh-CN': '读取流到内存缓冲区失败'
-      },
-      error
-    );
-  }
-};
 
 /**
  * @example
@@ -54,13 +32,14 @@ export type PkgEntry = {
   stream?: Readable;
 };
 
-export type PkgStreamEntry = {
+export type PkgBufferEntry = {
   filename: string;
   directory?: boolean;
   getBuffer?: () => Promise<Buffer>;
 };
 
-export type EntiesType = PkgEntry[];
+export type PkgEntries = PkgEntry[];
+export type EntiesType = PkgEntries;
 
 /**
  * Build a PKG package from a stream of entries.
@@ -89,7 +68,7 @@ export type EntiesType = PkgEntry[];
  * const pkgStream = pkg(input);
  * ```
  */
-export const pkg = async (entries: EntiesType): Promise<Readable> => {
+export const pkg = async (entries: PkgEntries): Promise<Readable> => {
   const zipWriter = new ZipWriterStream();
 
   for (const entry of entries) {
@@ -110,7 +89,7 @@ export const pkg = async (entries: EntiesType): Promise<Readable> => {
   return Readable.fromWeb(zipWriter.readable as ReadableStream);
 };
 
-export const openZipReader = (input: Buffer | Readable): ZipReader<unknown> => {
+const openZipReader = (input: Buffer | Readable): ZipReader<unknown> => {
   if (Buffer.isBuffer(input)) {
     return new ZipReader(new Uint8ArrayReader(input));
   }
@@ -118,7 +97,7 @@ export const openZipReader = (input: Buffer | Readable): ZipReader<unknown> => {
   return new ZipReader(Readable.toWeb(input) as globalThis.ReadableStream<Uint8Array>);
 };
 
-export async function* unpkgStream(input: Buffer | Readable): AsyncGenerator<PkgStreamEntry> {
+export async function* iterZipEntries(input: Buffer | Readable): AsyncGenerator<PkgBufferEntry> {
   const zipReader = openZipReader(input);
 
   try {
@@ -142,10 +121,10 @@ export async function* unpkgStream(input: Buffer | Readable): AsyncGenerator<Pkg
 /**
  * Unzip a PKG stream and return all extracted entries.
  */
-export const unpkg = async (_pkgStream: Readable): Promise<EntiesType> => {
-  const entries: EntiesType = [];
+export const unpkg = async (_pkgStream: Readable): Promise<PkgEntries> => {
+  const entries: PkgEntries = [];
 
-  for await (const entry of unpkgStream(_pkgStream)) {
+  for await (const entry of iterZipEntries(_pkgStream)) {
     if (entry.directory || !entry.getBuffer) {
       entries.push({
         filename: entry.filename,

@@ -20,13 +20,14 @@ import {
   PluginUniqueIdSchema,
   type PluginUniqueIdType
 } from '@domain/value-objects/plugin.vo';
-import { type Result, type ResultFailure, successResult } from '@domain/value-objects/result.vo';
+import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 import {
   disableAndUnregisterReplacedPlugins,
   listReplacedActivePlugins
 } from './plugin-replace-active';
+import { resolvePkgFiles } from './resolve-pkg-files';
 
 /** Dependencies */
 export type PluginInstallUCDeps = {
@@ -45,89 +46,24 @@ type InstallFailure = {
   reason: I18nStringType;
 };
 
-type DownloadedBatchItem =
-  | {
-      url: string;
-      file: FileObject;
-      err?: undefined;
-    }
-  | {
-      url: string;
-      err: ResultFailure;
-      file?: undefined;
-    };
-
-const isZipFile = (file: FileObject) => file.metaData.fileName.toLowerCase().endsWith('.zip');
-
-const resolveNextDownloadedPkgFiles = async (
-  pluginPKGFileResolver: PluginPKGFilePort,
-  downloadedBatch: DownloadedBatchItem[]
-) => {
-  const item = downloadedBatch.shift()!;
-  if (item.err) {
-    return {
-      stage: 'download' as const,
-      url: item.url,
-      err: item.err
-    };
-  }
-
-  const { url, file } = item;
-  if (!isZipFile(file)) {
-    return {
-      stage: 'ok' as const,
-      url,
-      pkgFiles: [file]
-    };
-  }
-
-  const [extractedPkgFiles, extractErr] = await pluginPKGFileResolver.parsePluginZipFiles(file);
-  if (extractErr) {
-    return {
-      stage: 'extract' as const,
-      url,
-      err: extractErr
-    };
-  }
-
-  return {
-    stage: 'ok' as const,
-    url,
-    pkgFiles: [...extractedPkgFiles]
-  };
-};
-
-const parseNextInstallPkg = async (
-  pluginPKGFileResolver: PluginPKGFilePort,
-  pkgFiles: FileObject[],
+const persistInstallPkg = async (
+  deps: Pick<PluginInstallUCDeps, 'pluginPKGFileResolver' | 'pluginRepo'>,
+  pkgFile: FileObject,
   source: PluginSourceType
 ) => {
-  const pkgFile = pkgFiles.shift()!;
-  return pluginPKGFileResolver.parsePluginPkg(
+  const [parsed, parseErr] = await deps.pluginPKGFileResolver.parsePluginPkg(
     pkgFile,
     false,
     ...(source === 'system' ? ([] as const) : ([source] as const))
   );
-};
-
-const persistNextInstallPkg = async (
-  deps: Pick<PluginInstallUCDeps, 'pluginPKGFileResolver' | 'pluginRepo'>,
-  pkgFiles: FileObject[],
-  source: PluginSourceType
-) => {
-  const [parsed, parseErr] = await parseNextInstallPkg(
-    deps.pluginPKGFileResolver,
-    pkgFiles,
-    source
-  );
   if (parseErr) {
-    return { err: parseErr };
+    return failureResult(parseErr);
   }
 
   const uniqueId = PluginUniqueIdSchema.parse(parsed.info);
   const [replacedPlugins, replacedErr] = await listReplacedActivePlugins(deps.pluginRepo, uniqueId);
   if (replacedErr) {
-    return { err: replacedErr };
+    return failureResult(replacedErr);
   }
 
   const [createResult, createErr] = await deps.pluginRepo.createPlugin({
@@ -137,15 +73,15 @@ const persistNextInstallPkg = async (
     pending: false
   });
   if (createErr) {
-    return { err: createErr };
+    return failureResult(createErr);
   }
 
-  return {
+  return successResult({
     uniqueId,
     pluginType: parsed.info.type,
     runtimeRegistrationRequired: createResult.runtimeRegistrationRequired,
     replacedPlugins
-  };
+  });
 };
 
 /** Output Type */
@@ -213,43 +149,49 @@ export const makePluginInstallUC =
       );
 
       while (downloadedBatch.length > 0) {
-        const resolved = await resolveNextDownloadedPkgFiles(
-          pluginPKGFileResolver,
-          downloadedBatch
-        );
+        let url: string;
+        let pkgFiles: FileObject[];
+        {
+          const item = downloadedBatch.shift()!;
+          url = item.url;
+          if (item.err) {
+            failedDownloads.push({
+              url,
+              reason: {
+                en: `Download failed:` + item.err.reason.en,
+                'zh-CN': `下载失败:` + item.err.reason['zh-CN']
+              }
+            });
+            continue;
+          }
 
-        if (resolved.stage === 'download') {
-          failedDownloads.push({
-            url: resolved.url,
-            reason: {
-              en: `Download failed:` + resolved.err.reason.en,
-              'zh-CN': `下载失败:` + resolved.err.reason['zh-CN']
-            }
-          });
-          continue;
+          const [resolvedPkgFiles, extractErr] = await resolvePkgFiles(
+            pluginPKGFileResolver,
+            item.file
+          );
+          if (extractErr) {
+            failedInstalls.push({
+              url,
+              reason: extractErr.reason
+            });
+            continue;
+          }
+
+          pkgFiles = resolvedPkgFiles;
         }
-
-        if (resolved.stage === 'extract') {
-          failedInstalls.push({
-            url: resolved.url,
-            reason: resolved.err.reason
-          });
-          continue;
-        }
-
-        const { url, pkgFiles } = resolved;
 
         while (pkgFiles.length > 0) {
-          const persisted = await persistNextInstallPkg(
+          const pkgFile = pkgFiles.shift()!;
+          const [persisted, persistErr] = await persistInstallPkg(
             { pluginPKGFileResolver, pluginRepo },
-            pkgFiles,
+            pkgFile,
             source
           );
 
-          if (persisted.err) {
+          if (persistErr) {
             failedInstalls.push({
               url,
-              reason: persisted.err.reason
+              reason: persistErr.reason
             });
             continue;
           }

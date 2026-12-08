@@ -17,6 +17,8 @@ import { failureResult, type Result, successResult } from '@domain/value-objects
 import { toUsecaseErrorLog } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
+import { isZipFileName, resolvePkgFiles } from './resolve-pkg-files';
+
 export type PluginUploadUCDeps = {
   pluginPKGFileResolver: PluginPKGFilePort;
   pluginRepo: PluginRepoPort;
@@ -80,9 +82,8 @@ const addFailure = (
 
 const loadUploadedPkgFiles = async (
   deps: Pick<PluginUploadUCDeps, 'logger' | 'pluginPKGFileResolver'>,
-  uploadedFile: Input['files'][number],
-  isZip: boolean
-) => {
+  uploadedFile: Input['files'][number]
+): Promise<Result<FileObject[]>> => {
   const [memoryPkgFile, readErr] = await createMemoryFileObjectFromStream({
     file: uploadedFile.file,
     fileName: uploadedFile.fileName,
@@ -90,46 +91,19 @@ const loadUploadedPkgFiles = async (
   });
 
   if (readErr) {
-    return {
-      fileName: uploadedFile.fileName,
-      err: readErr
-    };
+    return failureResult(readErr);
   }
 
   deps.logger.debug('memoryPkgFile', { metaData: memoryPkgFile.metaData });
-
-  if (!isZip) {
-    return {
-      pkgFiles: [memoryPkgFile]
-    };
-  }
-
-  const zipFileName = memoryPkgFile.metaData.fileName;
-  const [extractedPkgFiles, extractErr] =
-    await deps.pluginPKGFileResolver.parsePluginZipFiles(memoryPkgFile);
-
-  if (extractErr) {
-    return {
-      fileName: zipFileName,
-      err: extractErr
-    };
-  }
-
-  return {
-    pkgFiles: [...extractedPkgFiles]
-  };
+  return resolvePkgFiles(deps.pluginPKGFileResolver, memoryPkgFile);
 };
 
-const parseNextUploadPkg = async (
-  deps: Pick<PluginUploadUCDeps, 'logger' | 'pluginPKGFileResolver'>,
-  pkgFiles: FileObject[],
+const uploadPendingPkg = async (
+  deps: Pick<PluginUploadUCDeps, 'logger' | 'pluginPKGFileResolver' | 'pluginRepo'>,
+  pkgFile: FileObject,
+  existingPendingPluginKeys: Set<string>,
   source: PluginSourceType
-) => {
-  const pkgFile = pkgFiles.shift()!;
-  const meta = {
-    fileName: pkgFile.metaData.fileName,
-    etag: pkgFile.metaData.etag
-  };
+): Promise<Result<PluginType>> => {
   const [parsed, parseErr] = await deps.pluginPKGFileResolver.parsePluginPkg(
     pkgFile,
     true,
@@ -141,49 +115,24 @@ const parseNextUploadPkg = async (
   });
 
   if (parseErr) {
-    return { meta, parseErr };
+    return failureResult(parseErr);
   }
 
-  return { meta, parsed };
-};
-
-const createNextUploadPlugin = async (
-  deps: Pick<PluginUploadUCDeps, 'logger' | 'pluginPKGFileResolver' | 'pluginRepo'>,
-  pkgFiles: FileObject[],
-  source: PluginSourceType
-) => {
-  const parseOutcome = await parseNextUploadPkg(deps, pkgFiles, source);
-  if (parseOutcome.parseErr) {
-    return {
-      stage: 'parse' as const,
-      meta: parseOutcome.meta,
-      err: parseOutcome.parseErr
-    };
-  }
-
-  const plugin = parseOutcome.parsed.info;
+  const plugin = parsed.info;
   const uniqueId = PluginUniqueIdSchema.parse(plugin);
   const [, createErr] = await deps.pluginRepo.createPlugin({
-    files: parseOutcome.parsed.files,
+    files: parsed.files,
     plugin,
     pending: true,
     ...(source === 'system' ? {} : { source })
   });
 
   if (createErr) {
-    return {
-      stage: 'create' as const,
-      meta: parseOutcome.meta,
-      uniqueId,
-      err: createErr
-    };
+    await rollbackPendingPlugins(deps, [uniqueId], existingPendingPluginKeys, source);
+    return failureResult(createErr);
   }
 
-  return {
-    stage: 'ok' as const,
-    meta: parseOutcome.meta,
-    plugin
-  };
+  return successResult(plugin);
 };
 
 export const makePluginUploadUC =
@@ -218,7 +167,7 @@ export const makePluginUploadUC =
     for (const uploadedFile of input.files) {
       const normalizedFileName = uploadedFile.fileName?.toLowerCase() ?? '';
       const isPkg = normalizedFileName.endsWith('.pkg');
-      const isZip = normalizedFileName.endsWith('.zip');
+      const isZip = isZipFileName(uploadedFile.fileName);
 
       if (!isPkg && !isZip) {
         uploadedFile.file.on('error', () => {});
@@ -230,35 +179,34 @@ export const makePluginUploadUC =
         continue;
       }
 
-      const loaded = await loadUploadedPkgFiles(deps, uploadedFile, isZip);
-      if (loaded.err) {
-        addFailure(failed, loaded.fileName, loaded.err.reason);
+      const [pkgFiles, loadErr] = await loadUploadedPkgFiles(deps, uploadedFile);
+      if (loadErr) {
+        addFailure(failed, uploadedFile.fileName, loadErr.reason);
         continue;
       }
 
-      const pkgFiles = loaded.pkgFiles;
-
       while (pkgFiles.length > 0) {
-        const result = await createNextUploadPlugin(deps, pkgFiles, source);
+        const pkgFile = pkgFiles.shift()!;
+        const { fileName, etag } = pkgFile.metaData;
+        const [plugin, uploadErr] = await uploadPendingPkg(
+          deps,
+          pkgFile,
+          existingPendingPluginKeys,
+          source
+        );
 
-        if (result.stage === 'parse') {
-          addFailure(failed, result.meta.fileName, result.err.reason);
-          continue;
-        }
-
-        if (result.stage === 'create') {
-          await rollbackPendingPlugins(deps, [result.uniqueId], existingPendingPluginKeys, source);
-          addFailure(failed, result.meta.fileName, result.err.reason);
+        if (uploadErr) {
+          addFailure(failed, fileName, uploadErr.reason);
           continue;
         }
 
         logger.info('Plugin uploaded successfully', {
-          pluginId: result.plugin.pluginId,
-          version: result.plugin.version,
-          etag: result.meta.etag
+          pluginId: plugin.pluginId,
+          version: plugin.version,
+          etag
         });
 
-        uploadedPlugins.push(result.plugin);
+        uploadedPlugins.push(plugin);
       }
     }
 
