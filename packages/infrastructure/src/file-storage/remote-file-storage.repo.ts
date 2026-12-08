@@ -11,16 +11,14 @@ import {
   type FileMetaType
 } from '@domain/value-objects/file/file.vo';
 import { FileObject } from '@domain/value-objects/file/file-object.vo';
-import {
-  detectMimeTypeFromContent,
-  getMimeTypeFromFilename,
-  type MIMEType
-} from '@domain/value-objects/file/MIME.vo';
+import { detectMimeTypeFromContent } from '@domain/value-objects/file/MIME.vo';
 import type { Result } from '@domain/value-objects/result.vo';
 import { failureResult, successResult } from '@domain/value-objects/result.vo';
 
 import { env } from '../env';
 import { MongoClient } from '../storage/mongo';
+
+import { resolveContentType } from './utils';
 
 export type RemoteFileStorageDeps = {
   mongoClient: MongoClient;
@@ -146,12 +144,12 @@ export class RemoteFileStorageRepo implements RemoteFileStoragePort {
     const isBuffer = (f: typeof file): f is Buffer => f instanceof Buffer;
 
     const contentType = isBuffer(file)
-      ? this.resolveContentType({
+      ? resolveContentType({
           provided: providedContentType,
           detected: detectMimeTypeFromContent(file),
           fileName: targetFileName
         })
-      : this.resolveContentType({
+      : resolveContentType({
           provided: providedContentType,
           detected: 'application/octet-stream',
           fileName: targetFileName
@@ -319,25 +317,5 @@ export class RemoteFileStorageRepo implements RemoteFileStoragePort {
         e
       );
     }
-  }
-
-  private resolveContentType({
-    provided,
-    detected,
-    fileName
-  }: {
-    provided?: MIMEType;
-    detected: MIMEType;
-    fileName: string;
-  }): MIMEType {
-    if (provided) {
-      return provided;
-    }
-
-    if (detected !== 'application/octet-stream') {
-      return detected;
-    }
-
-    return getMimeTypeFromFilename(fileName) ?? detected;
   }
 }
