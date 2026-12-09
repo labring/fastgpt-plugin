@@ -5,7 +5,7 @@ export default defineConfig({
   minify: false,
   unbundle: false,
   deps: {
-    neverBundle: ['@fastgpt-plugin/sdk-factory', '@fastgpt-plugin/sdk-factory/*'],
+    neverBundle: ['@fastgpt-plugin/sdk-factory', '@fastgpt-plugin/sdk-factory/*', 'workerd'],
     onlyBundle: false
   },
   fixedExtension: false,
