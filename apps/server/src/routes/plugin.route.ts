@@ -1,10 +1,7 @@
-import { Readable } from 'node:stream';
-import type { ReadableStream } from 'node:stream/web';
-
 import { PluginContract } from '@interface-adapter/contracts/route/plugin.contract';
+import { parsePluginUploadFormData } from '@interface-adapter/http/plugin-upload';
 import type { Context } from 'hono';
 
-import type { LocalFileStoragePort } from '@domain/ports/file-storage/local-file-storage.port';
 import type { PluginPKGFilePort } from '@domain/ports/plugin/plugin-pkg-file.port';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
@@ -20,12 +17,10 @@ import { makePluginPruneDisabledUC } from '@usecase/plugin/plugin-prune-disabled
 import { makePluginTagListUC } from '@usecase/plugin/plugin-tag-list.uc';
 import { makePluginUploadUC } from '@usecase/plugin/plugin-upload.uc';
 import { makePluginVersionsUC } from '@usecase/plugin/plugin-versions.uc';
-import { createRoute } from '@infrastructure/hono/utils/response';
-import { createOpenAPIHono, R } from '@infrastructure/hono/utils/response';
+import { createOpenAPIHono, createRoute, R } from '@infrastructure/hono/utils/response';
 import { getLogger, mod } from '@infrastructure/logger';
 
 export type PluginRouteDeps = {
-  localFileStorageRepo: LocalFileStoragePort;
   urlFileFetcher: URLFileFetcherPort;
   pluginPKGFileResolver: PluginPKGFilePort;
   pluginRepo: PluginRepoPort;
@@ -51,32 +46,13 @@ export const makePluginRoute = (deps: PluginRouteDeps) => {
 
   const handleUpload = async (c: Context) => {
     const pluginUploadUC = makePluginUploadUC(usecaseDeps);
-    const formData = await c.req.formData();
-    const files = formData.getAll('files');
+    const [parsed, parseErr] = parsePluginUploadFormData(await c.req.formData());
 
-    if (!files.length) {
-      return R.fail(c, 400, {
-        en: 'file is required',
-        'zh-CN': '没有上传文件'
-      });
+    if (parseErr) {
+      return R.fail(c, 400, parseErr.reason);
     }
 
-    const invalidFile = files.find((file) => !(file instanceof File));
-    if (invalidFile) {
-      return R.fail(c, 400, {
-        en: 'file must be a File instance',
-        'zh-CN': '上传的文件必须是一个 File 实例'
-      });
-    }
-
-    const source = String(formData.get('source') ?? 'system');
-    const [result, err] = await pluginUploadUC({
-      source,
-      files: files.map((file) => ({
-        file: Readable.fromWeb((file as File).stream() as ReadableStream),
-        fileName: (file as File).name
-      }))
-    });
+    const [result, err] = await pluginUploadUC(parsed);
 
     if (err) {
       return R.fail(c, 400, err.error);
@@ -235,8 +211,7 @@ export const makePluginRoute = (deps: PluginRouteDeps) => {
       const body = c.req.valid('json');
       const [result, err] = await pluginInstallUC({
         urls: body.urls,
-        source: body.source,
-        batchDownloadSize: 5
+        source: body.source
       });
 
       if (err) {

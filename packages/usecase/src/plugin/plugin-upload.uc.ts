@@ -1,12 +1,13 @@
-import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 
 import type { PluginType } from '@domain/entities/plugin.entity';
-import type { LocalFileStoragePort } from '@domain/ports/file-storage/local-file-storage.port';
 import type { PluginPKGFilePort } from '@domain/ports/plugin/plugin-pkg-file.port';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
-import type { FileObject } from '@domain/value-objects/file/file-object.vo';
-import type { PkgContentFileObjects } from '@domain/value-objects/file/pkg-file.vo';
+import {
+  createMemoryFileObjectFromStream,
+  type FileObject
+} from '@domain/value-objects/file/file-object.vo';
+import { isSupportedPluginPackageFileName } from '@domain/value-objects/file/pkg-file.vo';
 import type { I18nStringType } from '@domain/value-objects/i18n-string.vo';
 import {
   type PluginSourceType,
@@ -17,19 +18,22 @@ import { failureResult, type Result, successResult } from '@domain/value-objects
 import { toUsecaseErrorLog } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
+import { forEachPkgFile, optionalPluginSourceArgs } from './plugin-pkg-files';
+
 export type PluginUploadUCDeps = {
-  localFileStorageRepo: LocalFileStoragePort;
   pluginPKGFileResolver: PluginPKGFilePort;
   pluginRepo: PluginRepoPort;
   logger: UsecaseLogger;
 };
 
+type UploadedFileInput = {
+  file: Readable;
+  fileName?: string;
+};
+
 type Input = {
   source?: PluginSourceType;
-  files: {
-    file: Readable;
-    fileName?: string;
-  }[];
+  files: UploadedFileInput[];
 };
 
 type UploadFailure = {
@@ -42,37 +46,21 @@ type Output = {
   failed?: UploadFailure[];
 };
 
-const resolveUploadPkgFiles = (
-  resolver: PluginPKGFilePort,
-  file: FileObject
-): Promise<Result<FileObject[]>> => {
-  const fileName = file.metaData.fileName.toLowerCase();
-
-  if (fileName.endsWith('.pkg')) {
-    return Promise.resolve(successResult([file]));
-  }
-
-  if (fileName.endsWith('.zip')) {
-    return resolver.parsePluginZipFiles(file);
-  }
-
-  return Promise.resolve(
-    failureResult({
-      en: 'Only .pkg and .zip plugin packages are supported',
-      'zh-CN': '仅支持 .pkg 和 .zip 插件包'
-    })
-  );
-};
-
-type ParsedPluginPackage = {
-  files: PkgContentFileObjects;
-  pkgFile: FileObject;
-  plugin: PluginType;
-  uniqueId: PluginUniqueIdType;
+type ProcessUploadedFileParams = {
+  deps: PluginUploadUCDeps;
+  uploadedFile: UploadedFileInput;
+  existingPendingPluginKeys: Set<string>;
+  source: PluginSourceType;
 };
 
 const toPluginKey = (uniqueId: PluginUniqueIdType) =>
   `${uniqueId.pluginId}:${uniqueId.version}:${uniqueId.etag}`;
+
+const destroyStream = (stream: Readable) => {
+  if (stream.destroyed) return;
+  stream.on('error', () => {});
+  stream.destroy();
+};
 
 const rollbackPendingPlugins = async (
   deps: Pick<PluginUploadUCDeps, 'logger' | 'pluginRepo'>,
@@ -85,7 +73,7 @@ const rollbackPendingPlugins = async (
 
     const [, err] = await deps.pluginRepo.deletePendingPlugin(
       uniqueId,
-      ...(source === 'system' ? ([] as const) : ([source] as const))
+      ...optionalPluginSourceArgs(source)
     );
 
     if (err) {
@@ -97,15 +85,115 @@ const rollbackPendingPlugins = async (
   }
 };
 
-const addFailure = (
-  failed: UploadFailure[],
-  fileName: string | undefined,
-  reason: I18nStringType
-) => {
-  failed.push({
-    fileName,
-    reason
+const uploadPendingPkg = async (
+  deps: Pick<PluginUploadUCDeps, 'logger' | 'pluginPKGFileResolver' | 'pluginRepo'>,
+  pkgFile: FileObject,
+  existingPendingPluginKeys: Set<string>,
+  source: PluginSourceType
+): Promise<Result<PluginType>> => {
+  const [parsed, parseErr] = await deps.pluginPKGFileResolver.parsePluginPkg(
+    pkgFile,
+    true,
+    ...optionalPluginSourceArgs(source)
+  );
+  deps.logger.debug('plugin info', {
+    pluginId: parsed?.info.pluginId,
+    version: parsed?.info.version
   });
+
+  if (parseErr) {
+    return failureResult(parseErr);
+  }
+
+  const plugin = parsed.info;
+  const uniqueId = PluginUniqueIdSchema.parse(plugin);
+  const [, createErr] = await deps.pluginRepo.createPlugin({
+    files: parsed.files,
+    plugin,
+    pending: true,
+    ...(source === 'system' ? {} : { source })
+  });
+
+  if (createErr) {
+    await rollbackPendingPlugins(deps, [uniqueId], existingPendingPluginKeys, source);
+    return failureResult(createErr);
+  }
+
+  return successResult(plugin);
+};
+
+const processUploadedFile = async ({
+  deps,
+  uploadedFile,
+  existingPendingPluginKeys,
+  source
+}: ProcessUploadedFileParams): Promise<{ plugins: PluginType[]; failed: UploadFailure[] }> => {
+  const plugins: PluginType[] = [];
+  const failed: UploadFailure[] = [];
+
+  const [memoryPkgFile, readErr] = await createMemoryFileObjectFromStream({
+    file: uploadedFile.file,
+    fileName: uploadedFile.fileName,
+    contentType: 'application/zip'
+  });
+
+  if (readErr) {
+    failed.push({
+      fileName: uploadedFile.fileName,
+      reason: readErr.reason
+    });
+    return { plugins, failed };
+  }
+
+  deps.logger.debug('memoryPkgFile', { metaData: memoryPkgFile.metaData });
+
+  const [, extractErr] = await forEachPkgFile(
+    deps.pluginPKGFileResolver,
+    memoryPkgFile,
+    async (pkgFileResult, entryFileName) => {
+      const [pkgFile, entryErr] = pkgFileResult;
+      if (entryErr) {
+        failed.push({
+          fileName: entryFileName,
+          reason: entryErr.reason
+        });
+        return;
+      }
+
+      const { fileName, etag } = pkgFile.metaData;
+      const [plugin, uploadErr] = await uploadPendingPkg(
+        deps,
+        pkgFile,
+        existingPendingPluginKeys,
+        source
+      );
+
+      if (uploadErr) {
+        failed.push({
+          fileName,
+          reason: uploadErr.reason
+        });
+        return;
+      }
+
+      deps.logger.info('Plugin uploaded successfully', {
+        pluginId: plugin.pluginId,
+        version: plugin.version,
+        etag
+      });
+
+      plugins.push(plugin);
+    }
+  );
+
+  if (extractErr) {
+    failed.push({
+      fileName: uploadedFile.fileName,
+      reason: extractErr.reason
+    });
+  }
+
+  return { plugins, failed };
 };
 
 export const makePluginUploadUC =
@@ -125,98 +213,51 @@ export const makePluginUploadUC =
 
     const uploadedPlugins: PluginType[] = [];
     const failed: UploadFailure[] = [];
-    const [existingPendingPlugins, pendingErr] = await deps.pluginRepo.getPendingPluginIds(
-      source === 'system' ? undefined : source
-    );
-    if (pendingErr) {
-      logger.error('Plugin Upload Pending List Error', toUsecaseErrorLog(pendingErr));
-      return failureResult(
-        { en: 'Failed to get pending plugin ids', 'zh-CN': '获取待确认插件列表失败' },
-        pendingErr
+
+    try {
+      const [existingPendingPlugins, pendingErr] = await deps.pluginRepo.getPendingPluginIds(
+        source === 'system' ? undefined : source
       );
-    }
-    const existingPendingPluginKeys = new Set(existingPendingPlugins.map(toPluginKey));
-
-    for (const uploadedFile of input.files) {
-      const [localPkgFile, err] = await deps.localFileStorageRepo.save({
-        file: uploadedFile.file,
-        fileKey: randomUUID(),
-        fileName: uploadedFile.fileName,
-        contentType: 'application/zip',
-        overwrite: true
-      });
-
-      logger.debug('localPkgFile', { localPkgFile });
-
-      if (err) {
-        addFailure(failed, uploadedFile.fileName, err.reason);
-        continue;
-      }
-
-      const [pkgFiles, extractErr] = await resolveUploadPkgFiles(
-        deps.pluginPKGFileResolver,
-        localPkgFile
-      );
-
-      if (extractErr) {
-        void deps.localFileStorageRepo.delete(localPkgFile.metaData.fileKey);
-
-        addFailure(failed, localPkgFile.metaData.fileName, extractErr.reason);
-        continue;
-      }
-
-      for (const pkgFile of pkgFiles) {
-        const [info, parseErr] = await deps.pluginPKGFileResolver.parsePluginPkg(
-          pkgFile,
-          true,
-          ...(source === 'system' ? ([] as const) : ([source] as const))
+      if (pendingErr) {
+        logger.error('Plugin Upload Pending List Error', toUsecaseErrorLog(pendingErr));
+        return failureResult(
+          { en: 'Failed to get pending plugin ids', 'zh-CN': '获取待确认插件列表失败' },
+          pendingErr
         );
-        logger.debug('plugin info', { info });
+      }
+      const existingPendingPluginKeys = new Set(existingPendingPlugins.map(toPluginKey));
 
-        if (parseErr) {
-          void deps.localFileStorageRepo.delete(pkgFile.metaData.fileKey);
-
-          addFailure(failed, pkgFile.metaData.fileName, parseErr.reason);
+      while (input.files.length > 0) {
+        const uploadedFile = input.files.shift()!;
+        if (!isSupportedPluginPackageFileName(uploadedFile.fileName)) {
+          destroyStream(uploadedFile.file);
+          failed.push({
+            fileName: uploadedFile.fileName,
+            reason: {
+              en: 'Only .pkg and .zip plugin packages are supported',
+              'zh-CN': '仅支持 .pkg 和 .zip 插件包'
+            }
+          });
           continue;
         }
 
-        const parsedPackage: ParsedPluginPackage = {
-          files: info.files,
-          pkgFile,
-          plugin: info.info,
-          uniqueId: PluginUniqueIdSchema.parse(info.info)
-        };
-
-        const [, createErr] = await deps.pluginRepo.createPlugin({
-          files: parsedPackage.files,
-          plugin: parsedPackage.plugin,
-          pending: true,
-          ...(source === 'system' ? {} : { source })
+        const fileResult = await processUploadedFile({
+          deps,
+          uploadedFile,
+          existingPendingPluginKeys,
+          source
         });
+        uploadedPlugins.push(...fileResult.plugins);
+        failed.push(...fileResult.failed);
+      }
 
-        if (createErr) {
-          await rollbackPendingPlugins(
-            deps,
-            [parsedPackage.uniqueId],
-            existingPendingPluginKeys,
-            source
-          );
-          addFailure(failed, parsedPackage.pkgFile.metaData.fileName, createErr.reason);
-          continue;
-        }
-
-        logger.info('Plugin uploaded successfully', {
-          pluginId: parsedPackage.plugin.pluginId,
-          version: parsedPackage.plugin.version,
-          etag: parsedPackage.pkgFile.metaData.etag
-        });
-
-        uploadedPlugins.push(parsedPackage.plugin);
+      return successResult({
+        plugins: uploadedPlugins,
+        ...(failed.length ? { failed } : {})
+      });
+    } finally {
+      while (input.files.length > 0) {
+        destroyStream(input.files.shift()!.file);
       }
     }
-
-    return successResult({
-      plugins: uploadedPlugins,
-      ...(failed.length ? { failed } : {})
-    });
   };
