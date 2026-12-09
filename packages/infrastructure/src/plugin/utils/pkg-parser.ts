@@ -3,16 +3,13 @@ import path from 'node:path';
 import type { Readable } from 'node:stream';
 
 import type { PluginType } from '@domain/entities/plugin.entity';
-import {
-  detectMimeTypeFromContent,
-  getMimeTypeFromFilename,
-  type MIMEType
-} from '@domain/value-objects/file/MIME.vo';
+import { bufferToReadable } from '@domain/value-objects/file/file-object.vo';
+import { detectFileMimeType, type MIMEType } from '@domain/value-objects/file/MIME.vo';
 import type { I18nLangType } from '@domain/value-objects/i18n-string.vo';
 import { validatePluginReadmeFilenames } from '@domain/value-objects/plugin/readme-filenames.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 
-import { bufferToReadable, iterZipEntries } from './pkg';
+import { iterZipEntries } from './pkg';
 import { loadPlugin } from './plugin-loader';
 
 const IMAGE_CONTENT_TYPES = new Set<MIMEType>([
@@ -66,16 +63,9 @@ export type ParsePkgParams = {
   }) => Promise<Result<string>>;
 };
 
-const getContentType = (filename: string, buffer: Buffer): MIMEType => {
-  return detectMimeTypeFromContent(
-    buffer,
-    getMimeTypeFromFilename(filename) ?? 'application/octet-stream'
-  );
-};
-
 const createParsedPkgFile = (filename: string, buffer: Buffer): ParsedPkgFile => ({
   filename,
-  contentType: getContentType(filename, buffer),
+  contentType: detectFileMimeType(buffer, filename),
   size: buffer.length,
   buffer,
   stream: bufferToReadable(buffer)

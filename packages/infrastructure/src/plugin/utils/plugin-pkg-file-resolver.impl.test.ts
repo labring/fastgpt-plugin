@@ -184,9 +184,11 @@ describe('PluginPKFFileResolver.forEachPluginZipPkg', () => {
 
     const [, err] = await resolver.forEachPluginZipPkg(
       fileObject('bundle.zip', bundle),
-      async (pkgFile) => {
-        const [buf] = await pkgFile.fileBuffer;
-        seen.push({ metaData: pkgFile.metaData, buffer: buf! });
+      async (pkgFileResult) => {
+        const [pkgFile, entryErr] = pkgFileResult;
+        expect(entryErr).toBeNull();
+        const [buf] = await pkgFile!.fileBuffer;
+        seen.push({ metaData: pkgFile!.metaData, buffer: buf! });
       }
     );
 
@@ -215,44 +217,71 @@ describe('PluginPKFFileResolver.forEachPluginZipPkg', () => {
       }
     } as FileObject;
     const resolver = createResolver();
-    const onPkgFile = vi.fn();
+    const onPkgEntry = vi.fn();
 
-    const [, err] = await resolver.forEachPluginZipPkg(failingZipFile, onPkgFile);
+    const [, err] = await resolver.forEachPluginZipPkg(failingZipFile, onPkgEntry);
 
     expect(err?.reason.en).toBe('Failed to read uploaded zip package');
-    expect(onPkgFile).not.toHaveBeenCalled();
+    expect(onPkgEntry).not.toHaveBeenCalled();
   });
 
   it('returns failure when the zip package itself is corrupt', async () => {
     const resolver = createResolver();
-    const onPkgFile = vi.fn();
+    const onPkgEntry = vi.fn();
 
     const [, err] = await resolver.forEachPluginZipPkg(
       fileObject('broken.zip', Buffer.from('not-a-valid-zip')),
-      onPkgFile
+      onPkgEntry
     );
 
     expect(err?.reason.en).toBe('Failed to parse zip package');
-    expect(onPkgFile).not.toHaveBeenCalled();
+    expect(onPkgEntry).not.toHaveBeenCalled();
   });
 
-  it('rejects a .pkg entry inside a zip whose content is not a valid zip archive', async () => {
+  it('reports invalid .pkg entries per entry and continues extracting subsequent entries', async () => {
+    const validPkg = await fixturePkgBuffer();
     const bundle = await zipBuffer([
+      {
+        filename: 'first.pkg',
+        buffer: validPkg
+      },
       {
         filename: 'fake.pkg',
         buffer: Buffer.from('plain text masquerading as pkg')
+      },
+      {
+        filename: 'third.pkg',
+        buffer: validPkg
       }
     ]);
     const resolver = createResolver();
-    const onPkgFile = vi.fn();
+    const received: { fileName: string; ok: boolean; errorEn?: string }[] = [];
 
-    const [, err] = await resolver.forEachPluginZipPkg(fileObject('bundle.zip', bundle), onPkgFile);
+    const [, err] = await resolver.forEachPluginZipPkg(
+      fileObject('bundle.zip', bundle),
+      async (pkgFileResult, entryFileName) => {
+        const [, entryErr] = pkgFileResult;
+        received.push({
+          fileName: entryFileName,
+          ok: entryErr === null,
+          errorEn: entryErr?.reason.en
+        });
+      }
+    );
 
-    expect(err?.reason.en).toBe('Invalid pkg file in zip package: fake.pkg');
-    expect(onPkgFile).not.toHaveBeenCalled();
+    expect(err).toBeNull();
+    expect(received).toEqual([
+      { fileName: 'first.pkg', ok: true, errorEn: undefined },
+      {
+        fileName: 'fake.pkg',
+        ok: false,
+        errorEn: 'Invalid pkg file in zip package: fake.pkg'
+      },
+      { fileName: 'third.pkg', ok: true, errorEn: undefined }
+    ]);
   });
 
-  it('returns failure when extracting a corrupt .pkg entry from a zip fails', async () => {
+  it('reports corrupt .pkg entry extraction errors per entry without failing the outer zip', async () => {
     const payload = Buffer.from('x'.repeat(4096));
     const bundle = await zipBuffer([
       {
@@ -270,14 +299,39 @@ describe('PluginPKFFileResolver.forEachPluginZipPkg', () => {
     }
 
     const resolver = createResolver();
-    const onPkgFile = vi.fn();
+    const seenErrors: { entryFileName: string; reasonEn?: string }[] = [];
 
     const [, err] = await resolver.forEachPluginZipPkg(
       fileObject('bundle.zip', tampered),
-      onPkgFile
+      async (pkgFileResult, entryFileName) => {
+        const [, entryErr] = pkgFileResult;
+        seenErrors.push({ entryFileName, reasonEn: entryErr?.reason.en });
+      }
     );
 
-    expect(err?.reason.en).toBe('Failed to read pkg file in zip package: corrupt.pkg');
-    expect(onPkgFile).not.toHaveBeenCalled();
+    expect(err).toBeNull();
+    expect(seenErrors).toEqual([
+      {
+        entryFileName: 'corrupt.pkg',
+        reasonEn: 'Failed to read pkg file in zip package: corrupt.pkg'
+      }
+    ]);
+  });
+
+  it('propagates unexpected callback exceptions instead of rewriting them as zip parse errors', async () => {
+    const validPkg = await fixturePkgBuffer();
+    const bundle = await zipBuffer([
+      {
+        filename: 'first.pkg',
+        buffer: validPkg
+      }
+    ]);
+    const resolver = createResolver();
+
+    await expect(
+      resolver.forEachPluginZipPkg(fileObject('bundle.zip', bundle), async () => {
+        throw new Error('unexpected callback boom');
+      })
+    ).rejects.toThrow('unexpected callback boom');
   });
 });

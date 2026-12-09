@@ -7,6 +7,7 @@ import {
   createMemoryFileObjectFromStream,
   type FileObject
 } from '@domain/value-objects/file/file-object.vo';
+import { isSupportedPluginPackageFileName } from '@domain/value-objects/file/pkg-file.vo';
 import type { I18nStringType } from '@domain/value-objects/i18n-string.vo';
 import {
   type PluginSourceType,
@@ -17,7 +18,7 @@ import { failureResult, type Result, successResult } from '@domain/value-objects
 import { toUsecaseErrorLog } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
-import { forEachPkgFile, isZipFileName } from './resolve-pkg-files';
+import { forEachPkgFile, optionalPluginSourceArgs } from './plugin-pkg-files';
 
 export type PluginUploadUCDeps = {
   pluginPKGFileResolver: PluginPKGFilePort;
@@ -25,12 +26,14 @@ export type PluginUploadUCDeps = {
   logger: UsecaseLogger;
 };
 
+type UploadedFileInput = {
+  file: Readable;
+  fileName?: string;
+};
+
 type Input = {
   source?: PluginSourceType;
-  files: {
-    file: Readable;
-    fileName?: string;
-  }[];
+  files: UploadedFileInput[];
 };
 
 type UploadFailure = {
@@ -43,8 +46,21 @@ type Output = {
   failed?: UploadFailure[];
 };
 
+type ProcessUploadedFileParams = {
+  deps: PluginUploadUCDeps;
+  uploadedFile: UploadedFileInput;
+  existingPendingPluginKeys: Set<string>;
+  source: PluginSourceType;
+};
+
 const toPluginKey = (uniqueId: PluginUniqueIdType) =>
   `${uniqueId.pluginId}:${uniqueId.version}:${uniqueId.etag}`;
+
+const destroyStream = (stream: Readable) => {
+  if (stream.destroyed) return;
+  stream.on('error', () => {});
+  stream.destroy();
+};
 
 const rollbackPendingPlugins = async (
   deps: Pick<PluginUploadUCDeps, 'logger' | 'pluginRepo'>,
@@ -57,7 +73,7 @@ const rollbackPendingPlugins = async (
 
     const [, err] = await deps.pluginRepo.deletePendingPlugin(
       uniqueId,
-      ...(source === 'system' ? ([] as const) : ([source] as const))
+      ...optionalPluginSourceArgs(source)
     );
 
     if (err) {
@@ -69,17 +85,6 @@ const rollbackPendingPlugins = async (
   }
 };
 
-const addFailure = (
-  failed: UploadFailure[],
-  fileName: string | undefined,
-  reason: I18nStringType
-) => {
-  failed.push({
-    fileName,
-    reason
-  });
-};
-
 const uploadPendingPkg = async (
   deps: Pick<PluginUploadUCDeps, 'logger' | 'pluginPKGFileResolver' | 'pluginRepo'>,
   pkgFile: FileObject,
@@ -89,7 +94,7 @@ const uploadPendingPkg = async (
   const [parsed, parseErr] = await deps.pluginPKGFileResolver.parsePluginPkg(
     pkgFile,
     true,
-    ...(source === 'system' ? ([] as const) : ([source] as const))
+    ...optionalPluginSourceArgs(source)
   );
   deps.logger.debug('plugin info', {
     pluginId: parsed?.info.pluginId,
@@ -117,14 +122,15 @@ const uploadPendingPkg = async (
   return successResult(plugin);
 };
 
-const processUploadedFile = async (
-  deps: PluginUploadUCDeps,
-  uploadedFile: Input['files'][number],
-  existingPendingPluginKeys: Set<string>,
-  source: PluginSourceType,
-  uploadedPlugins: PluginType[],
-  failed: UploadFailure[]
-) => {
+const processUploadedFile = async ({
+  deps,
+  uploadedFile,
+  existingPendingPluginKeys,
+  source
+}: ProcessUploadedFileParams): Promise<{ plugins: PluginType[]; failed: UploadFailure[] }> => {
+  const plugins: PluginType[] = [];
+  const failed: UploadFailure[] = [];
+
   const [memoryPkgFile, readErr] = await createMemoryFileObjectFromStream({
     file: uploadedFile.file,
     fileName: uploadedFile.fileName,
@@ -132,8 +138,11 @@ const processUploadedFile = async (
   });
 
   if (readErr) {
-    addFailure(failed, uploadedFile.fileName, readErr.reason);
-    return;
+    failed.push({
+      fileName: uploadedFile.fileName,
+      reason: readErr.reason
+    });
+    return { plugins, failed };
   }
 
   deps.logger.debug('memoryPkgFile', { metaData: memoryPkgFile.metaData });
@@ -141,7 +150,16 @@ const processUploadedFile = async (
   const [, extractErr] = await forEachPkgFile(
     deps.pluginPKGFileResolver,
     memoryPkgFile,
-    async (pkgFile) => {
+    async (pkgFileResult, entryFileName) => {
+      const [pkgFile, entryErr] = pkgFileResult;
+      if (entryErr) {
+        failed.push({
+          fileName: entryFileName,
+          reason: entryErr.reason
+        });
+        return;
+      }
+
       const { fileName, etag } = pkgFile.metaData;
       const [plugin, uploadErr] = await uploadPendingPkg(
         deps,
@@ -151,7 +169,10 @@ const processUploadedFile = async (
       );
 
       if (uploadErr) {
-        addFailure(failed, fileName, uploadErr.reason);
+        failed.push({
+          fileName,
+          reason: uploadErr.reason
+        });
         return;
       }
 
@@ -161,13 +182,18 @@ const processUploadedFile = async (
         etag
       });
 
-      uploadedPlugins.push(plugin);
+      plugins.push(plugin);
     }
   );
 
   if (extractErr) {
-    addFailure(failed, uploadedFile.fileName, extractErr.reason);
+    failed.push({
+      fileName: uploadedFile.fileName,
+      reason: extractErr.reason
+    });
   }
+
+  return { plugins, failed };
 };
 
 export const makePluginUploadUC =
@@ -187,47 +213,51 @@ export const makePluginUploadUC =
 
     const uploadedPlugins: PluginType[] = [];
     const failed: UploadFailure[] = [];
-    const [existingPendingPlugins, pendingErr] = await deps.pluginRepo.getPendingPluginIds(
-      source === 'system' ? undefined : source
-    );
-    if (pendingErr) {
-      logger.error('Plugin Upload Pending List Error', toUsecaseErrorLog(pendingErr));
-      return failureResult(
-        { en: 'Failed to get pending plugin ids', 'zh-CN': '获取待确认插件列表失败' },
-        pendingErr
+
+    try {
+      const [existingPendingPlugins, pendingErr] = await deps.pluginRepo.getPendingPluginIds(
+        source === 'system' ? undefined : source
       );
-    }
-    const existingPendingPluginKeys = new Set(existingPendingPlugins.map(toPluginKey));
+      if (pendingErr) {
+        logger.error('Plugin Upload Pending List Error', toUsecaseErrorLog(pendingErr));
+        return failureResult(
+          { en: 'Failed to get pending plugin ids', 'zh-CN': '获取待确认插件列表失败' },
+          pendingErr
+        );
+      }
+      const existingPendingPluginKeys = new Set(existingPendingPlugins.map(toPluginKey));
 
-    const pendingFiles = [...input.files];
-    while (pendingFiles.length > 0) {
-      const uploadedFile = pendingFiles.shift()!;
-      const normalizedFileName = uploadedFile.fileName?.toLowerCase() ?? '';
-      const isPkg = normalizedFileName.endsWith('.pkg');
-      const isZip = isZipFileName(uploadedFile.fileName);
+      while (input.files.length > 0) {
+        const uploadedFile = input.files.shift()!;
+        if (!isSupportedPluginPackageFileName(uploadedFile.fileName)) {
+          destroyStream(uploadedFile.file);
+          failed.push({
+            fileName: uploadedFile.fileName,
+            reason: {
+              en: 'Only .pkg and .zip plugin packages are supported',
+              'zh-CN': '仅支持 .pkg 和 .zip 插件包'
+            }
+          });
+          continue;
+        }
 
-      if (!isPkg && !isZip) {
-        uploadedFile.file.on('error', () => {});
-        uploadedFile.file.destroy();
-        addFailure(failed, uploadedFile.fileName, {
-          en: 'Only .pkg and .zip plugin packages are supported',
-          'zh-CN': '仅支持 .pkg 和 .zip 插件包'
+        const fileResult = await processUploadedFile({
+          deps,
+          uploadedFile,
+          existingPendingPluginKeys,
+          source
         });
-        continue;
+        uploadedPlugins.push(...fileResult.plugins);
+        failed.push(...fileResult.failed);
       }
 
-      await processUploadedFile(
-        deps,
-        uploadedFile,
-        existingPendingPluginKeys,
-        source,
-        uploadedPlugins,
-        failed
-      );
+      return successResult({
+        plugins: uploadedPlugins,
+        ...(failed.length ? { failed } : {})
+      });
+    } finally {
+      while (input.files.length > 0) {
+        destroyStream(input.files.shift()!.file);
+      }
     }
-
-    return successResult({
-      plugins: uploadedPlugins,
-      ...(failed.length ? { failed } : {})
-    });
   };

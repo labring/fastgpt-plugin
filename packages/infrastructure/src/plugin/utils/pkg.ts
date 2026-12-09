@@ -3,11 +3,7 @@ import { ReadableStream } from 'node:stream/web';
 
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriterStream } from '@zip.js/zip.js';
 
-export const bufferToReadable = (buffer: Buffer): Readable =>
-  Readable.from(buffer.length > 0 ? [buffer] : [], { objectMode: false });
-
-const toBuffer = (data: Uint8Array): Buffer =>
-  Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+import { toBuffer } from '@domain/value-objects/file/file-object.vo';
 
 /**
  * @example
@@ -39,7 +35,6 @@ export type PkgBufferEntry = {
 };
 
 export type PkgEntries = PkgEntry[];
-export type EntiesType = PkgEntries;
 
 /**
  * Build a PKG package from a stream of entries.
@@ -112,17 +107,20 @@ const toPkgBufferEntry = (entry: {
   };
 };
 
-export const withZipEntries = async <T>(
-  input: Buffer | Readable,
-  callback: (entries: PkgBufferEntry[]) => Promise<T>
-): Promise<T> => {
+export const openZipEntries = async (
+  input: Buffer | Readable
+): Promise<{ entries: PkgBufferEntry[]; close: () => Promise<void> }> => {
   const zipReader = openZipReader(input);
 
   try {
     const entries = await zipReader.getEntries();
-    return await callback(entries.map(toPkgBufferEntry));
-  } finally {
+    return {
+      entries: entries.map(toPkgBufferEntry),
+      close: () => zipReader.close().catch(() => {})
+    };
+  } catch (error) {
     await zipReader.close().catch(() => {});
+    throw error;
   }
 };
 
@@ -137,30 +135,3 @@ export async function* iterZipEntries(input: Buffer | Readable): AsyncGenerator<
     await zipReader.close().catch(() => {});
   }
 }
-
-/**
- * Unzip a PKG stream and return all extracted entries.
- */
-export const unpkg = async (_pkgStream: Readable): Promise<PkgEntries> => {
-  const entries: PkgEntries = [];
-
-  for await (const entry of iterZipEntries(_pkgStream)) {
-    if (entry.directory || !entry.getBuffer) {
-      entries.push({
-        filename: entry.filename,
-        directory: entry.directory,
-        stream: undefined
-      });
-      continue;
-    }
-
-    const buffer = await entry.getBuffer();
-    entries.push({
-      filename: entry.filename,
-      directory: entry.directory,
-      stream: bufferToReadable(buffer)
-    });
-  }
-
-  return entries;
-};

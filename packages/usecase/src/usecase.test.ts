@@ -957,7 +957,13 @@ describe('makePluginUploadUC', () => {
     });
   });
 
-  it('returns failure when existing pending plugins cannot be listed before create', async () => {
+  it('returns failure and destroys input streams when existing pending plugins cannot be listed before create', async () => {
+    const firstStream = stream();
+    const secondStream = stream();
+    const inputFiles = [
+      { file: firstStream, fileName: 'first.pkg' },
+      { file: secondStream, fileName: 'second.pkg' }
+    ];
     const deps = makeDeps({
       pluginRepo: basePluginRepo({
         getPendingPluginIds: vi.fn().mockResolvedValue(failureResult(reason('pending failed'))),
@@ -966,11 +972,14 @@ describe('makePluginUploadUC', () => {
     });
 
     const [, err] = await makePluginUploadUC(deps)({
-      files: [{ file: stream(), fileName: 'plugin.pkg' }]
+      files: inputFiles
     });
 
     expect(err?.reason.en).toBe('Failed to get pending plugin ids');
     expect(deps.pluginRepo.createPlugin).not.toHaveBeenCalled();
+    expect(firstStream.destroyed).toBe(true);
+    expect(secondStream.destroyed).toBe(true);
+    expect(inputFiles).toHaveLength(0);
   });
 
   it('stores the uploaded plugin as pending on success', async () => {
@@ -1183,14 +1192,22 @@ describe('makePluginUploadUC', () => {
     const firstFile = fileObject('first');
     const secondFile = fileObject('second');
     const events: string[] = [];
+    const inputFiles = [{ file: stream(), fileName: 'bundle.zip' }];
     const deps = makeDeps({
       pluginPKGFileResolver: {
         forEachPluginZipPkg: vi.fn(
-          async (_zipFile: FileObject, onPkgFile: (pkgFile: FileObject) => Promise<void>) => {
+          async (
+            _zipFile: FileObject,
+            onPkgEntry: (
+              pkgFileResult: ReturnType<typeof successResult<FileObject>>,
+              entryFileName: string
+            ) => Promise<void>
+          ) => {
+            expect(inputFiles).toHaveLength(0);
             events.push('extract:first');
-            await onPkgFile(firstFile);
+            await onPkgEntry(successResult(firstFile), firstFile.metaData.fileName);
             events.push('extract:second');
-            await onPkgFile(secondFile);
+            await onPkgEntry(successResult(secondFile), secondFile.metaData.fileName);
             return successResult(undefined);
           }
         ),
@@ -1210,7 +1227,7 @@ describe('makePluginUploadUC', () => {
     });
 
     const [uploaded, err] = await makePluginUploadUC(deps)({
-      files: [{ file: stream(), fileName: 'bundle.zip' }]
+      files: inputFiles
     });
 
     expect(err).toBeNull();
@@ -1230,6 +1247,50 @@ describe('makePluginUploadUC', () => {
       expect.any(Function)
     );
     expect(deps.pluginRepo.createPlugin).toHaveBeenCalledTimes(2);
+  });
+
+  it('records per-entry zip extraction failures and continues uploading remaining entries', async () => {
+    const firstFile = fileObject('first');
+    const thirdFile = fileObject('third');
+    const deps = makeDeps({
+      pluginPKGFileResolver: {
+        forEachPluginZipPkg: vi.fn(
+          async (
+            _zipFile: FileObject,
+            onPkgEntry: (
+              pkgFileResult:
+                | ReturnType<typeof successResult<FileObject>>
+                | ReturnType<typeof failureResult>,
+              entryFileName: string
+            ) => Promise<void>
+          ) => {
+            await onPkgEntry(successResult(firstFile), firstFile.metaData.fileName);
+            await onPkgEntry(failureResult(reason('bad entry')), 'broken.pkg');
+            await onPkgEntry(successResult(thirdFile), thirdFile.metaData.fileName);
+            return successResult(undefined);
+          }
+        ),
+        parsePluginPkg: vi.fn(async (pkgFile: FileObject) => {
+          const pluginId = pkgFile.metaData.fileName.replace(/\.pkg$/, '');
+          return successResult(pluginPkgInfo(plugin({ pluginId })));
+        })
+      }
+    });
+
+    const [uploaded, err] = await makePluginUploadUC(deps)({
+      files: [{ file: stream(), fileName: 'bundle.zip' }]
+    });
+
+    expect(err).toBeNull();
+    expect(uploaded).toEqual({
+      plugins: [plugin({ pluginId: 'first' }), plugin({ pluginId: 'third' })],
+      failed: [
+        {
+          fileName: 'broken.pkg',
+          reason: reason('bad entry')
+        }
+      ]
+    });
   });
 
   it('passes custom source when uploading and rolling back failed pending plugins', async () => {
@@ -1302,8 +1363,7 @@ describe('makePluginInstallUC', () => {
     });
 
     const [result, err] = await makePluginInstallUC(deps)({
-      urls: ['fetch-failed', 'stream-failed'],
-      batchDownloadSize: 1
+      urls: ['fetch-failed', 'stream-failed']
     });
 
     expect(err).toBeNull();
@@ -1320,8 +1380,7 @@ describe('makePluginInstallUC', () => {
     });
 
     const [result] = await makePluginInstallUC(deps)({
-      urls: ['parse-failed'],
-      batchDownloadSize: 1
+      urls: ['parse-failed']
     });
 
     expect(result?.failed).toEqual([
@@ -1338,9 +1397,15 @@ describe('makePluginInstallUC', () => {
     const deps = makeDeps({
       pluginPKGFileResolver: {
         forEachPluginZipPkg: vi.fn(
-          async (_zipFile: FileObject, onPkgFile: (pkgFile: FileObject) => Promise<void>) => {
-            await onPkgFile(firstPkg);
-            await onPkgFile(secondPkg);
+          async (
+            _zipFile: FileObject,
+            onPkgEntry: (
+              pkgFileResult: ReturnType<typeof successResult<FileObject>>,
+              entryFileName: string
+            ) => Promise<void>
+          ) => {
+            await onPkgEntry(successResult(firstPkg), firstPkg.metaData.fileName);
+            await onPkgEntry(successResult(secondPkg), secondPkg.metaData.fileName);
             return successResult(undefined);
           }
         ),
@@ -1352,8 +1417,7 @@ describe('makePluginInstallUC', () => {
     });
 
     const [result, err] = await makePluginInstallUC(deps)({
-      urls: ['https://example.com/plugins.zip'],
-      batchDownloadSize: 1
+      urls: ['https://example.com/plugins.zip']
     });
 
     expect(err).toBeNull();
@@ -1389,8 +1453,7 @@ describe('makePluginInstallUC', () => {
 
     const [result, err] = await makePluginInstallUC(deps)({
       urls: ['https://example.com/plugin.pkg'],
-      source: 'team-a',
-      batchDownloadSize: 1
+      source: 'team-a'
     });
 
     expect(err).toBeNull();
@@ -1422,8 +1485,7 @@ describe('makePluginInstallUC', () => {
 
     const [result, err] = await makePluginInstallUC(deps)({
       urls: ['https://example.com/plugin.pkg'],
-      source: 'team-b',
-      batchDownloadSize: 1
+      source: 'team-b'
     });
 
     expect(err).toBeNull();
@@ -1447,8 +1509,7 @@ describe('makePluginInstallUC', () => {
     });
 
     const [result] = await makePluginInstallUC(deps)({
-      urls: ['https://example.com/bad.zip'],
-      batchDownloadSize: 1
+      urls: ['https://example.com/bad.zip']
     });
 
     expect(result?.failed).toEqual([
@@ -1460,34 +1521,54 @@ describe('makePluginInstallUC', () => {
     expect(deps.pluginPKGFileResolver.parsePluginPkg).not.toHaveBeenCalled();
   });
 
-  it('maps parse failures from zip entries back to the downloaded url', async () => {
+  it('maps parse and per-entry zip extraction failures back to the downloaded url without aborting remaining entries', async () => {
     const entryPkg = fileObject('entry-pkg', 'entry-etag');
+    const validPkg = fileObject('valid-pkg', 'valid-etag');
     const deps = makeDeps({
       pluginPKGFileResolver: {
         forEachPluginZipPkg: vi.fn(
-          async (_zipFile: FileObject, onPkgFile: (pkgFile: FileObject) => Promise<void>) => {
-            await onPkgFile(entryPkg);
+          async (
+            _zipFile: FileObject,
+            onPkgEntry: (
+              pkgFileResult:
+                | ReturnType<typeof successResult<FileObject>>
+                | ReturnType<typeof failureResult>,
+              entryFileName: string
+            ) => Promise<void>
+          ) => {
+            await onPkgEntry(successResult(entryPkg), entryPkg.metaData.fileName);
+            await onPkgEntry(failureResult(reason('bad entry')), 'broken.pkg');
+            await onPkgEntry(successResult(validPkg), validPkg.metaData.fileName);
             return successResult(undefined);
           }
         ),
-        parsePluginPkg: vi.fn().mockResolvedValue(failureResult(reason('parse failed')))
+        parsePluginPkg: vi
+          .fn()
+          .mockResolvedValueOnce(failureResult(reason('parse failed')))
+          .mockResolvedValueOnce(successResult(pluginPkgInfo(plugin({ pluginId: 'valid' }))))
       }
     });
 
     const [result] = await makePluginInstallUC(deps)({
-      urls: ['https://example.com/plugins.zip'],
-      batchDownloadSize: 1
+      urls: ['https://example.com/plugins.zip']
     });
 
-    expect(result?.failed).toEqual([
-      {
-        url: 'https://example.com/plugins.zip',
-        reason: reason('parse failed')
-      }
-    ]);
+    expect(result).toEqual({
+      installed: [{ ...uniqueId, pluginId: 'valid' }],
+      failed: [
+        {
+          url: 'https://example.com/plugins.zip',
+          reason: reason('parse failed')
+        },
+        {
+          url: 'https://example.com/plugins.zip',
+          reason: reason('bad entry')
+        }
+      ]
+    });
   });
 
-  it('installs each download batch before downloading the next batch to bound memory usage', async () => {
+  it('installs each downloaded url before downloading the next url to bound memory usage', async () => {
     const events: string[] = [];
     const deps = makeDeps({
       urlFileFetcher: {
@@ -1510,16 +1591,15 @@ describe('makePluginInstallUC', () => {
         'https://example.com/first.pkg',
         'https://example.com/second.pkg',
         'https://example.com/third.pkg'
-      ],
-      batchDownloadSize: 2
+      ]
     });
 
     expect(err).toBeNull();
     expect(result?.installed).toHaveLength(3);
     expect(events).toEqual([
       'download:https://example.com/first.pkg',
-      'download:https://example.com/second.pkg',
       'parse:first.pkg',
+      'download:https://example.com/second.pkg',
       'parse:second.pkg',
       'download:https://example.com/third.pkg',
       'parse:third.pkg'
@@ -1534,8 +1614,7 @@ describe('makePluginInstallUC', () => {
     });
 
     const [result] = await makePluginInstallUC(deps)({
-      urls: ['active-failed'],
-      batchDownloadSize: 1
+      urls: ['active-failed']
     });
 
     expect(result?.failed?.[0]?.reason.en).toBe('Failed to get active plugins');
@@ -1566,8 +1645,7 @@ describe('makePluginInstallUC', () => {
     });
 
     const [result] = await makePluginInstallUC(deps)({
-      urls: ['create-url', 'register-url'],
-      batchDownloadSize: 1
+      urls: ['create-url', 'register-url']
     });
 
     expect(result?.failed?.map((item) => item.reason.en)).toEqual([
@@ -1610,8 +1688,7 @@ describe('makePluginInstallUC', () => {
     });
 
     const [result, err] = await makePluginInstallUC(deps)({
-      urls: ['tool-url', 'workflow-url'],
-      batchDownloadSize: 1
+      urls: ['tool-url', 'workflow-url']
     });
 
     expect(err).toBeNull();
@@ -1643,8 +1720,7 @@ describe('makePluginInstallUC', () => {
     });
 
     const [result, err] = await makePluginInstallUC(deps)({
-      urls: ['tool-url'],
-      batchDownloadSize: 1
+      urls: ['tool-url']
     });
 
     expect(err).toBeNull();

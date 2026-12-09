@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream';
+import { buffer as readStreamToBuffer } from 'node:stream/consumers';
 
 import { describe, expect, it } from 'vitest';
 
@@ -7,14 +8,6 @@ import {
   createMemoryFileObjectFromStream,
   FileObject
 } from './file-object.vo';
-
-const readAll = async (stream: Readable): Promise<Buffer> => {
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
-};
 
 describe('createMemoryFileObject', () => {
   it('builds a FileObject backed by memory with repeatable non-objectMode streams', async () => {
@@ -44,8 +37,24 @@ describe('createMemoryFileObject', () => {
     expect(streamErr2).toBeNull();
     expect(stream1?.readableObjectMode).toBe(false);
     expect(stream2?.readableObjectMode).toBe(false);
-    expect((await readAll(stream1!)).equals(content)).toBe(true);
-    expect((await readAll(stream2!)).equals(content)).toBe(true);
+    expect((await readStreamToBuffer(stream1!)).equals(content)).toBe(true);
+    expect((await readStreamToBuffer(stream2!)).equals(content)).toBe(true);
+  });
+
+  it('wraps Uint8Array views without copying underlying bytes', async () => {
+    const backing = new Uint8Array([0x00, 0x01, 0x61, 0x62, 0x63, 0xff]);
+    const view = backing.subarray(2, 5);
+    const file = createMemoryFileObject({
+      file: view,
+      fileName: 'slice.txt'
+    });
+
+    const [buf, err] = await file.fileBuffer;
+    expect(err).toBeNull();
+    expect(buf?.buffer).toBe(backing.buffer);
+    expect(buf?.byteOffset).toBe(view.byteOffset);
+    expect(buf?.byteLength).toBe(view.byteLength);
+    expect(buf?.toString('utf8')).toBe('abc');
   });
 
   it('handles empty buffers and detects content type from content or filename', async () => {
@@ -58,7 +67,7 @@ describe('createMemoryFileObject', () => {
     const [stream, err] = await emptyFile.fileStream;
     expect(err).toBeNull();
     expect(stream?.readableObjectMode).toBe(false);
-    expect((await readAll(stream!)).length).toBe(0);
+    expect((await readStreamToBuffer(stream!)).length).toBe(0);
 
     const utf8Markdown = createMemoryFileObject({
       file: Buffer.from('# 中文文档\n'),
@@ -83,6 +92,23 @@ describe('createMemoryFileObjectFromStream', () => {
 
     const [buf] = await file!.fileBuffer;
     expect(buf?.toString('utf8')).toBe('hello world');
+  });
+
+  it('wraps a single Uint8Array stream chunk without copying underlying bytes', async () => {
+    const backing = new Uint8Array([0x10, 0x68, 0x69, 0x20]);
+    const view = backing.subarray(1, 3);
+    const [file, err] = await createMemoryFileObjectFromStream({
+      file: Readable.from([view], { objectMode: true }),
+      fileName: 'chunk.pkg',
+      contentType: 'application/zip'
+    });
+
+    expect(err).toBeNull();
+    const [buf] = await file!.fileBuffer;
+    expect(buf?.buffer).toBe(backing.buffer);
+    expect(buf?.byteOffset).toBe(view.byteOffset);
+    expect(buf?.byteLength).toBe(view.byteLength);
+    expect(buf?.toString('utf8')).toBe('hi');
   });
 
   it('returns a failureResult when the input stream errors', async () => {

@@ -7,7 +7,7 @@ import type { Result } from '../../value-objects/result.vo';
 export interface PluginPKGFilePort {
   forEachPluginZipPkg(
     zipFile: FileObject,
-    onPkgFile: (pkgFile: FileObject) => Promise<void>
+    onPkgEntry: (pkgFileResult: Result<FileObject>, entryFileName: string) => Promise<void>
   ): Promise<Result<void>>;
 
   parsePluginPkg(

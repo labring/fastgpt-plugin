@@ -156,3 +156,10 @@ export function detectMimeTypeFromContent(
 
   return fallback;
 }
+
+export function detectFileMimeType(buffer: Buffer, fileName?: string): MIMEType {
+  const fallback = fileName
+    ? (getMimeTypeFromFilename(fileName) ?? FALLBACK_CONTENT_TYPE)
+    : FALLBACK_CONTENT_TYPE;
+  return detectMimeTypeFromContent(buffer, fallback);
+}

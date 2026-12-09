@@ -1,6 +1,5 @@
-import { Readable } from 'node:stream';
-
 import { PluginContract } from '@interface-adapter/contracts/route/plugin.contract';
+import { parsePluginUploadFormData } from '@interface-adapter/http/plugin-upload';
 import type { Context } from 'hono';
 
 import type { PluginPKGFilePort } from '@domain/ports/plugin/plugin-pkg-file.port';
@@ -18,8 +17,7 @@ import { makePluginPruneDisabledUC } from '@usecase/plugin/plugin-prune-disabled
 import { makePluginTagListUC } from '@usecase/plugin/plugin-tag-list.uc';
 import { makePluginUploadUC } from '@usecase/plugin/plugin-upload.uc';
 import { makePluginVersionsUC } from '@usecase/plugin/plugin-versions.uc';
-import { createRoute } from '@infrastructure/hono/utils/response';
-import { createOpenAPIHono, R } from '@infrastructure/hono/utils/response';
+import { createOpenAPIHono, createRoute, R } from '@infrastructure/hono/utils/response';
 import { getLogger, mod } from '@infrastructure/logger';
 
 export type PluginRouteDeps = {
@@ -46,94 +44,15 @@ export const makePluginRoute = (deps: PluginRouteDeps) => {
     return R.empty(c);
   });
 
-  const createLazyFileStream = (file: File): Readable => {
-    let pendingFile: File | undefined = file;
-    let started = false;
-
-    return new Readable({
-      read() {
-        if (started) return;
-        started = true;
-
-        if (!pendingFile) {
-          this.push(null);
-          return;
-        }
-
-        const current = pendingFile;
-        pendingFile = undefined;
-
-        current
-          .arrayBuffer()
-          .then((arrayBuffer) => {
-            if (this.destroyed) return;
-            if (arrayBuffer.byteLength > 0) {
-              this.push(Buffer.from(arrayBuffer));
-            }
-            this.push(null);
-          })
-          .catch((error) => {
-            if (!this.destroyed) {
-              this.destroy(error instanceof Error ? error : new Error(String(error)));
-            }
-          });
-      },
-      destroy(err, cb) {
-        pendingFile = undefined;
-        cb(err);
-      }
-    });
-  };
-
-  const extractUploadInput = async (c: Context) => {
-    const formData = await c.req.formData();
-    const rawFiles = formData.getAll('files');
-    formData.delete('files');
-
-    if (!rawFiles.length) {
-      return {
-        error: {
-          en: 'file is required',
-          'zh-CN': '没有上传文件'
-        }
-      };
-    }
-
-    const invalidFile = rawFiles.find((file) => !(file instanceof File));
-    if (invalidFile) {
-      return {
-        error: {
-          en: 'file must be a File instance',
-          'zh-CN': '上传的文件必须是一个 File 实例'
-        }
-      };
-    }
-
-    const source = String(formData.get('source') ?? 'system');
-    const files: { file: Readable; fileName?: string }[] = [];
-    while (rawFiles.length > 0) {
-      const file = rawFiles.shift() as File;
-      files.push({
-        file: createLazyFileStream(file),
-        fileName: file.name
-      });
-    }
-
-    return { source, files };
-  };
-
   const handleUpload = async (c: Context) => {
     const pluginUploadUC = makePluginUploadUC(usecaseDeps);
-    const extracted = await extractUploadInput(c);
+    const [parsed, parseErr] = parsePluginUploadFormData(await c.req.formData());
 
-    if (extracted.error) {
-      return R.fail(c, 400, extracted.error);
+    if (parseErr) {
+      return R.fail(c, 400, parseErr.reason);
     }
 
-    const [result, err] = await pluginUploadUC({
-      source: extracted.source,
-      files: extracted.files
-    });
+    const [result, err] = await pluginUploadUC(parsed);
 
     if (err) {
       return R.fail(c, 400, err.error);
@@ -292,8 +211,7 @@ export const makePluginRoute = (deps: PluginRouteDeps) => {
       const body = c.req.valid('json');
       const [result, err] = await pluginInstallUC({
         urls: body.urls,
-        source: body.source,
-        batchDownloadSize: 1
+        source: body.source
       });
 
       if (err) {

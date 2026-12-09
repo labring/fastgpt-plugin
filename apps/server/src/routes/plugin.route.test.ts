@@ -100,7 +100,25 @@ describe('plugin route upload and install memory-bounded flows', () => {
     expect(body.data.failed?.[0]?.fileName).toBe('notes.txt');
   });
 
-  it('installs URLs one download batch at a time (batchDownloadSize: 1)', async () => {
+  it('rejects a File value passed in the source FormData field with HTTP 400', async () => {
+    const app = createRoute();
+    const formData = new FormData();
+    formData.append('files', new File(['pkg-bytes'], 'demo.pkg', { type: 'application/zip' }));
+    formData.append('source', new File(['not-a-string'], 'source.txt', { type: 'text/plain' }));
+
+    const response = await app.request('/plugin/upload', {
+      method: 'POST',
+      body: formData
+    });
+
+    expect(response.status).toBe(400);
+    const body = (await response.json()) as {
+      error?: { reason?: { en?: string } };
+    };
+    expect(body.error?.reason?.en).toBe('source must be a string');
+  });
+
+  it('installs URLs sequentially one download at a time', async () => {
     const events: string[] = [];
     const getFileStream = vi.fn(async (url: string) => {
       events.push(`download:${url}`);
