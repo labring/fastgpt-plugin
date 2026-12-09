@@ -63,7 +63,7 @@ describe.skipIf(!enabled)('Coworkerd real-cluster driver smoke', () => {
         }) });
       `);
       const code = await compileWorker({ entry, invokeGatewayUrl: gatewayUrl });
-      const pluginConfig = { tenantId, limits: { cpuMs: 200, memoryMiB: 128 } };
+      const pluginConfig = { tenantId, limits: { cpuMs: 30_000, memoryMiB: 128 } };
       driver = new CoworkerdPluginRuntimeDriver({
         config: { apiServerUrl: apiUrl, ingressUrl, managementToken, defaultLimits: pluginConfig.limits, internalInvokeGatewayUrl: gatewayUrl, requestTimeoutMs: 30_000 },
         defaultPluginConfig: pluginConfig,
@@ -72,7 +72,7 @@ describe.skipIf(!enabled)('Coworkerd real-cluster driver smoke', () => {
           savePluginRuntimeConfig: async () => successResult({}),
           resetPluginRuntimeConfig: async () => successResult(pluginConfig)
         },
-        resolveWorkerCode: async () => successResult(code), package: packageWorkerBundle, compatibilityDate: '2026-01-01'
+        resolveWorkerCode: async () => successResult(code), package: packageWorkerBundle, compatibilityDate: '2026-11-16'
       });
       const uniqueId = { pluginId: 'Smoke_Test', version: '1.0.0', etag: 'test-immutable' };
       const registration = await driver.register(uniqueId);

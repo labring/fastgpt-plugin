@@ -34,7 +34,7 @@ async function fixture(code = source) {
   await writeFile(entry, code);
   return {
     entry, tenantId: 'system', workerId: 'hello', versionId: 'v1',
-    compatibilityDate: '2026-01-01', invokeGatewayUrl: 'https://host.invalid/invoke'
+    compatibilityDate: '2026-11-16', invokeGatewayUrl: 'https://host.invalid/invoke'
   };
 }
 
@@ -197,15 +197,19 @@ export default defineToolSet({
       import { createHmac } from 'node:crypto';
       import http2 from 'node:http2';
       import { createRequire } from 'node:module';
+      import { performance } from 'node:perf_hooks';
+      import { isatty } from 'node:tty';
       const req = createRequire(import.meta.url);
-      export default { buffer: Buffer.isBuffer, createHmac, http2, req };
+      export default { buffer: Buffer.isBuffer, createHmac, http2, req, performance, isatty };
     `);
     const code = await compileWorker({ ...options, bundledInput: true });
     expect(code).toContain('node:buffer');
     expect(code).toContain('node:crypto');
     expect(code).toContain('node:http2');
     expect(code).toContain('node:module');
-    expect(code).toContain('getPrototypeOf');
+    expect(code).toContain('node:perf_hooks');
+    expect(code).toContain('node:tty');
+    expect(code).not.toContain('getPrototypeOf');
     expect(code).toContain('file:///worker.mjs');
     expect(code).not.toContain('import.meta.url');
   });

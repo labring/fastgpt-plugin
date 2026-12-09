@@ -15,7 +15,7 @@ describe('CoworkerdConfigSchema', () => {
     expect(parsed.ingressUrl).toBe('http://ingress.coworkerd.local:8930');
     expect(parsed.managementToken).toBe('admin-secret-token');
     expect(parsed.defaultLimits).toEqual({
-      cpuMs: 200,
+      cpuMs: 30_000,
       memoryMiB: 128
     });
     expect(parsed.requestTimeoutMs).toBe(30_000);
@@ -44,7 +44,7 @@ describe('CoworkerdConfigSchema', () => {
   });
 
   it('validates tenant identity and infrastructure-only plugin configuration', () => {
-    expect(CoworkerdPluginConfigSchema.parse({ tenantId: 'project-1', limits: {} })).toEqual({ tenantId: 'project-1', limits: { cpuMs: 200, memoryMiB: 128 } });
+    expect(CoworkerdPluginConfigSchema.parse({ tenantId: 'project-1', limits: {} })).toEqual({ tenantId: 'project-1', limits: { cpuMs: 30_000, memoryMiB: 128 } });
     for (const tenantId of ['routes', 'generation', '../x', '', 'Tenant']) {
       expect(CoworkerdPluginConfigSchema.safeParse({ tenantId, limits: {} }).success).toBe(false);
     }

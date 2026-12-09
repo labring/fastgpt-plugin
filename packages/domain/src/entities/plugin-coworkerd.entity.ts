@@ -1,7 +1,7 @@
 import z from 'zod';
 
 export const CoworkerdWorkerLimitsSchema = z.object({
-  cpuMs: z.number().int().positive().default(200),
+  cpuMs: z.number().int().positive().default(30_000),
   memoryMiB: z.number().int().positive().default(128)
 });
 export type CoworkerdWorkerLimitsType = z.infer<typeof CoworkerdWorkerLimitsSchema>;
@@ -17,7 +17,7 @@ export const CoworkerdConfigSchema = z.object({
   ingressUrl: z.string().url(),
   managementToken: z.string().min(1),
   defaultLimits: CoworkerdWorkerLimitsSchema.default({
-    cpuMs: 200,
+    cpuMs: 30_000,
     memoryMiB: 128
   }),
   internalInvokeGatewayUrl: z.string().url().optional(),
