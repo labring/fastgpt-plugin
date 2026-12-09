@@ -32,6 +32,7 @@
     "prepublishOnly": "pnpm run build"
   },
   "dependencies": {
+    "@fastgpt-plugin/sdk-factory": "workspace:*",
     "@inquirer/prompts": "^8.2.0",
     "@oxc-parser/binding-wasm32-wasi": "^0.112.0",
     "commander": "^14.0.3",
@@ -55,5 +56,8 @@
   },
   "engines": {
     "node": ">=22.12.0"
+  },
+  "optionalDependencies": {
+    "workerd": "^1.20261129.1"
   }
 }

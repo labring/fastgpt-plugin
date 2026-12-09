@@ -368,7 +368,7 @@ function createChildToolSnapshot(
   };
 }
 
-function pickTargetTool(snapshot: DebugPluginSnapshot, toolId?: string): DebugToolSnapshot {
+export function pickTargetTool(snapshot: DebugPluginSnapshot, toolId?: string): DebugToolSnapshot {
   if (!snapshot.isToolSet) {
     return snapshot.tools[0];
   }
