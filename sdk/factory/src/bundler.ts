@@ -70,6 +70,7 @@ const NODE_COMPAT_BUILTINS = new Set<string>([
   'node:path',
   'node:path/posix',
   'node:path/win32',
+  'node:perf_hooks',
   'node:process',
   'node:punycode',
   'node:querystring',
@@ -82,6 +83,7 @@ const NODE_COMPAT_BUILTINS = new Set<string>([
   'node:timers',
   'node:timers/promises',
   'node:tls',
+  'node:tty',
   'node:url',
   'node:util',
   'node:util/types',
@@ -92,25 +94,6 @@ function resolveNodeCompatBuiltin(id: string): string | undefined {
   const normalized = id.startsWith('node:') ? id : `node:${id}`;
   return NODE_COMPAT_BUILTINS.has(normalized) ? normalized : undefined;
 }
-
-const NODE_MODULE_SHIM_ID = '\0fastgpt-node-module-shim';
-
-const NODE_MODULE_SHIM_CODE = `
-import * as __nativeModule from 'node:module';
-export * from 'node:module';
-export function createRequire(filename) {
-  const rawRequire = __nativeModule.createRequire(filename);
-  const wrapped = (id) => {
-    const mod = rawRequire(id);
-    if (mod && typeof mod === 'object' && Object.getPrototypeOf(mod) === null && 'default' in mod) {
-      return mod.default;
-    }
-    return mod;
-  };
-  return Object.assign(wrapped, rawRequire);
-}
-export default { ...__nativeModule, createRequire };
-`;
 
 const require = createRequire(import.meta.url);
 
@@ -159,8 +142,11 @@ export async function compileWorker(options: WorkerCompileOptions): Promise<stri
       format: 'esm',
       dts: false,
       clean: false,
-      // workerd leaves import.meta.url undefined, which breaks CJS-interop shims
-      // calling createRequire(import.meta.url) at module top level.
+      // Under compatibilityDate <= 2026-11-16, workerd uses the legacy module registry where
+      // import.meta.url is undefined, breaking CJS-interop shims calling createRequire(import.meta.url)
+      // at module top level. Coworkerd v0.6.2 hits a NewModuleRegistry assertion for >= 2026-11-17
+      // (coworkerd/coworkerd#369, fixed in PR #374 / upcoming v0.6.3); keep this define until
+      // Coworkerd is upgraded past v0.6.2 and default compatibilityDate >= 2026-11-17.
       define: {
         'import.meta.url': '"file:///worker.mjs"'
       },
@@ -172,14 +158,8 @@ export async function compileWorker(options: WorkerCompileOptions): Promise<stri
         resolveId: {
           order: 'pre',
           handler(id, importer) {
-            if (id === NODE_MODULE_SHIM_ID) {
-              return NODE_MODULE_SHIM_ID;
-            }
             const nodeCompatBuiltin = resolveNodeCompatBuiltin(id);
             if (nodeCompatBuiltin) {
-              if (nodeCompatBuiltin === 'node:module' && importer !== NODE_MODULE_SHIM_ID) {
-                return NODE_MODULE_SHIM_ID;
-              }
               return { id: nodeCompatBuiltin, external: true };
             }
             if (isBuiltin(id) || id.endsWith('.node')) {
@@ -196,11 +176,6 @@ export async function compileWorker(options: WorkerCompileOptions): Promise<stri
             if (id.startsWith('@fastgpt-plugin/sdk-factory/')) {
               throw new Error(`Unsupported SDK subpath in Worker build: ${id}`);
             }
-          }
-        },
-        load(id) {
-          if (id === NODE_MODULE_SHIM_ID) {
-            return NODE_MODULE_SHIM_CODE;
           }
         },
         generateBundle(_output, bundle) {

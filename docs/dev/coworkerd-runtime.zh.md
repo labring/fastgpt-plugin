@@ -9,8 +9,8 @@ Coworkerd 作为 FastGPT Plugin server 的全局主 runtime，通过 `PLUGIN_RUN
 - `COWORKERD_API_SERVER_URL`
 - `COWORKERD_INGRESS_URL`
 - `COWORKERD_MANAGEMENT_TOKEN`（只在 FastGPT server）
-- `COWORKERD_COMPATIBILITY_DATE`（默认 `2026-01-01`）
-- `COWORKERD_DEFAULT_CPU_MS` / `COWORKERD_DEFAULT_MEMORY_MIB`
+- `COWORKERD_COMPATIBILITY_DATE`（默认 `2026-11-16`）
+- `COWORKERD_DEFAULT_CPU_MS`（默认 `30000`） / `COWORKERD_DEFAULT_MEMORY_MIB`（默认 `128`）
 - `COWORKERD_FALLBACK_TO_LOCAL_POOL`（可选，默认 `false`；设为 `true` 时启用 Coworkerd → LocalPool 兼容回退）
 - `INTERNAL_PLUGIN_INVOKE_GATEWAY_URL` / `INTERNAL_PLUGIN_INVOKE_SECRET`
 
@@ -26,7 +26,7 @@ Coworkerd 作为 FastGPT Plugin server 的全局主 runtime，通过 `PLUGIN_RUN
 
 ### 生命周期与失败语义
 
-1. **upload：判断运行时并构建。** 由服务端选定的全局主运行时决定是否执行 Worker 构建；仅 `PLUGIN_RUNTIME_MODE=coworkerd` 执行。解包 `.pkg` 后，以其中的 `index.js` 为入口重打包，打包依赖、替换 SDK 并注入 Shim；拒绝当前 Web-only profile 不支持的 Node 内置模块（如 `child_process`、`fs`、`net`、`http2` 等）、原生扩展和残留外部导入；纯内存与编码模块（如 `buffer` / `node:buffer`）已由服务端自动注入轻量纯 JS Polyfill 并绑定 `globalThis.Buffer`。LocalPool 等其他模式沿用原上传流程，不要求通过 Worker 构建校验。
+1. **upload：判断运行时并构建。** 由服务端选定的全局主运行时决定是否执行 Worker 构建；仅 `PLUGIN_RUNTIME_MODE=coworkerd` 执行。解包 `.pkg` 后，以其中的 `index.js` 为入口重打包，打包依赖、替换 SDK 并注入 Shim；启用 `compatibilityFlags: ['nodejs_compat']`，将 `workerd` 支持的 `node:*` 内置模块保留为 external 导入，同时拒绝宿主机/逃逸类 Node 内置模块（如 `node:child_process`、`node:fs`、`node:vm`、`node:worker_threads`）、`.node` 原生扩展和残留外部导入。LocalPool 等其他模式沿用原上传流程，不要求通过 Worker 构建校验。
 2. **构建成功：保存 pending 产物。** 将 Worker 代码和必要元数据保存到 Plugin Server 的私有文件存储，与原插件文件、pending 记录关联。这里的“上传产物”是保存到 Plugin Server 的存储，此时不调用 Coworkerd 部署 API。
 3. **构建失败：该插件 upload 失败（默认）。** 返回明确的构建原因，清理本次临时文件和不再被引用的产物，不留下可确认的成功 pending 安装。现有批量上传支持部分成功：失败项进入 `failed`，其他成功项仍可返回。仅当显式开启 `COWORKERD_FALLBACK_TO_LOCAL_POOL=true` 时，才保留原始 `index.js` 完成上传，并在注册/调用时回退到 LocalPool。
 4. **confirm → register：部署已有产物。** 读取已保存的 Worker 代码，根据实际 tenant、worker/version 标识和路由组装 Coworkerd v2 tar，发送给 Coworkerd 执行 Trial Load 和激活；此时通常不再重新编译插件。注册失败按现有确认回滚流程处理，向 confirm 返回部署错误；默认不自动回退 LocalPool（除非显式开启 `COWORKERD_FALLBACK_TO_LOCAL_POOL=true`）。
