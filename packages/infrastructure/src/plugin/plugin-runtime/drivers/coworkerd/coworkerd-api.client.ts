@@ -109,29 +109,6 @@ export class CoworkerdApiClient {
     return failureResult(tenantErr!);
   }
 
-  async setTenantDefaultLimits(
-    tenantId: string,
-    defaultLimits: CoworkerdWorkerLimitsType
-  ): Promise<Result<void>> {
-    const path = `/v1/tenants/${encodeURIComponent(tenantId)}`;
-
-    const [, err] = await this.request<unknown>({
-      path,
-      method: 'PATCH',
-      body: JSON.stringify({ defaultLimits }),
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      failureReason: {
-        en: `Failed to update default limits for tenant ${tenantId}`,
-        'zh-CN': `更新租户 ${tenantId} 的默认资源限制失败`
-      }
-    });
-
-    if (err) return failureResult(err);
-    return successResult(undefined);
-  }
-
   async uploadVersion(arg: {
     tenantId: string;
     workerId: string;

@@ -110,4 +110,38 @@ describe('Coworkerd error handler', () => {
     expect(mapped.code).toBe(ErrorCode.pluginRuntimeTrialLoadFailed);
     expect(mapErrorToFailureKind(mapped)).toBe('trial_load_failed');
   });
+
+  it('treats v0.6.3 node capacity and unknown outcome 503s as cluster unavailable rather than quota violations', async () => {
+    for (const payload of [
+      { code: 'PROCESS_MEMORY_PRESSURE', reason: 'process memory pressure' },
+      { code: 'NODE_CPU_SATURATED', reason: 'node cpu saturated' },
+      { code: 'DEPLOYMENT_OUTCOME_UNKNOWN', reason: 'manifest outcome unknown' }
+    ]) {
+      const response = new Response(JSON.stringify(payload), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' }
+      });
+      const error = await mapCoworkerdHttpError(response);
+      expect(error.code).toBe(ErrorCode.pluginRuntimeClusterUnavailable);
+      expect(isClusterTransportFailure(error, 503)).toBe(true);
+      expect(isClusterTransportFailure(payload, 503)).toBe(true);
+      expect(mapErrorToFailureKind(error)).toBe('cluster_unavailable');
+    }
+  });
+
+  it('does not misclassify 422 QUOTA_EXCEEDED as pluginRuntimeTrialLoadFailed', async () => {
+    const response = new Response(JSON.stringify({ code: 'QUOTA_EXCEEDED', reason: 'maxWorkerCpuMs exceeded' }), {
+      status: 422,
+      headers: { 'Content-Type': 'application/json' }
+    });
+    const httpErr = await mapCoworkerdHttpError(response);
+    expect(httpErr.code).toBe(ErrorCode.pluginInvokeFailed);
+
+    const apiErr = mapCoworkerdApiError({
+      code: 'QUOTA_EXCEEDED',
+      message: 'maxWorkerCpuMs exceeded',
+      data: { status: 422 }
+    });
+    expect(apiErr.code).toBe(ErrorCode.operationFailed);
+  });
 });

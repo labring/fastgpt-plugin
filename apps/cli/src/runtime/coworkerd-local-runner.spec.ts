@@ -190,7 +190,7 @@ describe('coworkerd-local-runner', () => {
     expect(verify.errors[0]).toContain('node:quic');
   }, 20_000);
 
-  it('supports node:perf_hooks via createRequire at default 2026-11-16 compatibility date', async () => {
+  it('supports node:perf_hooks via createRequire at default 2026-11-29 compatibility date', async () => {
     const pluginDir = await makeTempPlugin(`
       import { createRequire } from 'node:module';
       import { createToolHandler, defineTool } from '@fastgpt-plugin/sdk-factory';

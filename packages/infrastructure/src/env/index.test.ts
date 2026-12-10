@@ -172,7 +172,7 @@ describe('env AUTH_TOKEN', () => {
     process.env.INTERNAL_PLUGIN_INVOKE_SECRET = 'test-only-secret-with-at-least-32-characters';
     const { serverEnv } = await import('./index');
     expect(serverEnv.PLUGIN_RUNTIME_MODE).toBe('coworkerd');
-    expect(serverEnv.COWORKERD_COMPATIBILITY_DATE).toBe('2026-11-16');
+    expect(serverEnv.COWORKERD_COMPATIBILITY_DATE).toBe('2026-11-29');
     expect(serverEnv.COWORKERD_DEFAULT_CPU_MS).toBe(30_000);
     expect(serverEnv.COWORKERD_DEFAULT_MEMORY_MIB).toBe(128);
   });
@@ -198,7 +198,7 @@ describe('env AUTH_TOKEN', () => {
     process.env.INTERNAL_PLUGIN_INVOKE_SECRET = 'test-only-secret-with-at-least-32-characters';
     const { serverEnv } = await import('./index');
     expect(serverEnv.PLUGIN_RUNTIME_MODE).toBe('coworkerd');
-    expect(serverEnv.COWORKERD_COMPATIBILITY_DATE).toBe('2026-11-16');
+    expect(serverEnv.COWORKERD_COMPATIBILITY_DATE).toBe('2026-11-29');
     expect(serverEnv.COWORKERD_DEFAULT_CPU_MS).toBe(30_000);
     expect(serverEnv.COWORKERD_DEFAULT_MEMORY_MIB).toBe(128);
     expect(serverEnv.COWORKERD_FALLBACK_TO_LOCAL_POOL).toBe(false);

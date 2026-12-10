@@ -72,13 +72,17 @@ describe('CoworkerdPluginRuntimeDriver', () => {
   it('publishes an activating trial-load archive, applies limits and waits for node revisions', async () => {
     const f = fixture();
     expect((await f.driver.register(id))[1]).toBeNull();
-    expect(f.build).toHaveBeenCalledWith(expect.objectContaining({ code: 'compiled-worker-code', tenantId: 'system', activate: true }));
+    expect(f.build).toHaveBeenCalledWith(expect.objectContaining({
+      code: 'compiled-worker-code',
+      tenantId: 'system',
+      limits: defaults.limits,
+      activate: true
+    }));
     const buildOptions = f.build.mock.calls[0][0];
     expect(buildOptions.workerId).toMatch(/^fg-[a-f0-9]{48}$/);
     expect(f.calls.map((c) => [c.method, c.path])).toEqual([
       ['GET', '/v1/tenants/system'],
       ['PUT', `/v1/tenants/system/workers/${buildOptions.workerId}/versions/${buildOptions.versionId}`],
-      ['PATCH', `/v1/tenants/system/workers/${buildOptions.workerId}`],
       ['GET', '/v1/status']
     ]);
     expect(String(f.managementFetch.mock.calls[1][0])).toContain('?activate=true');
@@ -249,7 +253,7 @@ describe('CoworkerdPluginRuntimeDriver', () => {
     expect(await f.driver.getConfig(id.pluginId)).toEqual([updated, null]);
     await f.invoke();
     expect(f.build).toHaveBeenCalledTimes(1);
-    expect(f.calls.filter((c) => c.method === 'PATCH').map((c) => JSON.parse(String(c.body)))).toEqual([{ limits: defaults.limits }, { limits: updated.limits }]);
+    expect(f.calls.filter((c) => c.method === 'PATCH').map((c) => JSON.parse(String(c.body)))).toEqual([{ limits: updated.limits }]);
     expect((await f.driver.updateConfig(id.pluginId, { ...updated, tenantId: 'another' }))[1]).not.toBeNull();
     expect((await f.driver.updateConfig(id.pluginId, { ...updated, token: 'secret' } as never))[1]).not.toBeNull();
     await f.driver.resetConfig(id.pluginId);
@@ -314,49 +318,20 @@ describe('CoworkerdPluginRuntimeDriver', () => {
     expect(secondVersionId).not.toBe(firstVersionId);
   });
 
-  it('syncs tenant defaultLimits and waits for propagation before Trial Load when limits differ', async () => {
-    let revision = 1;
-    const calls: { path: string; method?: string; body: unknown }[] = [];
-    const f = fixture({
-      config: {
-        apiServerUrl: 'https://management.internal',
-        ingressUrl: 'https://ingress.internal',
-        managementToken: 'management-only',
-        defaultLimits: { cpuMs: 2000, memoryMiB: 256 },
-        internalInvokeGatewayUrl: gatewayUrl,
-        requestTimeoutMs: 1000
-      },
-      managementFetch: vi.fn<typeof fetch>(async (url, init) => {
-        const path = new URL(String(url)).pathname;
-        calls.push({ path, method: init?.method, body: init?.body });
-        if (path === '/v1/status') {
-          return Response.json({
-            storage: { tenantsRevision: String(revision) },
-            nodes: [{ nodeId: 'node-1', reachable: true, storage: { appliedTenantsRevision: String(revision) } }]
-          });
-        }
-        if (init?.method === 'GET' && path.endsWith('/system')) {
-          return Response.json({ tenant: { name: 'system', defaultLimits: {} } });
-        }
-        revision++;
-        if (init?.method === 'PATCH' && path.endsWith('/system')) {
-          return Response.json({ tenant: { name: 'system', defaultLimits: { cpuMs: 2000, memoryMiB: 256 } } });
-        }
-        if (path.includes('/versions/')) return Response.json({ active: true });
-        return new Response(null, { status: 204 });
-      })
-    });
+  it('packages custom Worker limits into the initial activating upload without pre-upload tenant PATCH or post-upload worker PATCH', async () => {
+    const customLimits = { cpuMs: 2000, memoryMiB: 256 };
+    const f = fixture();
+    f.configRepo.getPluginRuntimeConfig.mockResolvedValue(
+      successResult({ tenantId: 'system', limits: customLimits })
+    );
 
     expect((await f.driver.register(id))[1]).toBeNull();
     const buildOptions = f.build.mock.calls[0][0];
-    expect(calls.map((c) => [c.method, c.path])).toEqual([
+    expect(buildOptions.limits).toEqual(customLimits);
+    expect(f.calls.map((c) => [c.method, c.path])).toEqual([
       ['GET', '/v1/tenants/system'],
-      ['PATCH', '/v1/tenants/system'],
-      ['GET', '/v1/status'],
       ['PUT', `/v1/tenants/system/workers/${buildOptions.workerId}/versions/${buildOptions.versionId}`],
-      ['PATCH', `/v1/tenants/system/workers/${buildOptions.workerId}`],
       ['GET', '/v1/status']
     ]);
-    expect(JSON.parse(String(calls[1].body))).toEqual({ defaultLimits: { cpuMs: 2000, memoryMiB: 256 } });
   });
 });

@@ -19,7 +19,7 @@ const result = await buildWorkerBundle({
   tenantId: 'system',
   workerId: 'example',
   versionId: 'v1',
-  compatibilityDate: '2026-11-16',
+  compatibilityDate: '2026-11-29',
   invokeGatewayUrl: 'https://plugin-host.internal/internal/plugin-invoke/v1',
   activate: true
 });

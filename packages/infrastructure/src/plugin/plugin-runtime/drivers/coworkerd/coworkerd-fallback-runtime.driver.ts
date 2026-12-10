@@ -152,7 +152,7 @@ export function classifyCoworkerdFallbackError(failure: ResultFailure): Fallback
   //    waitForPropagation, or raw HTTP/network errors).
   for (const candidate of candidates) {
     const normalizedCode = candidate.code?.toUpperCase() ?? '';
-    if (normalizedCode === 'LOAD_FAILED' || candidate.status === 422) {
+    if (normalizedCode === 'LOAD_FAILED' || (candidate.status === 422 && (!normalizedCode || normalizedCode === 'HTTP_422'))) {
       return { eligible: true, sticky: true, reason: 'trial_load_failed' };
     }
   }

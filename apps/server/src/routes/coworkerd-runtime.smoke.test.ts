@@ -72,7 +72,7 @@ describe.skipIf(!enabled)('Coworkerd real-cluster driver smoke', () => {
           savePluginRuntimeConfig: async () => successResult({}),
           resetPluginRuntimeConfig: async () => successResult(pluginConfig)
         },
-        resolveWorkerCode: async () => successResult(code), package: packageWorkerBundle, compatibilityDate: '2026-11-16'
+        resolveWorkerCode: async () => successResult(code), package: packageWorkerBundle, compatibilityDate: '2026-11-29'
       });
       const uniqueId = { pluginId: 'Smoke_Test', version: '1.0.0', etag: 'test-immutable' };
       const registration = await driver.register(uniqueId);
