@@ -149,7 +149,7 @@ const ServerEnvShape = {
   COWORKERD_API_SERVER_URL: z.url().optional(),
   COWORKERD_INGRESS_URL: z.url().optional(),
   COWORKERD_MANAGEMENT_TOKEN: z.string().min(1).optional(),
-  COWORKERD_COMPATIBILITY_DATE: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default('2026-11-16'),
+  COWORKERD_COMPATIBILITY_DATE: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default('2026-11-29'),
   COWORKERD_DEFAULT_CPU_MS: PositiveIntSchema.default(30_000),
   COWORKERD_DEFAULT_MEMORY_MIB: PositiveIntSchema.default(128),
   COWORKERD_FALLBACK_TO_LOCAL_POOL: BoolStringSchema.default(false),

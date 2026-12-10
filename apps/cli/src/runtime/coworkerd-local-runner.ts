@@ -20,7 +20,7 @@ import type { SystemVarType } from '@domain/value-objects/system-var.vo';
 
 import type { DebugPluginRunResult } from '../debug/session';
 
-export const DEFAULT_COWORKERD_COMPATIBILITY_DATE = '2026-11-16';
+export const DEFAULT_COWORKERD_COMPATIBILITY_DATE = '2026-11-29';
 export const DEFAULT_COWORKERD_COMPATIBILITY_FLAGS = ['nodejs_compat'] as const;
 export const COWORKERD_MAX_MODULE_BYTES = 10 * 1024 * 1024;
 export const COWORKERD_COLD_START_WARN_BYTES = 1024 * 1024;
@@ -32,7 +32,7 @@ export type LocalCoworkerdRunnerOptions = {
   bundledInput?: boolean;
   /** Local directory for virtual `invoke.uploadFile()` calls. Omit for verify-only mode. */
   uploadDir?: string;
-  /** workerd compatibility date. Defaults to `2026-11-16` to match Coworkerd server. */
+  /** workerd compatibility date. Defaults to `2026-11-29` to match Coworkerd server. */
   compatibilityDate?: string;
   /** Optional explicit path to the `workerd` executable. */
   workerdBin?: string;

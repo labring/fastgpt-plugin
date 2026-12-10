@@ -28,6 +28,8 @@ export type WorkerPackageOptions = {
   compatibilityDate: string;
   /** Compatibility flags forwarded to workerd; defaults to `['nodejs_compat']`. */
   compatibilityFlags?: string[];
+  /** Optional Worker CPU/memory limits; only valid when `activate` is true. */
+  limits?: { cpuMs?: number; memoryMiB?: number };
   /** Must agree with uploadVersion's activate option; non-activating uploads have no routes. */
   activate?: boolean;
 };
@@ -142,14 +144,6 @@ export async function compileWorker(options: WorkerCompileOptions): Promise<stri
       format: 'esm',
       dts: false,
       clean: false,
-      // Under compatibilityDate <= 2026-11-16, workerd uses the legacy module registry where
-      // import.meta.url is undefined, breaking CJS-interop shims calling createRequire(import.meta.url)
-      // at module top level. Coworkerd v0.6.2 hits a NewModuleRegistry assertion for >= 2026-11-17
-      // (coworkerd/coworkerd#369, fixed in PR #374 / upcoming v0.6.3); keep this define until
-      // Coworkerd is upgraded past v0.6.2 and default compatibilityDate >= 2026-11-17.
-      define: {
-        'import.meta.url': '"file:///worker.mjs"'
-      },
       deps: { onlyBundle: /.*/ },
       outExtensions: () => ({ js: '.mjs' }),
       outputOptions: { codeSplitting: false },
@@ -214,6 +208,16 @@ export async function packageWorkerBundle(options: WorkerPackageOptions): Promis
       !Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 10) !== options.compatibilityDate) {
     throw new Error('Invalid compatibilityDate: expected a real YYYY-MM-DD date');
   }
+  if (options.limits !== undefined) {
+    if (!options.activate) {
+      throw new Error('Worker limits can only be set on an activating upload');
+    }
+    for (const [key, value] of Object.entries(options.limits)) {
+      if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) {
+        throw new Error(`Invalid limits.${key}: expected a positive integer`);
+      }
+    }
+  }
   const moduleBytes = Buffer.from(options.code);
   if (moduleBytes.length > 10 * 1024 * 1024) throw new Error('Worker code exceeds coworkerd 10 MiB module limit');
   const packageJson = canonical({ modules: [{
@@ -226,8 +230,14 @@ export async function packageWorkerBundle(options: WorkerPackageOptions): Promis
     compatibilityFlags: options.compatibilityFlags ?? [...DEFAULT_COMPATIBILITY_FLAGS],
     mainModule: 'worker.mjs', contentHash, variables: [], bindings: []
   };
+  const worker = {
+    workerId: options.workerId,
+    activeVersion: options.versionId,
+    ...(options.activate && options.limits ? { limits: options.limits } : {}),
+    versions: [version]
+  };
   const manifest = {
-    workers: [{ workerId: options.workerId, activeVersion: options.versionId, versions: [version] }],
+    workers: [worker],
     routes: options.activate ? [{
       host: '*', pathPrefix: `/${options.tenantId}/${options.workerId}`, workerId: options.workerId
     }] : []

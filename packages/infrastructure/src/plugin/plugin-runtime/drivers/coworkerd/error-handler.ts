@@ -37,7 +37,8 @@ export async function mapCoworkerdHttpError(response: Response): Promise<Registe
   // 1. 503 CPU Limit Exceeded
   if (
     status === 503 &&
-    (normalizedCode.includes('CPU') || normalizedReason.includes('cpu time') || normalizedReason.includes('cpu limit'))
+    (normalizedCode === 'CPU_LIMIT_EXCEEDED' ||
+      (normalizedCode === 'HTTP_503' && (normalizedReason.includes('cpu time') || normalizedReason.includes('cpu limit'))))
   ) {
     return createError(ErrorCode.pluginInvokeCpuLimitExceeded, {
       message: `Coworkerd CPU limit exceeded: ${reason}`,
@@ -48,7 +49,8 @@ export async function mapCoworkerdHttpError(response: Response): Promise<Registe
   // 2. 503 Memory Limit Exceeded
   if (
     status === 503 &&
-    (normalizedCode.includes('MEMORY') || normalizedReason.includes('memory limit') || normalizedReason.includes('out of memory'))
+    (normalizedCode === 'MEMORY_LIMIT_EXCEEDED' ||
+      (normalizedCode === 'HTTP_503' && (normalizedReason.includes('memory limit') || normalizedReason.includes('out of memory'))))
   ) {
     return createError(ErrorCode.pluginInvokeMemoryLimitExceeded, {
       message: `Coworkerd memory limit exceeded: ${reason}`,
@@ -57,7 +59,7 @@ export async function mapCoworkerdHttpError(response: Response): Promise<Registe
   }
 
   // 3. 422 Trial Load Failed
-  if (status === 422 || normalizedCode === 'LOAD_FAILED') {
+  if (normalizedCode === 'LOAD_FAILED' || (status === 422 && normalizedCode === 'HTTP_422')) {
     return createError(ErrorCode.pluginRuntimeTrialLoadFailed, {
       message: `Coworkerd trial load failed: ${reason}`,
       data: { status, code, reason }
@@ -108,7 +110,7 @@ export function mapCoworkerdApiError(error: unknown): RegisteredError {
     const status = isRecord(error.data) && typeof error.data.status === 'number' ? error.data.status : undefined;
     const message = typeof error.message === 'string' ? error.message : 'Coworkerd API error';
 
-    if (code === 'LOAD_FAILED' || status === 422) {
+    if (code === 'LOAD_FAILED' || (status === 422 && (!code || code === 'HTTP_422'))) {
       return createError(ErrorCode.pluginRuntimeTrialLoadFailed, {
         message: `Coworkerd trial load failed: ${message}`,
         data: error
@@ -166,8 +168,8 @@ export function mapErrorToFailureKind(error: unknown): RuntimeFailureKind {
 
   if (isRecord(error)) {
     const code = typeof error.code === 'string' ? error.code.toUpperCase() : '';
-    if (code.includes('CPU')) return 'cpu_limit_exceeded';
-    if (code.includes('MEMORY')) return 'memory_limit_exceeded';
+    if (code === 'CPU_LIMIT_EXCEEDED') return 'cpu_limit_exceeded';
+    if (code === 'MEMORY_LIMIT_EXCEEDED') return 'memory_limit_exceeded';
     if (code === 'LOAD_FAILED') return 'trial_load_failed';
   }
 
@@ -187,7 +189,15 @@ export function isClusterTransportFailure(error: unknown, status?: number): bool
   if (status === 503) {
     if (isRecord(error)) {
       const code = typeof error.code === 'string' ? error.code.toUpperCase() : '';
-      if (code.includes('CPU') || code.includes('MEMORY')) {
+      const dataCode = isRecord(error.data) && typeof error.data.code === 'string' ? error.data.code.toUpperCase() : '';
+      if (
+        error.code === ErrorCode.pluginInvokeCpuLimitExceeded ||
+        error.code === ErrorCode.pluginInvokeMemoryLimitExceeded ||
+        code === 'CPU_LIMIT_EXCEEDED' ||
+        code === 'MEMORY_LIMIT_EXCEEDED' ||
+        dataCode === 'CPU_LIMIT_EXCEEDED' ||
+        dataCode === 'MEMORY_LIMIT_EXCEEDED'
+      ) {
         return false; // Worker quota limit, cluster is healthy
       }
     }

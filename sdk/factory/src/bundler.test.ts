@@ -34,7 +34,7 @@ async function fixture(code = source) {
   await writeFile(entry, code);
   return {
     entry, tenantId: 'system', workerId: 'hello', versionId: 'v1',
-    compatibilityDate: '2026-11-16', invokeGatewayUrl: 'https://host.invalid/invoke'
+    compatibilityDate: '2026-11-29', invokeGatewayUrl: 'https://host.invalid/invoke'
   };
 }
 
@@ -191,7 +191,24 @@ export default defineToolSet({
     expect(result.code).toContain('node:querystring');
   }, 20000);
 
-  it('allows nodejs_compat builtins and replaces import.meta.url for createRequire in bundledInput mode', async () => {
+  it('includes workers[].limits on activating uploads without altering contentHash and rejects limits when inactive', async () => {
+    const baseOptions = { ...await fixture(), activate: true };
+    const withoutLimits = await buildWorkerBundle(baseOptions);
+    const withLimits = await buildWorkerBundle({
+      ...baseOptions,
+      limits: { cpuMs: 5000, memoryMiB: 256 }
+    });
+
+    expect(withLimits.contentHash).toBe(withoutLimits.contentHash);
+    const manifest = JSON.parse((await unpack(withLimits.bundle)).get('manifest.json')!.toString());
+    expect(manifest.workers[0].limits).toEqual({ cpuMs: 5000, memoryMiB: 256 });
+
+    await expect(
+      buildWorkerBundle({ ...await fixture(), activate: false, limits: { cpuMs: 5000, memoryMiB: 256 } })
+    ).rejects.toThrow('Worker limits can only be set on an activating upload');
+  }, 20000);
+
+  it('allows nodejs_compat builtins and preserves native import.meta.url for createRequire in bundledInput mode', async () => {
     const options = await fixture(`
       import { Buffer } from 'node:buffer';
       import { createHmac } from 'node:crypto';
@@ -210,7 +227,7 @@ export default defineToolSet({
     expect(code).toContain('node:perf_hooks');
     expect(code).toContain('node:tty');
     expect(code).not.toContain('getPrototypeOf');
-    expect(code).toContain('file:///worker.mjs');
-    expect(code).not.toContain('import.meta.url');
+    expect(code).toContain('import.meta.url');
+    expect(code).not.toContain('file:///worker.mjs');
   });
 });

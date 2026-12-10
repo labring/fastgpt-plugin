@@ -161,6 +161,28 @@ describe('classifyCoworkerdFallbackError', () => {
       expect(classifyCoworkerdFallbackError(makeFailure(err))).toEqual({ eligible: false });
     }
   });
+
+  it('treats PROCESS_MEMORY_PRESSURE as transient fallback and never sticky-falls back on 422 QUOTA_EXCEEDED', () => {
+    expect(
+      classifyCoworkerdFallbackError(
+        makeFailure(
+          createError(ErrorCode.pluginRuntimeClusterUnavailable, {
+            message: 'Coworkerd cluster gateway error (503): process memory pressure',
+            data: { status: 503, code: 'PROCESS_MEMORY_PRESSURE' }
+          })
+        )
+      )
+    ).toEqual({ eligible: true, sticky: false, reason: 'cluster_unavailable' });
+
+    const quotaFailure = failureResult(
+      { en: 'Quota exceeded', 'zh-CN': '超出配额' },
+      Object.assign(new Error('maxWorkerCpuMs exceeded'), {
+        code: 'QUOTA_EXCEEDED',
+        data: { status: 422 }
+      })
+    )[1]!;
+    expect(classifyCoworkerdFallbackError(quotaFailure)).toEqual({ eligible: false });
+  });
 });
 
 describe('CoworkerdFallbackRuntimeDriver', () => {
