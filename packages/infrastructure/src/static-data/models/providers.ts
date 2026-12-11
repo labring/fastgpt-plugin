@@ -182,6 +182,11 @@ export const ModelProviderMap = {
     "zh-CN": "深信服",
     "zh-Hant": "深信服",
   },
+  Vuto: {
+    en: "Vuto",
+    "zh-CN": "Vuto",
+    "zh-Hant": "Vuto",
+  },
   Other: {
     en: "Other",
     "zh-CN": "其他",

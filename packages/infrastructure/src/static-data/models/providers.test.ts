@@ -3,7 +3,10 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { aiproxyChannels } from './providers';
+import { LLMModelItemSchema } from '@domain/entities/model.entity';
+
+import vutoModels from './provider/Vuto';
+import { aiproxyChannels, ModelProviderMap } from './providers';
 
 const MODEL_LOGO_EXTENSIONS = new Set(['svg', 'png', 'jpeg', 'webp', 'jpg']);
 const channelAvatarDir = path.resolve(__dirname, 'channel-avatar');
@@ -42,5 +45,31 @@ describe('static AIProxy channel presets', () => {
       avatar: 'qianfan',
       website: 'https://qianfan.cloud.baidu.com'
     });
+  });
+
+  it('registers Vuto provider with valid vuto-2 model preset and logo', () => {
+    expect(ModelProviderMap.Vuto.en).toBe('Vuto');
+    expect(vutoModels.provider).toBe('Vuto');
+
+    const rawModel = vutoModels.list.find((item) => item.model === 'vuto-2');
+    expect(rawModel).toBeDefined();
+
+    const parsed = LLMModelItemSchema.parse({
+      ...rawModel,
+      provider: vutoModels.provider,
+      name: rawModel?.name ?? rawModel?.model
+    });
+    expect(parsed).toMatchObject({
+      provider: 'Vuto',
+      model: 'vuto-2',
+      maxContext: 524288,
+      maxTokens: 16384,
+      vision: true,
+      reasoning: true,
+      toolChoice: true
+    });
+
+    const vutoAssets = readdirSync(path.resolve(__dirname, 'provider/Vuto'));
+    expect(vutoAssets).toContain('logo.svg');
   });
 });
