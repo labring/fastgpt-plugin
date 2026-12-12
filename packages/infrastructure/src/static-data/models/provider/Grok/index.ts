@@ -54,7 +54,7 @@ const models: ProviderConfigType = {
       vision: true,
       reasoning: true,
       reasoningEffort: true,
-      reasoningEffortList: ['low', 'medium', 'high'],
+      reasoningEffortList: ['none', 'low', 'medium', 'high'],
       toolChoice: true
     },
     {
