@@ -18,7 +18,8 @@ import { failureResult, type Result, successResult } from '@domain/value-objects
 import { toUsecaseErrorLog } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
-import { forEachPkgFile, optionalPluginSourceArgs } from './plugin-pkg-files';
+import { forEachPkgFile } from './plugin-pkg-files';
+import { optionalPluginSourceArgs, optionalPluginSourceField } from './plugin-source';
 
 export type PluginUploadUCDeps = {
   pluginPKGFileResolver: PluginPKGFilePort;
@@ -107,7 +108,7 @@ const uploadPendingPkg = async (
     files: parsed.files,
     plugin,
     pending: true,
-    ...(source === 'system' ? {} : { source })
+    ...optionalPluginSourceField(source)
   });
 
   if (createErr) {
@@ -206,7 +207,7 @@ export const makePluginUploadUC =
 
     try {
       const [existingPendingPlugins, pendingErr] = await deps.pluginRepo.getPendingPluginIds(
-        source === 'system' ? undefined : source
+        ...optionalPluginSourceArgs(source)
       );
       if (pendingErr) {
         logger.error('Plugin Upload Pending List Error', toUsecaseErrorLog(pendingErr));

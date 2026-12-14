@@ -29,11 +29,12 @@ import {
 import { toUsecaseErrorLog } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
-import { forEachPkgFile, optionalPluginSourceArgs } from './plugin-pkg-files';
+import { forEachPkgFile } from './plugin-pkg-files';
 import {
   disableAndUnregisterReplacedPlugins,
   listReplacedActivePlugins
 } from './plugin-replace-active';
+import { optionalPluginSourceArgs } from './plugin-source';
 
 /** Dependencies */
 export type PluginInstallUCDeps = {
@@ -45,6 +46,8 @@ export type PluginInstallUCDeps = {
 };
 
 const DEFAULT_BATCH_DOWNLOAD_SIZE = 5;
+// Direct URL installs have no prior pending state, so rollback marks the installation disabled (restored = true).
+const ROLLBACK_TO_DISABLED_INSTALLATION = true;
 
 /** Input Type*/
 type Input = { urls: string[]; source?: PluginSourceType; batchDownloadSize?: number };
@@ -134,6 +137,32 @@ const persistInstallPkg = async (
   });
 };
 
+const rollbackFailedInstall = async (
+  deps: Pick<PluginInstallUCDeps, 'pluginRepo' | 'logger'>,
+  {
+    uniqueId,
+    source,
+    replacedInstallationIds
+  }: {
+    uniqueId: PluginUniqueIdType;
+    source: PluginSourceType;
+    replacedInstallationIds?: PluginUniqueIdType[];
+  }
+) => {
+  const [, rollbackErr] = await deps.pluginRepo.rollbackPluginConfirmation(
+    uniqueId,
+    source,
+    replacedInstallationIds,
+    ROLLBACK_TO_DISABLED_INSTALLATION
+  );
+  if (rollbackErr) {
+    deps.logger.error('Plugin Install Rollback Error', {
+      uniqueId,
+      error: toUsecaseErrorLog(rollbackErr)
+    });
+  }
+};
+
 const installDownloadedItem = async ({
   deps,
   item,
@@ -201,20 +230,11 @@ const installDownloadedItem = async ({
           const [, registerErr] = await deps.pluginRuntimeManager.register(uniqueId);
 
           if (registerErr) {
-            if (typeof deps.pluginRepo.rollbackPluginConfirmation === 'function') {
-              const [, rollbackErr] = await deps.pluginRepo.rollbackPluginConfirmation(
-                uniqueId,
-                source,
-                replacedInstallationIds,
-                true
-              );
-              if (rollbackErr) {
-                deps.logger.error('Plugin Install Rollback Error', {
-                  uniqueId,
-                  error: toUsecaseErrorLog(rollbackErr)
-                });
-              }
-            }
+            await rollbackFailedInstall(deps, {
+              uniqueId,
+              source,
+              replacedInstallationIds
+            });
 
             failedInstalls.push({
               url,

@@ -410,9 +410,7 @@ export class PluginRepo implements PluginRepoPort {
     pluginRecord,
     source,
     uniqueId
-  }: ReplaceInstalledPluginInput): Promise<
-    Result<{ runtimeRegistrationRequired: boolean; replacedInstallationIds: PluginUniqueIdType[] }>
-  > {
+  }: ReplaceInstalledPluginInput): Promise<Result<PluginCreateResultType>> {
     const pluginModel = this.deps.mongoClient.getModel('plugin');
 
     try {
@@ -433,8 +431,7 @@ export class PluginRepo implements PluginRepoPort {
 
         if (existingInstallation?.etag === uniqueId.etag && (existingInstallation.status === 'active' || existingInstallation.status === undefined)) {
           return {
-            runtimeRegistrationRequired: false,
-            replacedInstallationIds: [] as PluginUniqueIdType[]
+            runtimeRegistrationRequired: false
           };
         }
         if (existingInstallation?.etag === uniqueId.etag && existingInstallation.status !== 'disabled') {
@@ -487,7 +484,7 @@ export class PluginRepo implements PluginRepoPort {
         }
         return {
           runtimeRegistrationRequired: shouldActivateTarget,
-          replacedInstallationIds
+          ...(replacedInstallationIds.length > 0 ? { replacedInstallationIds } : {})
         };
       }, {});
 
@@ -1341,18 +1338,11 @@ export class PluginRepo implements PluginRepoPort {
         await this.updateInstallation(source, installedPlugin, undefined, 'pending', pendingExpiresAt);
         return successResult({ runtimeRegistrationRequired: false });
       }
-      const [replaceResult, replaceErr] = await this.replaceInstalledPlugin({
+      return this.replaceInstalledPlugin({
         activateTarget: installedPlugin.status !== PluginStatusEnum.active,
         installedPlugin,
         source,
         uniqueId
-      });
-      if (replaceErr) return failureResult(replaceErr);
-      return successResult({
-        runtimeRegistrationRequired: replaceResult.runtimeRegistrationRequired,
-        ...(replaceResult.replacedInstallationIds.length > 0
-          ? { replacedInstallationIds: replaceResult.replacedInstallationIds }
-          : {})
       });
     }
 
@@ -1454,20 +1444,12 @@ export class PluginRepo implements PluginRepoPort {
         return successResult({ runtimeRegistrationRequired: false });
       }
 
-      const [replaceResult, replaceActiveErr] = await this.replaceInstalledPlugin({
+      return this.replaceInstalledPlugin({
         activateTarget: true,
         installedPlugin,
         pluginRecord: shouldUpdatePluginRecord ? pluginRecord : undefined,
         source,
         uniqueId
-      });
-      if (replaceActiveErr) return failureResult(replaceActiveErr);
-
-      return successResult({
-        runtimeRegistrationRequired: replaceResult.runtimeRegistrationRequired,
-        ...(replaceResult.replacedInstallationIds.length > 0
-          ? { replacedInstallationIds: replaceResult.replacedInstallationIds }
-          : {})
       });
     }
 

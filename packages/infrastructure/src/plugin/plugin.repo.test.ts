@@ -764,6 +764,77 @@ describe('PluginRepo.createPlugin', () => {
     );
   });
 
+  it('propagates replacedInstallationIds when reusing an existing plugin record replaces an active installation', async () => {
+    (PluginRepo as any)._instance = undefined;
+
+    const session = { id: 'session' };
+    const installationModel = {
+      findOne: vi
+        .fn()
+        .mockReturnValueOnce({
+          lean: vi.fn().mockResolvedValue(null)
+        })
+        .mockReturnValueOnce({
+          lean: vi.fn().mockResolvedValue(null)
+        }),
+      find: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue([
+          {
+            pluginId: 'plugin-a',
+            version: '1.0.0',
+            etag: 'old-etag'
+          }
+        ])
+      }),
+      updateOne: vi.fn(),
+      updateMany: vi.fn()
+    };
+    const pluginModel = {
+      findOne: vi
+        .fn()
+        .mockReturnValueOnce({
+          lean: vi.fn().mockResolvedValue({
+            _id: 'existing-plugin',
+            ...plugin(),
+            status: PluginStatusEnum.disabled
+          })
+        })
+        .mockReturnValueOnce({
+          lean: vi.fn().mockResolvedValue({ status: PluginStatusEnum.disabled })
+        }),
+      find: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue([]) }),
+      updateOne: vi.fn(),
+      updateMany: vi.fn()
+    };
+    const repo = PluginRepo.getInstance({
+      mongoClient: {
+        sessionRun: vi.fn(async (fn: (session: unknown) => Promise<unknown>) => fn(session)),
+        getModel: vi.fn((modelName: string) =>
+          modelName === 'pluginInstallation' ? installationModel : pluginModel
+        )
+      }
+    } as unknown as PluginRepoDeps);
+
+    const [result, err] = await repo.createPlugin({
+      plugin: plugin(),
+      files: {} as PkgContentFileObjects,
+      pending: false,
+      source: 'team-a'
+    });
+
+    expect(err).toBeNull();
+    expect(result).toEqual({
+      runtimeRegistrationRequired: true,
+      replacedInstallationIds: [
+        {
+          pluginId: 'plugin-a',
+          version: '1.0.0',
+          etag: 'old-etag'
+        }
+      ]
+    });
+  });
+
   it('keeps an existing source-aware pending upload ready without rewriting files', async () => {
     (PluginRepo as any)._instance = undefined;
 
