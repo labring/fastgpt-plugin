@@ -46,9 +46,8 @@ type Output = {
   failed?: UploadFailure[];
 };
 
-type ProcessUploadedFileParams = {
+type UploadBatchContext = {
   deps: PluginUploadUCDeps;
-  uploadedFile: UploadedFileInput;
   existingPendingPluginKeys: Set<string>;
   source: PluginSourceType;
 };
@@ -63,10 +62,8 @@ const destroyStream = (stream: Readable) => {
 };
 
 const rollbackPendingPlugins = async (
-  deps: Pick<PluginUploadUCDeps, 'logger' | 'pluginRepo'>,
-  uniqueIds: PluginUniqueIdType[],
-  existingPendingPluginKeys: Set<string>,
-  source: PluginSourceType
+  { deps, existingPendingPluginKeys, source }: UploadBatchContext,
+  uniqueIds: PluginUniqueIdType[]
 ) => {
   for (const uniqueId of uniqueIds) {
     if (existingPendingPluginKeys.has(toPluginKey(uniqueId))) continue;
@@ -86,11 +83,10 @@ const rollbackPendingPlugins = async (
 };
 
 const uploadPendingPkg = async (
-  deps: Pick<PluginUploadUCDeps, 'logger' | 'pluginPKGFileResolver' | 'pluginRepo'>,
-  pkgFile: FileObject,
-  existingPendingPluginKeys: Set<string>,
-  source: PluginSourceType
+  ctx: UploadBatchContext,
+  pkgFile: FileObject
 ): Promise<Result<PluginType>> => {
+  const { deps, source } = ctx;
   const [parsed, parseErr] = await deps.pluginPKGFileResolver.parsePluginPkg(
     pkgFile,
     true,
@@ -115,19 +111,18 @@ const uploadPendingPkg = async (
   });
 
   if (createErr) {
-    await rollbackPendingPlugins(deps, [uniqueId], existingPendingPluginKeys, source);
+    await rollbackPendingPlugins(ctx, [uniqueId]);
     return failureResult(createErr);
   }
 
   return successResult(plugin);
 };
 
-const processUploadedFile = async ({
-  deps,
-  uploadedFile,
-  existingPendingPluginKeys,
-  source
-}: ProcessUploadedFileParams): Promise<{ plugins: PluginType[]; failed: UploadFailure[] }> => {
+const processUploadedFile = async (
+  ctx: UploadBatchContext,
+  uploadedFile: UploadedFileInput
+): Promise<{ plugins: PluginType[]; failed: UploadFailure[] }> => {
+  const { deps } = ctx;
   const plugins: PluginType[] = [];
   const failed: UploadFailure[] = [];
 
@@ -161,12 +156,7 @@ const processUploadedFile = async ({
       }
 
       const { fileName, etag } = pkgFile.metaData;
-      const [plugin, uploadErr] = await uploadPendingPkg(
-        deps,
-        pkgFile,
-        existingPendingPluginKeys,
-        source
-      );
+      const [plugin, uploadErr] = await uploadPendingPkg(ctx, pkgFile);
 
       if (uploadErr) {
         failed.push({
@@ -226,6 +216,11 @@ export const makePluginUploadUC =
         );
       }
       const existingPendingPluginKeys = new Set(existingPendingPlugins.map(toPluginKey));
+      const ctx: UploadBatchContext = {
+        deps,
+        existingPendingPluginKeys,
+        source
+      };
 
       while (input.files.length > 0) {
         const uploadedFile = input.files.shift()!;
@@ -241,12 +236,7 @@ export const makePluginUploadUC =
           continue;
         }
 
-        const fileResult = await processUploadedFile({
-          deps,
-          uploadedFile,
-          existingPendingPluginKeys,
-          source
-        });
+        const fileResult = await processUploadedFile(ctx, uploadedFile);
         uploadedPlugins.push(...fileResult.plugins);
         failed.push(...fileResult.failed);
       }

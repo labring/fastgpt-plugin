@@ -1568,7 +1568,7 @@ describe('makePluginInstallUC', () => {
     });
   });
 
-  it('installs each downloaded url before downloading the next url to bound memory usage', async () => {
+  it('downloads install URLs in bounded parallel batches and finishes each batch before starting the next', async () => {
     const events: string[] = [];
     const deps = makeDeps({
       urlFileFetcher: {
@@ -1591,15 +1591,16 @@ describe('makePluginInstallUC', () => {
         'https://example.com/first.pkg',
         'https://example.com/second.pkg',
         'https://example.com/third.pkg'
-      ]
+      ],
+      batchDownloadSize: 2
     });
 
     expect(err).toBeNull();
     expect(result?.installed).toHaveLength(3);
     expect(events).toEqual([
       'download:https://example.com/first.pkg',
-      'parse:first.pkg',
       'download:https://example.com/second.pkg',
+      'parse:first.pkg',
       'parse:second.pkg',
       'download:https://example.com/third.pkg',
       'parse:third.pkg'
@@ -1620,7 +1621,8 @@ describe('makePluginInstallUC', () => {
     expect(result?.failed?.[0]?.reason.en).toBe('Failed to get active plugins');
   });
 
-  it('reports create and register failures during installation', async () => {
+  it('reports create and register failures and rolls back installation when register fails', async () => {
+    const replacedInstallationIds = [{ ...uniqueId, etag: 'replaced-etag' }];
     const deps = makeDeps({
       pluginPKGFileResolver: {
         forEachPluginZipPkg: vi.fn(),
@@ -1634,7 +1636,12 @@ describe('makePluginInstallUC', () => {
         createPlugin: vi
           .fn()
           .mockResolvedValueOnce(failureResult(reason('create failed')))
-          .mockResolvedValueOnce(successResult({ runtimeRegistrationRequired: true })),
+          .mockResolvedValueOnce(
+            successResult({
+              runtimeRegistrationRequired: true,
+              replacedInstallationIds
+            })
+          ),
         disableUnreferencedPlugins: vi
           .fn()
           .mockResolvedValue(failureResult(reason('disable failed')))
@@ -1645,14 +1652,60 @@ describe('makePluginInstallUC', () => {
     });
 
     const [result] = await makePluginInstallUC(deps)({
-      urls: ['create-url', 'register-url']
+      urls: ['create-url', 'register-url'],
+      source: 'team-a'
     });
 
     expect(result?.failed?.map((item) => item.reason.en)).toEqual([
       'create failed',
       'register failed'
     ]);
+    expect(deps.pluginRepo.rollbackPluginConfirmation).toHaveBeenCalledWith(
+      { ...uniqueId, pluginId: 'register' },
+      'team-a',
+      replacedInstallationIds,
+      true
+    );
+    expect(deps.pluginRepo.disableUnreferencedPlugins).not.toHaveBeenCalled();
     expect(deps.pluginRepo.disablePlugins).not.toHaveBeenCalled();
+  });
+
+  it('logs rollback errors without masking register failure during installation', async () => {
+    const appLogger = logger();
+    const deps = makeDeps({
+      pluginRepo: basePluginRepo({
+        listActive: vi.fn().mockResolvedValue(successResult([])),
+        createPlugin: vi.fn().mockResolvedValue(
+          successResult({
+            runtimeRegistrationRequired: true,
+            replacedInstallationIds: [{ ...uniqueId, etag: 'old-etag' }]
+          })
+        ),
+        rollbackPluginConfirmation: vi
+          .fn()
+          .mockResolvedValue(failureResult(reason('rollback failed')))
+      }),
+      pluginRuntimeManager: baseRuntimeManager({
+        register: vi.fn().mockResolvedValueOnce(failureResult(reason('register failed')))
+      }),
+      logger: appLogger
+    });
+
+    const [result] = await makePluginInstallUC(deps)({
+      urls: ['register-url']
+    });
+
+    expect(result?.installed).toEqual([]);
+    expect(result?.failed).toEqual([{ url: 'register-url', reason: reason('register failed') }]);
+    expect(appLogger.error).toHaveBeenCalledWith(
+      'Plugin Install Rollback Error',
+      expect.objectContaining({
+        uniqueId,
+        error: expect.objectContaining({
+          reason: reason('rollback failed')
+        })
+      })
+    );
   });
 
   it('returns full success after installing runnable and non-runnable plugin packages', async () => {

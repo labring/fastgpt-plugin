@@ -3,7 +3,7 @@ import { ReadableStream } from 'node:stream/web';
 
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriterStream } from '@zip.js/zip.js';
 
-import { toBuffer } from '@domain/value-objects/file/file-object.vo';
+import { toBuffer } from '@shared/utils/stream';
 
 /**
  * @example
@@ -108,7 +108,7 @@ const toPkgBufferEntry = (entry: {
 };
 
 export const openZipEntries = async (
-  input: Buffer | Readable
+  input: Buffer
 ): Promise<{ entries: PkgBufferEntry[]; close: () => Promise<void> }> => {
   const zipReader = openZipReader(input);
 

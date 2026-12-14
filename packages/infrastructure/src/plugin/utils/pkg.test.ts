@@ -3,7 +3,7 @@ import { Readable } from 'node:stream';
 import { BlobWriter, Uint8ArrayReader, ZipWriter } from '@zip.js/zip.js';
 import { describe, expect, it } from 'vitest';
 
-import { bufferToReadable } from '@domain/value-objects/file/file-object.vo';
+import { bufferToReadable } from '@shared/utils/stream';
 
 import { iterZipEntries, openZipEntries } from './pkg';
 

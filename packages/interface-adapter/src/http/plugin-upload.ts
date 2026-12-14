@@ -52,7 +52,7 @@ const createLazyFileStream = (file: File): Readable => {
   });
 };
 
-export const parsePluginUploadFormData = (
+export const consumePluginUploadFormData = (
   formData: FormData
 ): Result<ParsedPluginUploadInput> => {
   const rawFiles = formData.getAll('files');

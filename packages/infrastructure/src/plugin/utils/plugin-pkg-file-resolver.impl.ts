@@ -21,53 +21,53 @@ export type PluginFileResolverDeps = {
   pluginRepo: PluginRepoPort;
 };
 
-export class PluginPKFFileResolver implements PluginPKGFilePort {
-  constructor(private deps: PluginFileResolverDeps) {}
+const createParsedFileObject = (file: ParsedPkgFile): FileObject => {
+  return createMemoryFileObject({
+    file: file.buffer,
+    fileName: file.filename,
+    contentType: file.contentType
+  });
+};
 
-  private createParsedFileObject(file: ParsedPkgFile): FileObject {
-    return createMemoryFileObject({
-      file: file.buffer,
-      fileName: file.filename,
-      contentType: file.contentType
+const extractZipPkgEntry = async (entry: PkgBufferEntry): Promise<Result<FileObject>> => {
+  if (!entry.getBuffer) {
+    return failureResult({
+      en: `Missing file stream in zip package: ${entry.filename}`,
+      'zh-CN': `zip 包内文件流缺失: ${entry.filename}`
     });
   }
 
-  private async extractZipPkgEntry(entry: PkgBufferEntry): Promise<Result<FileObject>> {
-    if (!entry.getBuffer) {
-      return failureResult({
-        en: `Missing file stream in zip package: ${entry.filename}`,
-        'zh-CN': `zip 包内文件流缺失: ${entry.filename}`
-      });
-    }
-
-    let entryBuffer: Buffer;
-    try {
-      entryBuffer = await entry.getBuffer();
-    } catch (entryErr) {
-      return failureResult(
-        {
-          en: `Failed to read pkg file in zip package: ${entry.filename}`,
-          'zh-CN': `读取 zip 包内 pkg 文件失败: ${entry.filename}`
-        },
-        entryErr
-      );
-    }
-
-    if (detectMimeTypeFromContent(entryBuffer) !== 'application/zip') {
-      return failureResult({
-        en: `Invalid pkg file in zip package: ${entry.filename}`,
-        'zh-CN': `zip 包内 pkg 文件无效: ${entry.filename}`
-      });
-    }
-
-    return successResult(
-      createMemoryFileObject({
-        file: entryBuffer,
-        fileName: entry.filename,
-        contentType: 'application/zip'
-      })
+  let entryBuffer: Buffer;
+  try {
+    entryBuffer = await entry.getBuffer();
+  } catch (entryErr) {
+    return failureResult(
+      {
+        en: `Failed to read pkg file in zip package: ${entry.filename}`,
+        'zh-CN': `读取 zip 包内 pkg 文件失败: ${entry.filename}`
+      },
+      entryErr
     );
   }
+
+  if (detectMimeTypeFromContent(entryBuffer) !== 'application/zip') {
+    return failureResult({
+      en: `Invalid pkg file in zip package: ${entry.filename}`,
+      'zh-CN': `zip 包内 pkg 文件无效: ${entry.filename}`
+    });
+  }
+
+  return successResult(
+    createMemoryFileObject({
+      file: entryBuffer,
+      fileName: entry.filename,
+      contentType: 'application/zip'
+    })
+  );
+};
+
+export class PluginPKFFileResolver implements PluginPKGFilePort {
+  constructor(private deps: PluginFileResolverDeps) {}
 
   async forEachPluginZipPkg(
     zipFile: FileObject,
@@ -110,7 +110,7 @@ export class PluginPKFFileResolver implements PluginPKGFilePort {
       }
 
       for (const entry of fileEntries) {
-        const pkgEntryResult = await this.extractZipPkgEntry(entry);
+        const pkgEntryResult = await extractZipPkgEntry(entry);
         await onPkgEntry(pkgEntryResult, entry.filename);
       }
 
@@ -163,12 +163,12 @@ export class PluginPKFFileResolver implements PluginPKGFilePort {
     }
 
     const result: PkgContentFileObjects = {
-      index: this.createParsedFileObject(parsed.files.index),
-      manifest: this.createParsedFileObject(parsed.files.manifest)
+      index: createParsedFileObject(parsed.files.index),
+      manifest: createParsedFileObject(parsed.files.manifest)
     };
 
     if (parsed.files.readme) {
-      result.readme = this.createParsedFileObject(parsed.files.readme);
+      result.readme = createParsedFileObject(parsed.files.readme);
     }
 
     if (parsed.files.readmes) {
@@ -178,7 +178,7 @@ export class PluginPKFFileResolver implements PluginPKGFilePort {
         const parsedReadme = parsed.files.readmes[locale];
         if (!parsedReadme) continue;
 
-        readmes[locale] = this.createParsedFileObject(parsedReadme);
+        readmes[locale] = createParsedFileObject(parsedReadme);
       }
 
       if (Object.keys(readmes).length > 0) {
@@ -187,11 +187,11 @@ export class PluginPKFFileResolver implements PluginPKGFilePort {
     }
 
     if (parsed.files.assets?.length) {
-      result.assets = parsed.files.assets.map((asset) => this.createParsedFileObject(asset));
+      result.assets = parsed.files.assets.map((asset) => createParsedFileObject(asset));
     }
 
     if (parsed.files.logos?.length) {
-      result.logos = parsed.files.logos.map((logo) => this.createParsedFileObject(logo));
+      result.logos = parsed.files.logos.map((logo) => createParsedFileObject(logo));
     }
 
     return successResult({

@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Readable } from 'node:stream';
+import type { Readable } from 'node:stream';
+
+import { bufferToReadable, toBuffer } from '@shared/utils/stream';
 
 import { failureResult, type Result, successResult } from '../result.vo';
 
@@ -40,25 +42,6 @@ export type CreateMemoryFileObjectFromStreamInput = {
   contentType?: MIMEType;
 };
 
-export const toBuffer = (data: Buffer | Uint8Array | ArrayBuffer | string): Buffer => {
-  if (Buffer.isBuffer(data)) {
-    return data;
-  }
-
-  if (ArrayBuffer.isView(data)) {
-    return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-  }
-
-  if (data instanceof ArrayBuffer) {
-    return Buffer.from(data);
-  }
-
-  return Buffer.from(data);
-};
-
-export const bufferToReadable = (buffer: Buffer): Readable =>
-  Readable.from(buffer.length > 0 ? [buffer] : [], { objectMode: false });
-
 export const createMemoryFileObject = (input: CreateMemoryFileObjectInput): FileObject => {
   const buffer = toBuffer(input.file);
   const fileKey = randomUUID();
@@ -85,7 +68,7 @@ export const createMemoryFileObjectFromStream = async (
 ): Promise<Result<FileObject>> => {
   try {
     const chunks: Buffer[] = [];
-    for await (const chunk of input.file) {
+    for await (const chunk of input.file as AsyncIterable<unknown>) {
       chunks.push(toBuffer(chunk));
     }
     const buffer = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);

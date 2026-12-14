@@ -1,5 +1,5 @@
 import { PluginContract } from '@interface-adapter/contracts/route/plugin.contract';
-import { parsePluginUploadFormData } from '@interface-adapter/http/plugin-upload';
+import { consumePluginUploadFormData } from '@interface-adapter/http/plugin-upload';
 import type { Context } from 'hono';
 
 import type { PluginPKGFilePort } from '@domain/ports/plugin/plugin-pkg-file.port';
@@ -46,7 +46,7 @@ export const makePluginRoute = (deps: PluginRouteDeps) => {
 
   const handleUpload = async (c: Context) => {
     const pluginUploadUC = makePluginUploadUC(usecaseDeps);
-    const [parsed, parseErr] = parsePluginUploadFormData(await c.req.formData());
+    const [parsed, parseErr] = consumePluginUploadFormData(await c.req.formData());
 
     if (parseErr) {
       return R.fail(c, 400, parseErr.reason);
@@ -211,7 +211,8 @@ export const makePluginRoute = (deps: PluginRouteDeps) => {
       const body = c.req.valid('json');
       const [result, err] = await pluginInstallUC({
         urls: body.urls,
-        source: body.source
+        source: body.source,
+        batchDownloadSize: 5
       });
 
       if (err) {

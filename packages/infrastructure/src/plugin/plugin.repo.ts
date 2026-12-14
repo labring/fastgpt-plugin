@@ -410,11 +410,13 @@ export class PluginRepo implements PluginRepoPort {
     pluginRecord,
     source,
     uniqueId
-  }: ReplaceInstalledPluginInput): Promise<Result<boolean>> {
+  }: ReplaceInstalledPluginInput): Promise<
+    Result<{ runtimeRegistrationRequired: boolean; replacedInstallationIds: PluginUniqueIdType[] }>
+  > {
     const pluginModel = this.deps.mongoClient.getModel('plugin');
 
     try {
-      const runtimeRegistrationRequired = await this.deps.mongoClient.sessionRun(async (session) => {
+      const replaceResult = await this.deps.mongoClient.sessionRun(async (session) => {
         const installationModel = this.deps.mongoClient.getModel('pluginInstallation');
         const existingInstallation = await installationModel
           .findOne(
@@ -430,7 +432,10 @@ export class PluginRepo implements PluginRepoPort {
           .lean();
 
         if (existingInstallation?.etag === uniqueId.etag && (existingInstallation.status === 'active' || existingInstallation.status === undefined)) {
-          return false;
+          return {
+            runtimeRegistrationRequired: false,
+            replacedInstallationIds: [] as PluginUniqueIdType[]
+          };
         }
         if (existingInstallation?.etag === uniqueId.etag && existingInstallation.status !== 'disabled') {
           throw new DuplicatePluginInstallationError();
@@ -460,7 +465,11 @@ export class PluginRepo implements PluginRepoPort {
           );
         }
 
-        await this.disableSourceActiveInstallations(source, uniqueId, session);
+        const replacedInstallationIds = await this.disableSourceActiveInstallations(
+          source,
+          uniqueId,
+          session
+        );
 
         try {
           await this.updateInstallation(source, installedPlugin, session);
@@ -476,10 +485,13 @@ export class PluginRepo implements PluginRepoPort {
         if (replaceActiveErr) {
           throw replaceActiveErr.error;
         }
-        return shouldActivateTarget;
+        return {
+          runtimeRegistrationRequired: shouldActivateTarget,
+          replacedInstallationIds
+        };
       }, {});
 
-      return successResult(runtimeRegistrationRequired);
+      return successResult(replaceResult);
     } catch (error) {
       if (error instanceof DuplicatePluginInstallationError) {
         return failureResult({
@@ -1329,14 +1341,19 @@ export class PluginRepo implements PluginRepoPort {
         await this.updateInstallation(source, installedPlugin, undefined, 'pending', pendingExpiresAt);
         return successResult({ runtimeRegistrationRequired: false });
       }
-      const [runtimeRegistrationRequired, replaceErr] = await this.replaceInstalledPlugin({
+      const [replaceResult, replaceErr] = await this.replaceInstalledPlugin({
         activateTarget: installedPlugin.status !== PluginStatusEnum.active,
         installedPlugin,
         source,
         uniqueId
       });
       if (replaceErr) return failureResult(replaceErr);
-      return successResult({ runtimeRegistrationRequired });
+      return successResult({
+        runtimeRegistrationRequired: replaceResult.runtimeRegistrationRequired,
+        ...(replaceResult.replacedInstallationIds.length > 0
+          ? { replacedInstallationIds: replaceResult.replacedInstallationIds }
+          : {})
+      });
     }
 
     const pluginRecord = this.toPluginRecord(plugin);
@@ -1437,7 +1454,7 @@ export class PluginRepo implements PluginRepoPort {
         return successResult({ runtimeRegistrationRequired: false });
       }
 
-      const [runtimeRegistrationRequired, replaceActiveErr] = await this.replaceInstalledPlugin({
+      const [replaceResult, replaceActiveErr] = await this.replaceInstalledPlugin({
         activateTarget: true,
         installedPlugin,
         pluginRecord: shouldUpdatePluginRecord ? pluginRecord : undefined,
@@ -1446,7 +1463,12 @@ export class PluginRepo implements PluginRepoPort {
       });
       if (replaceActiveErr) return failureResult(replaceActiveErr);
 
-      return successResult({ runtimeRegistrationRequired });
+      return successResult({
+        runtimeRegistrationRequired: replaceResult.runtimeRegistrationRequired,
+        ...(replaceResult.replacedInstallationIds.length > 0
+          ? { replacedInstallationIds: replaceResult.replacedInstallationIds }
+          : {})
+      });
     }
 
     return failureResult(

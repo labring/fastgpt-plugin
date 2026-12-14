@@ -126,4 +126,14 @@ describe('createMemoryFileObjectFromStream', () => {
     expect(file).toBeNull();
     expect(err?.reason.en).toBe('Failed to read file into memory');
   });
+
+  it('returns a failureResult when an object-mode stream emits an unsupported chunk', async () => {
+    const [file, err] = await createMemoryFileObjectFromStream({
+      file: Readable.from([{ unsupported: true }], { objectMode: true }),
+      fileName: 'invalid-chunk.pkg'
+    });
+
+    expect(file).toBeNull();
+    expect(err?.reason.en).toBe('Failed to read file into memory');
+  });
 });

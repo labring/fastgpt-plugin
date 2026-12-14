@@ -61,6 +61,7 @@ export type PluginVersionListOutputType = PluginVersionItemType[];
 
 export type PluginCreateResultType = {
   runtimeRegistrationRequired: boolean;
+  replacedInstallationIds?: PluginUniqueIdType[];
 };
 
 export type PluginConfirmResultType = PluginType & {

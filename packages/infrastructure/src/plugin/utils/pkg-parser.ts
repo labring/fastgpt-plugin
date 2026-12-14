@@ -3,11 +3,11 @@ import path from 'node:path';
 import type { Readable } from 'node:stream';
 
 import type { PluginType } from '@domain/entities/plugin.entity';
-import { bufferToReadable } from '@domain/value-objects/file/file-object.vo';
 import { detectFileMimeType, type MIMEType } from '@domain/value-objects/file/MIME.vo';
 import type { I18nLangType } from '@domain/value-objects/i18n-string.vo';
 import { validatePluginReadmeFilenames } from '@domain/value-objects/plugin/readme-filenames.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
+import { bufferToReadable } from '@shared/utils/stream';
 
 import { iterZipEntries } from './pkg';
 import { loadPlugin } from './plugin-loader';

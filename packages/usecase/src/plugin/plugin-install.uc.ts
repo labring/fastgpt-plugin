@@ -20,7 +20,13 @@ import {
   PluginUniqueIdSchema,
   type PluginUniqueIdType
 } from '@domain/value-objects/plugin.vo';
-import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
+import {
+  failureResult,
+  type Result,
+  type ResultFailure,
+  successResult
+} from '@domain/value-objects/result.vo';
+import { toUsecaseErrorLog } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 import { forEachPkgFile, optionalPluginSourceArgs } from './plugin-pkg-files';
@@ -38,17 +44,31 @@ export type PluginInstallUCDeps = {
   logger: UsecaseLogger;
 };
 
+const DEFAULT_BATCH_DOWNLOAD_SIZE = 5;
+
 /** Input Type*/
-type Input = { urls: string[]; source?: PluginSourceType };
+type Input = { urls: string[]; source?: PluginSourceType; batchDownloadSize?: number };
 
 type InstallFailure = {
   url: string;
   reason: I18nStringType;
 };
 
-type InstallFromUrlParams = {
+type DownloadedBatchItem =
+  | {
+      url: string;
+      file: FileObject;
+      err?: undefined;
+    }
+  | {
+      url: string;
+      err: ResultFailure;
+      file?: undefined;
+    };
+
+type InstallDownloadedItemParams = {
   deps: PluginInstallUCDeps;
-  url: string;
+  item: DownloadedBatchItem;
   source: PluginSourceType;
 };
 
@@ -109,28 +129,29 @@ const persistInstallPkg = async (
     uniqueId,
     pluginType: parsed.info.type,
     runtimeRegistrationRequired: createResult.runtimeRegistrationRequired,
+    replacedInstallationIds: createResult.replacedInstallationIds,
     replacedPlugins
   });
 };
 
-const installFromUrl = async ({
+const installDownloadedItem = async ({
   deps,
-  url,
+  item,
   source
-}: InstallFromUrlParams): Promise<{
+}: InstallDownloadedItemParams): Promise<{
   installed: PluginUniqueIdType[];
   failedDownload?: InstallFailure;
   failedInstalls: InstallFailure[];
 }> => {
-  const [downloadedFile, downloadErr] = await downloadPluginFile(deps.urlFileFetcher, url);
-  if (downloadErr) {
+  const { url } = item;
+  if (item.err) {
     return {
       installed: [],
       failedDownload: {
         url,
         reason: {
-          en: `Download failed:${downloadErr.reason.en}`,
-          'zh-CN': `下载失败:${downloadErr.reason['zh-CN']}`
+          en: `Download failed:${item.err.reason.en}`,
+          'zh-CN': `下载失败:${item.err.reason['zh-CN']}`
         }
       },
       failedInstalls: []
@@ -142,7 +163,7 @@ const installFromUrl = async ({
 
   const [, extractErr] = await forEachPkgFile(
     deps.pluginPKGFileResolver,
-    downloadedFile,
+    item.file,
     async (pkgFileResult) => {
       const [pkgFile, entryErr] = pkgFileResult;
       if (entryErr) {
@@ -167,13 +188,34 @@ const installFromUrl = async ({
         return;
       }
 
-      const { uniqueId, pluginType, runtimeRegistrationRequired, replacedPlugins } = persisted;
+      const {
+        uniqueId,
+        pluginType,
+        runtimeRegistrationRequired,
+        replacedInstallationIds,
+        replacedPlugins
+      } = persisted;
 
       if (isRunnablePluginType(pluginType)) {
         if (runtimeRegistrationRequired) {
           const [, registerErr] = await deps.pluginRuntimeManager.register(uniqueId);
 
           if (registerErr) {
+            if (typeof deps.pluginRepo.rollbackPluginConfirmation === 'function') {
+              const [, rollbackErr] = await deps.pluginRepo.rollbackPluginConfirmation(
+                uniqueId,
+                source,
+                replacedInstallationIds,
+                true
+              );
+              if (rollbackErr) {
+                deps.logger.error('Plugin Install Rollback Error', {
+                  uniqueId,
+                  error: toUsecaseErrorLog(rollbackErr)
+                });
+              }
+            }
+
             failedInstalls.push({
               url,
               reason: registerErr.reason
@@ -226,18 +268,39 @@ export const makePluginInstallUC =
   async (input: Input): Output => {
     deps.logger.debug('plugin install', { input });
     const source = input.source ?? 'system';
+    const rawBatchSize = input.batchDownloadSize ?? DEFAULT_BATCH_DOWNLOAD_SIZE;
+    const batchSize = Number.isFinite(rawBatchSize)
+      ? Math.max(1, Math.floor(rawBatchSize))
+      : DEFAULT_BATCH_DOWNLOAD_SIZE;
 
     const installed: PluginUniqueIdType[] = [];
     const failedDownloads: InstallFailure[] = [];
     const failedInstalls: InstallFailure[] = [];
 
-    for (const url of input.urls) {
-      const itemResult = await installFromUrl({ deps, url, source });
-      installed.push(...itemResult.installed);
-      if (itemResult.failedDownload) {
-        failedDownloads.push(itemResult.failedDownload);
+    for (let offset = 0; offset < input.urls.length; offset += batchSize) {
+      const urlBatch = input.urls.slice(offset, offset + batchSize);
+      const downloadedBatch: DownloadedBatchItem[] = await Promise.all(
+        urlBatch.map(async (url): Promise<DownloadedBatchItem> => {
+          const [file, downloadErr] = await downloadPluginFile(deps.urlFileFetcher, url);
+          if (downloadErr) {
+            return { url, err: downloadErr };
+          }
+          return { url, file };
+        })
+      );
+
+      while (downloadedBatch.length > 0) {
+        const itemResult = await installDownloadedItem({
+          deps,
+          item: downloadedBatch.shift()!,
+          source
+        });
+        installed.push(...itemResult.installed);
+        if (itemResult.failedDownload) {
+          failedDownloads.push(itemResult.failedDownload);
+        }
+        failedInstalls.push(...itemResult.failedInstalls);
       }
-      failedInstalls.push(...itemResult.failedInstalls);
     }
 
     const failed = [...failedDownloads, ...failedInstalls];

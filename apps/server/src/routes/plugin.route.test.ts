@@ -118,7 +118,7 @@ describe('plugin route upload and install memory-bounded flows', () => {
     expect(body.error?.reason?.en).toBe('source must be a string');
   });
 
-  it('installs URLs sequentially one download at a time', async () => {
+  it('installs URLs in bounded parallel batches (batchDownloadSize: 5)', async () => {
     const events: string[] = [];
     const getFileStream = vi.fn(async (url: string) => {
       events.push(`download:${url}`);
@@ -161,16 +161,31 @@ describe('plugin route upload and install memory-bounded flows', () => {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        urls: ['https://example.com/first.pkg', 'https://example.com/second.pkg']
+        urls: [
+          'https://example.com/1.pkg',
+          'https://example.com/2.pkg',
+          'https://example.com/3.pkg',
+          'https://example.com/4.pkg',
+          'https://example.com/5.pkg',
+          'https://example.com/6.pkg'
+        ]
       })
     });
 
     expect(response.status).toBe(200);
     expect(events).toEqual([
-      'download:https://example.com/first.pkg',
-      'parse:first.pkg',
-      'download:https://example.com/second.pkg',
-      'parse:second.pkg'
+      'download:https://example.com/1.pkg',
+      'download:https://example.com/2.pkg',
+      'download:https://example.com/3.pkg',
+      'download:https://example.com/4.pkg',
+      'download:https://example.com/5.pkg',
+      'parse:1.pkg',
+      'parse:2.pkg',
+      'parse:3.pkg',
+      'parse:4.pkg',
+      'parse:5.pkg',
+      'download:https://example.com/6.pkg',
+      'parse:6.pkg'
     ]);
   });
 });

@@ -891,7 +891,16 @@ describe('PluginRepo.createPlugin', () => {
     });
 
     expect(err).toBeNull();
-    expect(result).toEqual({ runtimeRegistrationRequired: true });
+    expect(result).toEqual({
+      runtimeRegistrationRequired: true,
+      replacedInstallationIds: [
+        {
+          pluginId: 'plugin-a',
+          version: '1.0.0',
+          etag: 'old-etag'
+        }
+      ]
+    });
     expect(privateSave.mock.invocationCallOrder[0]).toBeLessThan(
       pluginModel.create.mock.invocationCallOrder[0]
     );

@@ -2,13 +2,13 @@ import { buffer as readStreamToBuffer } from 'node:stream/consumers';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { parsePluginUploadFormData } from './plugin-upload';
+import { consumePluginUploadFormData } from './plugin-upload';
 
-describe('parsePluginUploadFormData', () => {
+describe('consumePluginUploadFormData', () => {
   it('fails when no files are uploaded', () => {
     const formData = new FormData();
 
-    const [parsed, err] = parsePluginUploadFormData(formData);
+    const [parsed, err] = consumePluginUploadFormData(formData);
 
     expect(parsed).toBeNull();
     expect(err?.reason.en).toBe('file is required');
@@ -18,7 +18,7 @@ describe('parsePluginUploadFormData', () => {
     const formData = new FormData();
     formData.append('files', 'not-a-file');
 
-    const [parsed, err] = parsePluginUploadFormData(formData);
+    const [parsed, err] = consumePluginUploadFormData(formData);
 
     expect(parsed).toBeNull();
     expect(err?.reason.en).toBe('file must be a File instance');
@@ -29,7 +29,7 @@ describe('parsePluginUploadFormData', () => {
     formData.append('files', new File(['pkg'], 'demo.pkg'));
     formData.append('source', new File(['bad'], 'source.txt'));
 
-    const [parsed, err] = parsePluginUploadFormData(formData);
+    const [parsed, err] = consumePluginUploadFormData(formData);
 
     expect(parsed).toBeNull();
     expect(err?.reason.en).toBe('source must be a string');
@@ -41,7 +41,7 @@ describe('parsePluginUploadFormData', () => {
     const formData = new FormData();
     formData.append('files', file);
 
-    const [parsed, err] = parsePluginUploadFormData(formData);
+    const [parsed, err] = consumePluginUploadFormData(formData);
 
     expect(err).toBeNull();
     expect(parsed?.source).toBe('system');
@@ -60,7 +60,7 @@ describe('parsePluginUploadFormData', () => {
     formData.append('files', new File(['pkg'], 'demo.pkg'));
     formData.append('source', 'team-a');
 
-    const [parsed, err] = parsePluginUploadFormData(formData);
+    const [parsed, err] = consumePluginUploadFormData(formData);
 
     expect(err).toBeNull();
     expect(parsed?.source).toBe('team-a');
