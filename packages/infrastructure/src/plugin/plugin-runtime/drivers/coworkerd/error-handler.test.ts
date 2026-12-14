@@ -144,4 +144,41 @@ describe('Coworkerd error handler', () => {
     });
     expect(apiErr.code).toBe(ErrorCode.operationFailed);
   });
+
+  it('treats LOAD_FAILED with category package-unavailable as transient cluster unavailable rather than trial_load_failed', async () => {
+    const response = new Response(
+      JSON.stringify({ code: 'LOAD_FAILED', category: 'package-unavailable', reason: 'object store timeout' }),
+      { status: 503, headers: { 'Content-Type': 'application/json' } }
+    );
+    const httpErr = await mapCoworkerdHttpError(response);
+    expect(httpErr.code).toBe(ErrorCode.pluginRuntimeClusterUnavailable);
+    expect(isClusterTransportFailure(httpErr, 503)).toBe(true);
+    expect(mapErrorToFailureKind(httpErr)).toBe('cluster_unavailable');
+
+    const apiErr = mapCoworkerdApiError({
+      code: 'LOAD_FAILED',
+      message: 'object store timeout',
+      data: { status: 503, category: 'package-unavailable' }
+    });
+    expect(apiErr.code).toBe(ErrorCode.pluginRuntimeClusterUnavailable);
+    expect(isClusterTransportFailure(apiErr, 503)).toBe(true);
+
+    const evalResponse = new Response(
+      JSON.stringify({ code: 'LOAD_FAILED', category: 'evaluation', reason: 'ReferenceError' }),
+      { status: 503, headers: { 'Content-Type': 'application/json' } }
+    );
+    const evalErr = await mapCoworkerdHttpError(evalResponse);
+    expect(evalErr.code).toBe(ErrorCode.pluginRuntimeTrialLoadFailed);
+    expect(isClusterTransportFailure(evalErr, 503)).toBe(false);
+  });
+
+  it('maps control-plane 503 transient codes like DEPLOYMENT_OUTCOME_UNKNOWN and STORAGE_UNAVAILABLE to cluster unavailable', () => {
+    for (const code of ['DEPLOYMENT_OUTCOME_UNKNOWN', 'STORAGE_UNAVAILABLE', 'TRIAL_UNAVAILABLE']) {
+      const raw = { code, message: `${code} failure`, data: { status: 503, code } };
+      const mapped = mapCoworkerdApiError(raw);
+      expect(mapped.code).toBe(ErrorCode.pluginRuntimeClusterUnavailable);
+      expect(isClusterTransportFailure(raw)).toBe(true);
+      expect(isClusterTransportFailure(mapped, 503)).toBe(true);
+    }
+  });
 });

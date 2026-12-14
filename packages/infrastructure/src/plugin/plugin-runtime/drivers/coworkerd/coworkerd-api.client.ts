@@ -4,18 +4,26 @@ import { failureResult, type Result, successResult } from '@domain/value-objects
 
 import type {
   CoworkerdApiErrorResponse,
+  CoworkerdMutationResponse,
   CoworkerdRoute,
   CoworkerdStatusResponse,
+  CoworkerdTenantCreateOptions,
   CoworkerdTenantResponse,
+  CoworkerdTenantUpdateInput,
   CoworkerdVersionUploadResponse,
   CoworkerdWorkerResponse
 } from './types';
 
 export type {
   CoworkerdApiErrorResponse,
+  CoworkerdMutationResponse,
   CoworkerdRoute,
   CoworkerdStatusResponse,
+  CoworkerdTenantCreateOptions,
+  CoworkerdTenantEgressPolicy,
+  CoworkerdTenantOutboundPolicy,
   CoworkerdTenantResponse,
+  CoworkerdTenantUpdateInput,
   CoworkerdVersionUploadResponse,
   CoworkerdWorkerResponse
 } from './types';
@@ -69,7 +77,10 @@ export class CoworkerdApiClient {
     });
   }
 
-  async ensureTenant(tenantId: string): Promise<Result<CoworkerdTenantResponse | undefined>> {
+  async ensureTenant(
+    tenantId: string,
+    options?: CoworkerdTenantCreateOptions
+  ): Promise<Result<CoworkerdTenantResponse | undefined>> {
     const [tenant, tenantErr] = await this.getTenant(tenantId);
     if (tenant) {
       return successResult(tenant);
@@ -80,10 +91,14 @@ export class CoworkerdApiClient {
       (tenantErr?.data as { status?: number } | undefined)?.status === 404;
 
     if (isNotFound) {
+      const payload: Record<string, unknown> = { name: tenantId };
+      if (options?.outbound) payload.outbound = options.outbound;
+      if (options?.egress) payload.egress = options.egress;
+
       const [created, createErr] = await this.request<CoworkerdTenantResponse>({
         path: '/v1/tenants',
         method: 'POST',
-        body: JSON.stringify({ name: tenantId }),
+        body: JSON.stringify(payload),
         headers: {
           'Content-Type': 'application/json'
         },
@@ -107,6 +122,24 @@ export class CoworkerdApiClient {
     }
 
     return failureResult(tenantErr!);
+  }
+
+  async updateTenant(
+    tenantId: string,
+    patch: CoworkerdTenantUpdateInput
+  ): Promise<Result<CoworkerdTenantResponse>> {
+    return this.request<CoworkerdTenantResponse>({
+      path: `/v1/tenants/${encodeURIComponent(tenantId)}`,
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      failureReason: {
+        en: `Failed to update tenant ${tenantId}`,
+        'zh-CN': `更新租户 ${tenantId} 失败`
+      }
+    });
   }
 
   async uploadVersion(arg: {
@@ -147,12 +180,12 @@ export class CoworkerdApiClient {
     tenantId: string,
     workerId: string,
     versionId: string
-  ): Promise<Result<void>> {
+  ): Promise<Result<CoworkerdMutationResponse | undefined>> {
     const path = `/v1/tenants/${encodeURIComponent(tenantId)}/workers/${encodeURIComponent(
       workerId
     )}/versions/${encodeURIComponent(versionId)}:activate`;
 
-    const [, err] = await this.request<unknown>({
+    const [data, err] = await this.request<CoworkerdMutationResponse>({
       path,
       method: 'POST',
       failureReason: {
@@ -162,12 +195,16 @@ export class CoworkerdApiClient {
     });
 
     if (err) return failureResult(err);
-    return successResult(undefined);
+    return successResult(data ?? undefined);
   }
 
-  async deleteVersion(tenantId: string, workerId: string, versionId: string): Promise<Result<void>> {
+  async deleteVersion(
+    tenantId: string,
+    workerId: string,
+    versionId: string
+  ): Promise<Result<CoworkerdMutationResponse | undefined>> {
     const path = `/v1/tenants/${encodeURIComponent(tenantId)}/workers/${encodeURIComponent(workerId)}/versions/${encodeURIComponent(versionId)}`;
-    const [, err] = await this.request<unknown>({
+    const [data, err] = await this.request<CoworkerdMutationResponse>({
       path,
       method: 'DELETE',
       failureReason: {
@@ -176,15 +213,18 @@ export class CoworkerdApiClient {
       }
     });
     if (err) return failureResult(err);
-    return successResult(undefined);
+    return successResult(data ?? undefined);
   }
 
-  async deleteWorker(tenantId: string, workerId: string): Promise<Result<void>> {
+  async deleteWorker(
+    tenantId: string,
+    workerId: string
+  ): Promise<Result<CoworkerdMutationResponse | undefined>> {
     const path = `/v1/tenants/${encodeURIComponent(tenantId)}/workers/${encodeURIComponent(
       workerId
     )}`;
 
-    const [, err] = await this.request<unknown>({
+    const [data, err] = await this.request<CoworkerdMutationResponse>({
       path,
       method: 'DELETE',
       failureReason: {
@@ -194,19 +234,19 @@ export class CoworkerdApiClient {
     });
 
     if (err) return failureResult(err);
-    return successResult(undefined);
+    return successResult(data ?? undefined);
   }
 
   async setWorkerLimits(
     tenantId: string,
     workerId: string,
     limits: CoworkerdWorkerLimitsType
-  ): Promise<Result<void>> {
+  ): Promise<Result<CoworkerdMutationResponse | undefined>> {
     const path = `/v1/tenants/${encodeURIComponent(tenantId)}/workers/${encodeURIComponent(
       workerId
     )}`;
 
-    const [, err] = await this.request<unknown>({
+    const [data, err] = await this.request<CoworkerdMutationResponse>({
       path,
       method: 'PATCH',
       body: JSON.stringify({ limits }),
@@ -220,19 +260,19 @@ export class CoworkerdApiClient {
     });
 
     if (err) return failureResult(err);
-    return successResult(undefined);
+    return successResult(data ?? undefined);
   }
 
   async setWorkerRoutes(
     tenantId: string,
     workerId: string,
     routes: CoworkerdRoute[]
-  ): Promise<Result<void>> {
+  ): Promise<Result<CoworkerdMutationResponse | undefined>> {
     const path = `/v1/tenants/${encodeURIComponent(tenantId)}/workers/${encodeURIComponent(
       workerId
     )}/routes`;
 
-    const [, err] = await this.request<unknown>({
+    const [data, err] = await this.request<CoworkerdMutationResponse>({
       path,
       method: 'PUT',
       body: JSON.stringify({ routes }),
@@ -246,7 +286,7 @@ export class CoworkerdApiClient {
     });
 
     if (err) return failureResult(err);
-    return successResult(undefined);
+    return successResult(data ?? undefined);
   }
 
   private async request<T = unknown>(options: {
@@ -302,7 +342,8 @@ export class CoworkerdApiClient {
         data: {
           status: response.status,
           code: errorData.code,
-          reason: errorData.reason
+          reason: errorData.reason,
+          ...(errorData.category ? { category: errorData.category } : {})
         }
       });
     }
@@ -337,7 +378,8 @@ export class CoworkerdApiClient {
         const json = (await response.json()) as Partial<CoworkerdApiErrorResponse>;
         return {
           code: json.code ?? `HTTP_${response.status}`,
-          reason: json.reason ?? response.statusText
+          reason: json.reason ?? response.statusText,
+          ...(typeof json.category === 'string' && json.category ? { category: json.category } : {})
         };
       } catch {
         // Fall back below

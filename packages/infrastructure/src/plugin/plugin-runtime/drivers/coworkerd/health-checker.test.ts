@@ -57,4 +57,22 @@ describe('Coworkerd HealthChecker', () => {
     expect(result).toBeNull();
     expect(cb.getState()).toBe('open');
   });
+
+  it('marks unhealthy and records circuit breaker failure when no nodes are registered', async () => {
+    const cb = new CircuitBreaker({ failureThreshold: 1 });
+    const api = {
+      getStatus: vi.fn(async () => successResult<CoworkerdStatusResponse>({
+        storage: { tenantsRevision: '1' },
+        nodes: []
+      }))
+    };
+
+    const hc = new HealthChecker({ api, circuitBreaker: cb, probeIntervalMs: 0 });
+    const [result, error] = await hc.checkHealth();
+    expect(error).toBeNull();
+    expect(result?.healthy).toBe(false);
+    expect(result?.reachableNodes).toBe(0);
+    expect(result?.totalNodes).toBe(0);
+    expect(cb.getState()).toBe('open');
+  });
 });

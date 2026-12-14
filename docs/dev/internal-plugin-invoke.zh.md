@@ -19,7 +19,7 @@
 
 宿主为每次工具调用创建独立 invocation ID，并提供 **仅宿主可用** 的 `options.internalInvoke.issueToken(tenantId)`。远程驱动在解析真实部署 tenant 后、发出 Ingress 请求前调用它。不得从插件 `source` 或客户端传来的请求头推导签发 tenant，不得序列化整个 options 或保存业务凭据到控制面。
 
-Coworkerd 驱动在 T6 接入该回调。现有 LocalPool 保留原有 `InvokePort`，不会调用此签发器；Debug 调用不附加该回调。T6 在 coworkerd 0.5.2 的真实 JSON/NDJSON 执行已通过，但 Worker 到宿主 HTTP 网关请求被集群 Egress 的 `private-network` 规则拒绝，尚未完成真实反向调用。需要集群管理员在 `egress.tenants` 对该 Worker 所属 tenant 放行精确宿主网关主机名/端口；不要放行整个私网或管理面地址。策略更新后应重跑临时 tenant smoke，并确认网关收到请求。
+Coworkerd 驱动在 T6 接入该回调。现有 LocalPool 保留原有 `InvokePort`，不会调用此签发器；Debug 调用不附加该回调。T6 在 coworkerd 0.5.2 的真实 JSON/NDJSON 执行已通过，但 Worker 到宿主 HTTP 网关请求被集群 Egress 的 `private-network` 规则拒绝，尚未完成真实反向调用。在 Coworkerd `v0.6.4+` 中，静态 `egress.tenants` 已移除，需要集群管理员部署平台 Outbound Policy Worker、为策略 Worker 所在 tenant 开启 `egress.privateNetwork: true` 并精确放行宿主网关主机名/端口，再通过 `/v1/tenants/{t}` 将该策略 Worker 绑定到业务 tenant（不要放行整个私网或管理面地址）。策略更新后应重跑临时 tenant smoke，并确认网关收到请求。
 
 令牌使用带版本/用途隔离的 AES-256-GCM 认证加密，绑定 tenant、plugin、invocation、签发时间、过期时间和固定能力白名单。与可直接解码的签名 JWT 不同，Worker 无法从令牌读取原始 FastGPT `invokeToken`。Coworkerd Ingress 发出请求前还会将 `payload.systemVar.invokeToken` 清空，避免经 SDK 上下文泄露原始凭据；其他 system variables、业务 secrets 仍按单次调用传递。
 

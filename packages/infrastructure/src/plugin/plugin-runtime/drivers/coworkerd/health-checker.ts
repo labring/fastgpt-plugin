@@ -78,7 +78,7 @@ export class HealthChecker {
         (n) => n.reachable === true && !n.drain?.draining && n.state !== 'draining'
       ).length;
 
-      const healthy = nodes.length === 0 || reachableNodes > 0;
+      const healthy = reachableNodes > 0;
 
       if (healthy) {
         this.circuitBreaker.recordSuccess();

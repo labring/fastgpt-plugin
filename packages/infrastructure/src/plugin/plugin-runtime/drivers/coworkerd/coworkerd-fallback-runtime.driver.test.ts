@@ -652,4 +652,19 @@ describe('CoworkerdFallbackRuntimeDriver', () => {
     expect(boot2.localPool.invoke).toHaveBeenCalledTimes(1);
     await boot2.driver.shutdown(0);
   });
+
+  it('classifies unmapped LOAD_FAILED with category package-unavailable as transient cluster_unavailable rather than sticky trial_load_failed', () => {
+    const decision = classifyCoworkerdFallbackError({
+      code: 'LOAD_FAILED',
+      message: 'package fetch timed out',
+      reason: { en: 'package fetch timed out', 'zh-CN': '包拉取超时' },
+      error: new Error('package fetch timed out'),
+      data: { status: 503, category: 'package-unavailable' }
+    });
+    expect(decision).toEqual({
+      eligible: true,
+      sticky: false,
+      reason: 'cluster_unavailable'
+    });
+  });
 });

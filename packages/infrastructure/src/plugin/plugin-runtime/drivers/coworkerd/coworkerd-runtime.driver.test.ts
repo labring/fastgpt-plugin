@@ -334,4 +334,45 @@ describe('CoworkerdPluginRuntimeDriver', () => {
       ['GET', '/v1/status']
     ]);
   });
+
+  it('waits for upload response record.revision even when /v1/status storage.tenantsRevision lags behind', async () => {
+    let statusReads = 0;
+    const f = fixture();
+    const fallback = f.managementFetch.getMockImplementation()!;
+    f.managementFetch.mockImplementation(async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path.includes('/versions/') && init?.method === 'PUT') {
+        return Response.json({ versionId: 'v1', active: true, record: { revision: '10' } });
+      }
+      if (path === '/v1/status') {
+        statusReads++;
+        return Response.json({
+          storage: { tenantsRevision: '8' },
+          nodes: [{ nodeId: 'node-1', reachable: true, summaryAgeMs: 120, storage: { appliedTenantsRevision: statusReads > 1 ? '10' : '9' } }]
+        });
+      }
+      return fallback(url, init);
+    });
+
+    expect((await f.driver.register(id))[1]).toBeNull();
+    expect(statusReads).toBe(2);
+  });
+
+  it('maps setWorkerLimits 503 DEPLOYMENT_OUTCOME_UNKNOWN to cluster unavailable and records breaker failure', async () => {
+    const f = fixture({ circuitBreakerOptions: { failureThreshold: 1, resetTimeoutMs: 500 } });
+    await f.driver.register(id);
+    await f.driver.updateConfig(id.pluginId, { ...defaults, limits: { cpuMs: 500, memoryMiB: 256 } });
+
+    const fallback = f.managementFetch.getMockImplementation()!;
+    f.managementFetch.mockImplementation(async (url, init) => {
+      if (init?.method === 'PATCH' && new URL(String(url)).pathname.includes('/workers/')) {
+        return Response.json({ code: 'DEPLOYMENT_OUTCOME_UNKNOWN', reason: 'store reply lost' }, { status: 503 });
+      }
+      return fallback(url, init);
+    });
+
+    const [, err] = await f.driver.register(id);
+    expect(err?.code).toBe(ErrorCode.pluginRuntimeClusterUnavailable);
+    expect((await f.driver.status(id))[0]?.circuitBreaker?.state).toBe('open');
+  });
 });

@@ -86,16 +86,16 @@ Ingress 与 API 调用中的错误经 `error-handler.ts` 转换为领域 `Regist
 
 - **503 + CPU_LIMIT_EXCEEDED**：映射为 `plugin.invoke.cpu_limit_exceeded`（HTTP 504，超时超限），禁止重试，不计入集群熔断计数。
 - **503 + MEMORY_LIMIT_EXCEEDED**：映射为 `plugin.invoke.memory_limit_exceeded`（HTTP 503，内存超限），禁止重试，不计入集群熔断计数。
-- **422 + LOAD_FAILED**：映射为 `plugin.runtime.trial_load_failed`（试加载语法/链接失败）。
+- **422 / 503 + LOAD_FAILED**：当 `category` 为 `package-unavailable` 时属于对象存储瞬时不可用，映射为 `plugin.runtime.cluster_unavailable`（不触发粘性回退，计入断路器）；其他类别（如 `evaluation`、`limit`）映射为 `plugin.runtime.trial_load_failed`（试加载语法/链接或启动限额失败）。
 - **404 + ROUTE_NOT_FOUND**：映射为 `plugin.runtime.plugin_not_found`。
 - **405 + METHOD_NOT_ALLOWED**：映射为 `plugin.runtime.event_not_supported`。
 - **500 + EXECUTION_FAILED**：映射为 `plugin.invoke.failed`（插件 handler 自身抛错），不计入集群熔断计数。
-- **502 / 504 / 无配额码的 503 / 网络不可达**：映射为 `plugin.runtime.cluster_unavailable`，属于集群级传输失败，计入断路器失败统计。
+- **502 / 504 / 503（含 `DEPLOYMENT_OUTCOME_UNKNOWN`、`STORAGE_UNAVAILABLE`、`TRIAL_UNAVAILABLE`、`PROCESS_MEMORY_PRESSURE`、`OVERLOADED` 等无租户配额码的 503）/ 网络不可达**：映射为 `plugin.runtime.cluster_unavailable`，属于集群级传输或存储故障，计入断路器失败统计。
 
 ### 断路器与健康检查（Circuit Breaker & Health Checker）
 
 - **断路器（`CircuitBreaker`）**：默认在连续 5 次集群传输故障后从 `closed` 状态熔断到 `open` 状态。在 `open` 状态下，所有调用直接快速失败返回 `plugin.runtime.cluster_unavailable`，不产生网络开销。经过冷却时间（默认 15 秒）后自动进入 `half_open` 状态，允许 1 次探测调用，探测成功立即重置为 `closed`，失败则重新退回 `open`。
-- **健康探测器（`HealthChecker`）**：定期调用 `/v1/status` 检查集群可用节点。当集群没有可用/存活节点时，向断路器记入失败；当节点恢复且可达节点大于 0 时，重置断路器状态。Driver 状态接口返回当前断路器与可达节点信息。
+- **健康探测器（`HealthChecker`）**：定期调用 `/v1/status` 检查集群可用节点。当集群没有可用/存活节点（含空节点列表）时，向断路器记入失败；当节点恢复且可达节点大于 0 时，重置断路器状态。Driver 状态接口返回当前断路器与可达节点信息。
 
 ### 调用度量指标
 
@@ -119,6 +119,6 @@ Ingress 与 API 调用中的错误经 `error-handler.ts` 转换为领域 `Regist
 
 在测试集群验证过 coworkerd 0.5.2 的 Trial Load、JSON/NDJSON Ingress、激活传播、Worker/版本移除；临时 tenant 已清理。反向调用请求曾抵达 Worker，但 Coworkerd node 返回 `EGRESS_DENIED: private-network`，网关零请求。
 
-上线前由 cluster operator 按 Coworkerd 的 `egress.tenants` 为目标 tenant 配置精确的宿主网关 hostname/port allow rule，并配置 FastGPT gateway TLS 信任；不要全局放行 RFC1918 私网，也不要开放管理面端口。随后设置 `COWORKERD_SMOKE_GATEWAY_HOST` 运行 opt-in `apps/server/src/routes/coworkerd-runtime.smoke.test.ts`，确认实际 Worker → gateway HTTP 请求成功，再重新验收。
+Coworkerd `v0.6.4` 已移除节点配置文件中的静态 `egress.tenants`（配置含该键会拒绝启动），改用租户级 **Outbound Worker** 策略（`POST /v1/tenants` / `PATCH /v1/tenants/{t}` 的 `outbound` 与 `egress.privateNetwork` 字段）。上线前由 cluster operator 部署平台侧 Outbound Policy Worker（可参考上游 `examples/outbound-allowlist`），为策略 Worker 所在 tenant 授予 `egress.privateNetwork: true` 并仅放行精确的宿主网关主机名/端口与 TLS 信任，再将该策略 Worker 绑定到业务插件 tenant；不要全局放行 RFC1918 私网，也不要开放管理面端口。从 `0.6.3` 升级至 `0.6.4` 需维护窗口整集群切换（`interNodeGeneration` 升级，新旧节点不可混跑）。完成配置后设置 `COWORKERD_SMOKE_GATEWAY_HOST` 运行 opt-in `apps/server/src/routes/coworkerd-runtime.smoke.test.ts`，确认实际 Worker → gateway HTTP 请求成功，再重新验收。
 
 生产 driver 选择、schema、mode 优先级、config DTO、T9 上传构建/产物读取、JIT 补偿编译与可选的 `COWORKERD_FALLBACK_TO_LOCAL_POOL` 回退策略均已接入。默认关闭回退开关时，缺少 Worker 产物且 JIT 编译失败的旧插件不会静默回退到 LocalPool；开启 `COWORKERD_FALLBACK_TO_LOCAL_POOL=true` 后会自动按上述策略回退。新生命周期仍需真实 Mongo/S3/Coworkerd 联调，真实反向调用还需要完成 Egress 配置与联调。

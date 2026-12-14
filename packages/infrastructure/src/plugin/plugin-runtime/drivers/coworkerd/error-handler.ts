@@ -6,8 +6,28 @@ export type CoworkerdErrorPayload = {
   status?: number;
   code?: string;
   reason?: string;
+  category?: string;
   [key: string]: unknown;
 };
+
+const TRANSIENT_CLUSTER_ERROR_CODES: Record<string, true> = {
+  DEPLOYMENT_OUTCOME_UNKNOWN: true,
+  STORAGE_UNAVAILABLE: true,
+  TRIAL_UNAVAILABLE: true,
+  PROCESS_MEMORY_PRESSURE: true,
+  NODE_CPU_SATURATED: true,
+  OVERLOADED: true,
+  TENANT_UNAVAILABLE: true,
+  SERVER_DRAINING: true,
+  PROCESS_UNAVAILABLE: true,
+  QUARANTINE_UNAVAILABLE: true,
+  PLACEMENT_EXHAUSTED: true,
+  PEER_UNAVAILABLE: true
+};
+
+export function isPackageUnavailableLoadFailure(code?: string, category?: string): boolean {
+  return code?.toUpperCase() === 'LOAD_FAILED' && category?.toLowerCase() === 'package-unavailable';
+}
 
 /**
  * Maps Coworkerd Ingress HTTP error response to a domain RegisteredError.
@@ -17,20 +37,23 @@ export async function mapCoworkerdHttpError(response: Response): Promise<Registe
   const status = response.status;
   let code = `HTTP_${status}`;
   let reason = response.statusText || 'Error';
+  let category: string | undefined;
 
   try {
     const text = await response.text();
     try {
-      const json = JSON.parse(text) as { code?: string; reason?: string; message?: string };
+      const json = JSON.parse(text) as { code?: string; reason?: string; message?: string; category?: string };
       code = json.code ?? code;
       reason = json.reason ?? json.message ?? text;
+      if (typeof json.category === 'string' && json.category) {
+        category = json.category;
+      }
     } catch {
       reason = text || reason;
     }
   } catch {
     // keep defaults
   }
-
   const normalizedCode = code.toUpperCase();
   const normalizedReason = reason.toLowerCase();
 
@@ -58,11 +81,18 @@ export async function mapCoworkerdHttpError(response: Response): Promise<Registe
     });
   }
 
-  // 3. 422 Trial Load Failed
+  // 3. LOAD_FAILED: package-unavailable is a transient storage/cluster failure,
+  // whereas evaluation/limit failures indicate an incompatible or broken Worker.
   if (normalizedCode === 'LOAD_FAILED' || (status === 422 && normalizedCode === 'HTTP_422')) {
+    if (isPackageUnavailableLoadFailure(normalizedCode, category)) {
+      return createError(ErrorCode.pluginRuntimeClusterUnavailable, {
+        message: `Coworkerd package unavailable (${status}): ${reason}`,
+        data: { status, code, reason, category }
+      });
+    }
     return createError(ErrorCode.pluginRuntimeTrialLoadFailed, {
       message: `Coworkerd trial load failed: ${reason}`,
-      data: { status, code, reason }
+      data: { status, code, reason, ...(category ? { category } : {}) }
     });
   }
 
@@ -107,8 +137,22 @@ export function mapCoworkerdApiError(error: unknown): RegisteredError {
 
   if (isRecord(error)) {
     const code = typeof error.code === 'string' ? error.code.toUpperCase() : '';
-    const status = isRecord(error.data) && typeof error.data.status === 'number' ? error.data.status : undefined;
+    const data = isRecord(error.data) ? error.data : undefined;
+    const status = typeof data?.status === 'number' ? data.status : undefined;
+    const category =
+      typeof error.category === 'string'
+        ? error.category
+        : typeof data?.category === 'string'
+          ? data.category
+          : undefined;
     const message = typeof error.message === 'string' ? error.message : 'Coworkerd API error';
+
+    if (isPackageUnavailableLoadFailure(code, category)) {
+      return createError(ErrorCode.pluginRuntimeClusterUnavailable, {
+        message: `Coworkerd package unavailable: ${message}`,
+        data: error
+      });
+    }
 
     if (code === 'LOAD_FAILED' || (status === 422 && (!code || code === 'HTTP_422'))) {
       return createError(ErrorCode.pluginRuntimeTrialLoadFailed, {
@@ -124,9 +168,16 @@ export function mapCoworkerdApiError(error: unknown): RegisteredError {
       });
     }
 
-    if (code === 'NETWORK_ERROR' || isNetworkError(error.error ?? error)) {
+    if (
+      code === 'NETWORK_ERROR' ||
+      TRANSIENT_CLUSTER_ERROR_CODES[code] === true ||
+      status === 502 ||
+      status === 503 ||
+      status === 504 ||
+      isNetworkError(error.error ?? error)
+    ) {
       return createError(ErrorCode.pluginRuntimeClusterUnavailable, {
-        message: `Coworkerd cluster API unreachable: ${message}`,
+        message: `Coworkerd cluster API unavailable: ${message}`,
         data: error
       });
     }
@@ -186,24 +237,51 @@ export function isClusterTransportFailure(error: unknown, status?: number): bool
     return true;
   }
 
+  if (isRecord(error) && error.code === ErrorCode.pluginRuntimeClusterUnavailable) {
+    return true;
+  }
+
+  const errorCode = isRecord(error) && typeof error.code === 'string' ? error.code.toUpperCase() : '';
+  const errorData = isRecord(error) && isRecord(error.data) ? error.data : undefined;
+  const nestedData = errorData && isRecord(errorData.data) ? errorData.data : undefined;
+  const dataCode = typeof errorData?.code === 'string' ? errorData.code.toUpperCase() : '';
+  const category =
+    isRecord(error) && typeof error.category === 'string'
+      ? error.category
+      : typeof errorData?.category === 'string'
+        ? errorData.category
+        : typeof nestedData?.category === 'string'
+          ? nestedData.category
+          : undefined;
+
+  if (
+    isPackageUnavailableLoadFailure(errorCode, category) ||
+    isPackageUnavailableLoadFailure(dataCode, category)
+  ) {
+    return true;
+  }
+
   if (status === 503) {
-    if (isRecord(error)) {
-      const code = typeof error.code === 'string' ? error.code.toUpperCase() : '';
-      const dataCode = isRecord(error.data) && typeof error.data.code === 'string' ? error.data.code.toUpperCase() : '';
-      if (
-        error.code === ErrorCode.pluginInvokeCpuLimitExceeded ||
+    if (
+      isRecord(error) &&
+      (error.code === ErrorCode.pluginInvokeCpuLimitExceeded ||
         error.code === ErrorCode.pluginInvokeMemoryLimitExceeded ||
-        code === 'CPU_LIMIT_EXCEEDED' ||
-        code === 'MEMORY_LIMIT_EXCEEDED' ||
+        error.code === ErrorCode.pluginRuntimeTrialLoadFailed ||
+        errorCode === 'CPU_LIMIT_EXCEEDED' ||
+        errorCode === 'MEMORY_LIMIT_EXCEEDED' ||
+        errorCode === 'LOAD_FAILED' ||
         dataCode === 'CPU_LIMIT_EXCEEDED' ||
-        dataCode === 'MEMORY_LIMIT_EXCEEDED'
-      ) {
-        return false; // Worker quota limit, cluster is healthy
-      }
+        dataCode === 'MEMORY_LIMIT_EXCEEDED' ||
+        dataCode === 'LOAD_FAILED')
+    ) {
+      return false; // Worker quota limit or non-transient load failure, cluster is healthy
     }
     return true; // Generic 503 Service Unavailable is a cluster/node issue
   }
 
+  if (TRANSIENT_CLUSTER_ERROR_CODES[errorCode] === true || TRANSIENT_CLUSTER_ERROR_CODES[dataCode] === true) {
+    return true;
+  }
   if (isRecord(error) && typeof error.code === 'string') {
     if (error.code === ErrorCode.pluginRuntimeClusterUnavailable) {
       return true;

@@ -300,4 +300,63 @@ describe('CoworkerdApiClient', () => {
     expect(err?.code).toBe('NETWORK_ERROR');
     expect(err?.message).toBe('ECONNREFUSED');
   });
+
+  it('supports v0.6.4 tenant outbound policy on ensureTenant and updateTenant', async () => {
+    const mockFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ code: 'NOT_FOUND', reason: 'missing' }, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ tenant: { name: 't1', outbound: { worker: 'platform/policy' } } }, { status: 201 }))
+      .mockResolvedValueOnce(Response.json({ tenant: { name: 't1', outbound: null, egress: { privateNetwork: true } } }, { status: 200 }));
+
+    const client = new CoworkerdApiClient({ apiServerUrl, managementToken, fetch: mockFetch });
+    const [created, createErr] = await client.ensureTenant('t1', {
+      outbound: { worker: 'platform/policy', entrypoint: 'Policy', params: { allowedHosts: ['plugin.internal'] } },
+      egress: { privateNetwork: false }
+    });
+    expect(createErr).toBeNull();
+    expect(created?.tenant?.outbound).toEqual({ worker: 'platform/policy' });
+    expect(JSON.parse(String(mockFetch.mock.calls[1][1]?.body))).toEqual({
+      name: 't1',
+      outbound: { worker: 'platform/policy', entrypoint: 'Policy', params: { allowedHosts: ['plugin.internal'] } },
+      egress: { privateNetwork: false }
+    });
+
+    const [updated, updateErr] = await client.updateTenant('t1', {
+      outbound: null,
+      egress: { privateNetwork: true }
+    });
+    expect(updateErr).toBeNull();
+    expect(updated?.tenant?.egress).toEqual({ privateNetwork: true });
+    expect(mockFetch.mock.calls[2][0]).toBe(`${apiServerUrl}/v1/tenants/t1`);
+    expect(mockFetch.mock.calls[2][1]?.method).toBe('PATCH');
+    expect(JSON.parse(String(mockFetch.mock.calls[2][1]?.body))).toEqual({
+      outbound: null,
+      egress: { privateNetwork: true }
+    });
+  });
+
+  it('preserves LOAD_FAILED category and mutation response revisions', async () => {
+    const mockFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json(
+          { code: 'LOAD_FAILED', category: 'package-unavailable', reason: 'storage timeout' },
+          { status: 503 }
+        )
+      )
+      .mockResolvedValueOnce(Response.json({ revision: '42' }, { status: 200 }));
+
+    const client = new CoworkerdApiClient({ apiServerUrl, managementToken, fetch: mockFetch });
+    const [, uploadErr] = await client.uploadVersion({
+      tenantId: 't1',
+      workerId: 'w1',
+      versionId: 'v1',
+      bundle: new Uint8Array([1]),
+      activate: true
+    });
+    expect(uploadErr?.code).toBe('LOAD_FAILED');
+    expect((uploadErr?.data as { category?: string })?.category).toBe('package-unavailable');
+
+    const [limitsRes, limitsErr] = await client.setWorkerLimits('t1', 'w1', { cpuMs: 500, memoryMiB: 256 });
+    expect(limitsErr).toBeNull();
+    expect(limitsRes?.revision).toBe('42');
+  });
 });

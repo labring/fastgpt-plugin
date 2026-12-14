@@ -152,6 +152,9 @@ export function classifyCoworkerdFallbackError(failure: ResultFailure): Fallback
   //    waitForPropagation, or raw HTTP/network errors).
   for (const candidate of candidates) {
     const normalizedCode = candidate.code?.toUpperCase() ?? '';
+    if (normalizedCode === 'LOAD_FAILED' && candidate.category?.toLowerCase() === 'package-unavailable') {
+      return { eligible: true, sticky: false, reason: 'cluster_unavailable' };
+    }
     if (normalizedCode === 'LOAD_FAILED' || (candidate.status === 422 && (!normalizedCode || normalizedCode === 'HTTP_422'))) {
       return { eligible: true, sticky: true, reason: 'trial_load_failed' };
     }
@@ -579,6 +582,7 @@ export class CoworkerdFallbackRuntimeDriver
 type ErrorCandidate = {
   raw: unknown;
   code?: string;
+  category?: string;
   status?: number;
   message?: string;
   telemetryKind?: string;
@@ -597,6 +601,7 @@ function collectErrorCandidates(failure: ResultFailure): ErrorCandidate[] {
       candidates.push({
         raw,
         code: raw.code,
+        category: typeof raw.data?.category === 'string' ? raw.data.category : undefined,
         status: extractStatus(raw.data),
         message: raw.message,
         telemetryKind: raw.telemetryKind,
@@ -606,11 +611,17 @@ function collectErrorCandidates(failure: ResultFailure): ErrorCandidate[] {
     }
 
     if (raw instanceof Error) {
-      const record = raw as Error & { code?: unknown; data?: unknown; telemetryKind?: unknown };
+      const record = raw as Error & { code?: unknown; category?: unknown; data?: unknown; telemetryKind?: unknown };
       const data = isRecord(record.data) ? record.data : undefined;
       candidates.push({
         raw,
         code: typeof record.code === 'string' ? record.code : undefined,
+        category:
+          typeof record.category === 'string'
+            ? record.category
+            : typeof data?.category === 'string'
+              ? data.category
+              : undefined,
         status: extractStatus(data),
         message: raw.message,
         telemetryKind: typeof record.telemetryKind === 'string' ? record.telemetryKind : undefined,
@@ -624,6 +635,12 @@ function collectErrorCandidates(failure: ResultFailure): ErrorCandidate[] {
       candidates.push({
         raw,
         code: typeof raw.code === 'string' ? raw.code : undefined,
+        category:
+          typeof raw.category === 'string'
+            ? raw.category
+            : typeof data?.category === 'string'
+              ? data.category
+              : undefined,
         status: extractStatus(data) ?? (typeof raw.status === 'number' ? raw.status : undefined),
         message: typeof raw.message === 'string' ? raw.message : undefined,
         telemetryKind: typeof raw.telemetryKind === 'string' ? raw.telemetryKind : undefined,

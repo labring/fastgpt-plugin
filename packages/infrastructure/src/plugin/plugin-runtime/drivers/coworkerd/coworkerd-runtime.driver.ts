@@ -217,7 +217,7 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
           this.circuitBreaker.recordFailure(tenantError);
           return failureResult(mapCoworkerdApiError(tenantError));
         }
-        const [, uploadError] = await this.api.uploadVersion({ tenantId: config.tenantId, workerId, versionId, bundle: bundle.bundle, activate: true });
+        const [uploadResult, uploadError] = await this.api.uploadVersion({ tenantId: config.tenantId, workerId, versionId, bundle: bundle.bundle, activate: true });
         if (uploadError) {
           this.circuitBreaker.recordFailure(uploadError);
           return failureResult(mapCoworkerdApiError(uploadError));
@@ -225,14 +225,19 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
         this.circuitBreaker.recordSuccess();
         // upload?activate=true is atomic, trial-loads with workers[].limits and installs the manifest route.
         // Repeating it with identical bytes is safe across host replicas.
-        const [, propagationError] = await this.waitForPropagation();
+        const targetRevision = extractRevision(uploadResult?.record?.revision ?? uploadResult?.revision);
+        const [, propagationError] = await this.waitForPropagation(targetRevision);
         if (propagationError) return failureResult(propagationError);
         if (this.destroyed) return this.closed();
         this.deployments.set(key, { uniqueId: { ...uniqueId }, tenantId: config.tenantId, workerId, versionId, contentHash: bundle.contentHash, limits: { ...config.limits } });
       } else {
-        const [, limitsError] = await this.api.setWorkerLimits(existing.tenantId, existing.workerId, config.limits);
-        if (limitsError) return failureResult(limitsError);
-        const [, propagationError] = await this.waitForPropagation();
+        const [limitsResult, limitsError] = await this.api.setWorkerLimits(existing.tenantId, existing.workerId, config.limits);
+        if (limitsError) {
+          this.circuitBreaker.recordFailure(limitsError);
+          return failureResult(mapCoworkerdApiError(limitsError));
+        }
+        this.circuitBreaker.recordSuccess();
+        const [, propagationError] = await this.waitForPropagation(extractRevision(limitsResult?.revision));
         if (propagationError) return failureResult(propagationError);
         existing.limits = { ...config.limits };
       }
@@ -241,11 +246,11 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
   }
 
   /** Poll metadata only. Never execute a plugin as a readiness probe. */
-  private async waitForPropagation(): Promise<Result> {
+  private async waitForPropagation(expectedRevision?: string): Promise<Result> {
     const [initial, error] = await this.api.getStatus();
     if (error) return failureResult(error);
-    const revision = initial.storage?.tenantsRevision;
-    if (!revision || !/^\d+$/.test(revision)) return this.failed(new Error('Missing coworkerd desired-state revision'));
+    const revision = expectedRevision ?? extractRevision(initial.storage?.tenantsRevision);
+    if (!revision) return this.failed(new Error('Missing coworkerd desired-state revision'));
     const target = BigInt(revision);
     const deadline = Date.now() + (this.deps.propagationTimeoutMs ?? 15_000);
     let status = initial;
@@ -273,13 +278,14 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
       const deployment = this.deployments.get(key) ?? { tenantId: config.tenantId, ...this.physicalIdentity(uniqueId, config.tenantId) };
       if ([...this.requests.values()].includes(key)) return this.failed(new Error('Cannot unregister a deployment with active requests'));
       try {
-        const [, error] = await this.api.deleteWorker(deployment.tenantId, deployment.workerId);
+        const [workerResult, error] = await this.api.deleteWorker(deployment.tenantId, deployment.workerId);
         if (error && !(error.code === 'NOT_FOUND' || (error.data as { status?: number })?.status === 404)) return failureResult(error);
         // Coworkerd Worker removal retains immutable versions. Delete this inactive version too so
         // repeated register/unregister cycles do not consume the tenant's versionsPerWorker quota.
-        const [, versionError] = await this.api.deleteVersion(deployment.tenantId, deployment.workerId, deployment.versionId);
+        const [versionResult, versionError] = await this.api.deleteVersion(deployment.tenantId, deployment.workerId, deployment.versionId);
         if (versionError && !(versionError.code === 'NOT_FOUND' || (versionError.data as { status?: number })?.status === 404)) return failureResult(versionError);
-        const [, propagationError] = await this.waitForPropagation();
+        const targetRevision = extractRevision(versionResult?.revision) ?? extractRevision(workerResult?.revision);
+        const [, propagationError] = await this.waitForPropagation(targetRevision);
         if (propagationError) return failureResult(propagationError);
         this.deployments.delete(key);
         return successResult({});
@@ -432,4 +438,8 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
 
 function sameLimits(a: CoworkerdPluginConfigType['limits'], b: CoworkerdPluginConfigType['limits']): boolean {
   return a.cpuMs === b.cpuMs && a.memoryMiB === b.memoryMiB;
+}
+
+function extractRevision(value: unknown): string | undefined {
+  return typeof value === 'string' && /^\d+$/.test(value) ? value : undefined;
 }
