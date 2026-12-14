@@ -765,7 +765,7 @@ describe('PluginRepo.createPlugin', () => {
   });
 
   it('propagates replacedInstallationIds when reusing an existing plugin record replaces an active installation', async () => {
-    (PluginRepo as any)._instance = undefined;
+    (PluginRepo as unknown as { _instance?: PluginRepo })._instance = undefined;
 
     const session = { id: 'session' };
     const installationModel = {

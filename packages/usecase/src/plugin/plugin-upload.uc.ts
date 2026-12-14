@@ -19,7 +19,7 @@ import { toUsecaseErrorLog } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 import { forEachPkgFile } from './plugin-pkg-files';
-import { optionalPluginSourceArgs, optionalPluginSourceField } from './plugin-source';
+import { optionalPluginSourceArgs } from './plugin-source';
 
 export type PluginUploadUCDeps = {
   pluginPKGFileResolver: PluginPKGFilePort;
@@ -108,7 +108,7 @@ const uploadPendingPkg = async (
     files: parsed.files,
     plugin,
     pending: true,
-    ...optionalPluginSourceField(source)
+    ...(source === 'system' ? {} : { source })
   });
 
   if (createErr) {
