@@ -65,12 +65,15 @@ export const consumePluginUploadFormData = (
     });
   }
 
-  const invalidFile = rawFiles.find((file) => !(file instanceof File));
-  if (invalidFile) {
-    return failureResult({
-      en: 'file must be a File instance',
-      'zh-CN': '上传的文件必须是一个 File 实例'
-    });
+  const validatedFiles: File[] = [];
+  for (const entry of rawFiles) {
+    if (!(entry instanceof File)) {
+      return failureResult({
+        en: 'file must be a File instance',
+        'zh-CN': '上传的文件必须是一个 File 实例'
+      });
+    }
+    validatedFiles.push(entry);
   }
 
   const rawSource = formData.get('source');
@@ -83,17 +86,11 @@ export const consumePluginUploadFormData = (
     });
   }
 
-  const files: ParsedPluginUploadInput['files'] = [];
-  while (rawFiles.length > 0) {
-    const file = rawFiles.shift() as File;
-    files.push({
-      file: createLazyFileStream(file),
-      fileName: file.name
-    });
-  }
-
   return successResult({
     source: parsedSource.data,
-    files
+    files: validatedFiles.map((file) => ({
+      file: createLazyFileStream(file),
+      fileName: file.name
+    }))
   });
 };

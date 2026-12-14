@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 
-import { bufferToReadable, toBuffer } from '@shared/utils/stream';
+import { bufferToReadable, toBuffer } from '@shared/utils/buffer';
 
 import { failureResult, type Result, successResult } from '../result.vo';
 

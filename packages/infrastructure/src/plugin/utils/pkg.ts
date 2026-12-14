@@ -3,7 +3,7 @@ import { ReadableStream } from 'node:stream/web';
 
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriterStream } from '@zip.js/zip.js';
 
-import { toBuffer } from '@shared/utils/stream';
+import { toBuffer } from '@shared/utils/buffer';
 
 /**
  * @example

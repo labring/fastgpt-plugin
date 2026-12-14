@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { bufferToReadable, toBuffer } from './stream';
+import { bufferToReadable, toBuffer } from './buffer';
 
 const readStream = async (stream: NodeJS.ReadableStream): Promise<Buffer> => {
   const chunks: Buffer[] = [];
