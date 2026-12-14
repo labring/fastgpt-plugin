@@ -3,10 +3,8 @@ import type { Readable } from 'node:stream';
 import type { PluginType } from '@domain/entities/plugin.entity';
 import type { PluginPKGFilePort } from '@domain/ports/plugin/plugin-pkg-file.port';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
-import {
-  createMemoryFileObjectFromStream,
-  type FileObject
-} from '@domain/value-objects/file/file-object.vo';
+import type { FileObject } from '@domain/value-objects/file/file-object.vo';
+import { createMemoryFileObjectFromStream } from '@domain/value-objects/file/memory-file-object';
 import { isSupportedPluginPackageFileName } from '@domain/value-objects/file/pkg-file.vo';
 import type { I18nStringType } from '@domain/value-objects/i18n-string.vo';
 import {
@@ -19,7 +17,7 @@ import { toUsecaseErrorLog } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 import { forEachPkgFile } from './plugin-pkg-files';
-import { optionalPluginSourceArgs } from './plugin-source';
+import { nonSystemSourceArgs } from './plugin-source';
 
 export type PluginUploadUCDeps = {
   pluginPKGFileResolver: PluginPKGFilePort;
@@ -71,7 +69,7 @@ const rollbackPendingPlugins = async (
 
     const [, err] = await deps.pluginRepo.deletePendingPlugin(
       uniqueId,
-      ...optionalPluginSourceArgs(source)
+      ...nonSystemSourceArgs(source)
     );
 
     if (err) {
@@ -91,7 +89,7 @@ const uploadPendingPkg = async (
   const [parsed, parseErr] = await deps.pluginPKGFileResolver.parsePluginPkg(
     pkgFile,
     true,
-    ...optionalPluginSourceArgs(source)
+    ...nonSystemSourceArgs(source)
   );
   deps.logger.debug('plugin info', {
     pluginId: parsed?.info.pluginId,
@@ -207,7 +205,7 @@ export const makePluginUploadUC =
 
     try {
       const [existingPendingPlugins, pendingErr] = await deps.pluginRepo.getPendingPluginIds(
-        ...optionalPluginSourceArgs(source)
+        ...nonSystemSourceArgs(source)
       );
       if (pendingErr) {
         logger.error('Plugin Upload Pending List Error', toUsecaseErrorLog(pendingErr));

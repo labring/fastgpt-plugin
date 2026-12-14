@@ -1,10 +1,8 @@
 import type { PluginType } from '@domain/entities/plugin.entity';
 import { type PluginPKGFilePort } from '@domain/ports/plugin/plugin-pkg-file.port';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
-import {
-  createMemoryFileObject,
-  type FileObject
-} from '@domain/value-objects/file/file-object.vo';
+import type { FileObject } from '@domain/value-objects/file/file-object.vo';
+import { createMemoryFileObject } from '@domain/value-objects/file/memory-file-object';
 import { detectMimeTypeFromContent } from '@domain/value-objects/file/MIME.vo';
 import {
   isPkgFileName,

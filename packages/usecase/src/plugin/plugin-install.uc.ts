@@ -10,10 +10,8 @@ import type { PluginPKGFilePort } from '@domain/ports/plugin/plugin-pkg-file.por
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
 import type { URLFileFetcherPort } from '@domain/ports/url-file-fetcher.port';
-import {
-  createMemoryFileObjectFromStream,
-  type FileObject
-} from '@domain/value-objects/file/file-object.vo';
+import type { FileObject } from '@domain/value-objects/file/file-object.vo';
+import { createMemoryFileObjectFromStream } from '@domain/value-objects/file/memory-file-object';
 import type { I18nStringType } from '@domain/value-objects/i18n-string.vo';
 import {
   type PluginSourceType,
@@ -29,7 +27,7 @@ import {
   listReplacedActivePlugins,
   rollbackFailedPluginActivation
 } from './plugin-replace-active';
-import { optionalPluginSourceArgs } from './plugin-source';
+import { nonSystemSourceArgs } from './plugin-source';
 
 /** Dependencies */
 export type PluginInstallUCDeps = {
@@ -92,7 +90,7 @@ const persistInstallPkg = async (
   const [parsed, parseErr] = await deps.pluginPKGFileResolver.parsePluginPkg(
     pkgFile,
     false,
-    ...optionalPluginSourceArgs(source)
+    ...nonSystemSourceArgs(source)
   );
   if (parseErr) {
     return failureResult(parseErr);

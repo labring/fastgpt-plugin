@@ -3,11 +3,8 @@ import { buffer as readStreamToBuffer } from 'node:stream/consumers';
 
 import { describe, expect, it } from 'vitest';
 
-import {
-  createMemoryFileObject,
-  createMemoryFileObjectFromStream,
-  FileObject
-} from './file-object.vo';
+import { FileObject } from './file-object.vo';
+import { createMemoryFileObject, createMemoryFileObjectFromStream } from './memory-file-object';
 
 describe('createMemoryFileObject', () => {
   it('builds a FileObject backed by memory with repeatable non-objectMode streams', async () => {

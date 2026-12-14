@@ -1,5 +1,4 @@
 import { readFile } from 'node:fs/promises';
-import { Readable } from 'node:stream';
 
 import { BlobWriter, Uint8ArrayReader, ZipWriter } from '@zip.js/zip.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -7,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
 import type { FileObject } from '@domain/value-objects/file/file-object.vo';
 import { failureResult, successResult } from '@domain/value-objects/result.vo';
+import { bufferToReadable } from '@shared/utils/buffer';
 
 import { PluginPKFFileResolver } from './plugin-pkg-file-resolver.impl';
 
@@ -64,9 +64,7 @@ const fileObject = (fileName: string, buffer: Buffer) =>
       return Promise.resolve(successResult(buffer));
     },
     get fileStream() {
-      return Promise.resolve(
-        successResult(Readable.from(buffer.length > 0 ? [buffer] : [], { objectMode: false }))
-      );
+      return Promise.resolve(successResult(bufferToReadable(buffer)));
     }
   }) as FileObject;
 
