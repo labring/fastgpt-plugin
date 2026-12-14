@@ -1,5 +1,8 @@
 import { isRunnablePluginType, type PluginType } from '@domain/entities/plugin.entity';
-import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
+import type {
+  PluginRepoPort,
+  PluginRollbackActivationInputType
+} from '@domain/ports/plugin/plugin-repo.port';
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
 import { PluginUniqueIdSchema, type PluginUniqueIdType } from '@domain/value-objects/plugin.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
@@ -101,4 +104,25 @@ export const disableAndUnregisterReplacedPlugins = async (deps: {
   );
 
   return successResult({});
+};
+
+export const rollbackFailedPluginActivation = async (
+  deps: {
+    pluginRepo: PluginRepoPort;
+    logger: UsecaseLogger;
+  },
+  input: PluginRollbackActivationInputType & { logMessage: string }
+): Promise<void> => {
+  if (typeof deps.pluginRepo.rollbackPluginActivation !== 'function') {
+    return;
+  }
+
+  const { logMessage, ...rollbackInput } = input;
+  const [, rollbackErr] = await deps.pluginRepo.rollbackPluginActivation(rollbackInput);
+  if (rollbackErr) {
+    deps.logger.error(logMessage, {
+      uniqueId: rollbackInput.uniqueId,
+      error: toUsecaseErrorLog(rollbackErr)
+    });
+  }
 };

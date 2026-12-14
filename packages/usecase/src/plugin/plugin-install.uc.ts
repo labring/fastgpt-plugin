@@ -21,13 +21,13 @@ import {
   type PluginUniqueIdType
 } from '@domain/value-objects/plugin.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import { toUsecaseErrorLog } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 import { forEachPkgFile } from './plugin-pkg-files';
 import {
   disableAndUnregisterReplacedPlugins,
-  listReplacedActivePlugins
+  listReplacedActivePlugins,
+  rollbackFailedPluginActivation
 } from './plugin-replace-active';
 import { optionalPluginSourceArgs } from './plugin-source';
 
@@ -123,32 +123,6 @@ const persistInstallPkg = async (
   });
 };
 
-const rollbackFailedInstall = async (
-  deps: Pick<PluginInstallUCDeps, 'pluginRepo' | 'logger'>,
-  {
-    uniqueId,
-    source,
-    replacedInstallationIds
-  }: {
-    uniqueId: PluginUniqueIdType;
-    source: PluginSourceType;
-    replacedInstallationIds?: PluginUniqueIdType[];
-  }
-) => {
-  const [, rollbackErr] = await deps.pluginRepo.rollbackPluginConfirmation(
-    uniqueId,
-    source,
-    replacedInstallationIds,
-    'disabled'
-  );
-  if (rollbackErr) {
-    deps.logger.error('Plugin Install Rollback Error', {
-      uniqueId,
-      error: toUsecaseErrorLog(rollbackErr)
-    });
-  }
-};
-
 const installDownloadedItem = async ({
   deps,
   item,
@@ -217,10 +191,12 @@ const installDownloadedItem = async ({
           const [, registerErr] = await deps.pluginRuntimeManager.register(uniqueId);
 
           if (registerErr) {
-            await rollbackFailedInstall(deps, {
+            await rollbackFailedPluginActivation(deps, {
               uniqueId,
               source,
-              replacedInstallationIds
+              replacedInstallationIds,
+              rollbackStatus: 'disabled',
+              logMessage: 'Plugin Install Rollback Error'
             });
 
             failedInstalls.push({

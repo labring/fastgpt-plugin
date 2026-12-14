@@ -18,7 +18,7 @@ import type {
   PluginListItemType,
   PluginListOutputType,
   PluginRepoPort,
-  PluginRollbackTargetStatusType,
+  PluginRollbackActivationInputType,
   PluginVersionListInputType,
   PluginVersionListOutputType
 } from '@domain/ports/plugin/plugin-repo.port';
@@ -718,12 +718,12 @@ export class PluginRepo implements PluginRepoPort {
     }
   }
 
-  async rollbackPluginConfirmation(
-    uniqueId: PluginUniqueIdType,
-    source: PluginSourceType = 'system',
-    replacedInstallationIds: PluginUniqueIdType[] = [],
-    rollbackStatus: PluginRollbackTargetStatusType = 'pending'
-  ): Promise<Result> {
+  async rollbackPluginActivation({
+    uniqueId,
+    source = 'system',
+    replacedInstallationIds = [],
+    rollbackStatus = 'pending'
+  }: PluginRollbackActivationInputType): Promise<Result> {
     const rollbackToDisabled = rollbackStatus === 'disabled';
 
     try {
@@ -769,7 +769,7 @@ export class PluginRepo implements PluginRepoPort {
       return successResult({});
     } catch (error) {
       return failureResult(
-        { en: 'Failed to rollback plugin confirmation', 'zh-CN': '恢复插件待确认状态失败' },
+        { en: 'Failed to rollback plugin activation', 'zh-CN': '回滚插件激活状态失败' },
         error
       );
     }

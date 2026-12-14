@@ -112,7 +112,7 @@ const basePluginRepo = (overrides: Record<string, unknown> = {}) => ({
   getPendingPluginIds: vi.fn(),
   createPlugin: vi.fn(),
   confirmPlugin: vi.fn(),
-  rollbackPluginConfirmation: vi.fn().mockResolvedValue(successResult({})),
+  rollbackPluginActivation: vi.fn().mockResolvedValue(successResult({})),
   deletePendingPlugin: vi.fn().mockResolvedValue(successResult({})),
   deletePluginInstallation: vi.fn(),
   getPluginById: vi.fn(),
@@ -1660,12 +1660,12 @@ describe('makePluginInstallUC', () => {
       'create failed',
       'register failed'
     ]);
-    expect(deps.pluginRepo.rollbackPluginConfirmation).toHaveBeenCalledWith(
-      { ...uniqueId, pluginId: 'register' },
-      'team-a',
+    expect(deps.pluginRepo.rollbackPluginActivation).toHaveBeenCalledWith({
+      uniqueId: { ...uniqueId, pluginId: 'register' },
+      source: 'team-a',
       replacedInstallationIds,
-      'disabled'
-    );
+      rollbackStatus: 'disabled'
+    });
     expect(deps.pluginRepo.disableUnreferencedPlugins).not.toHaveBeenCalled();
     expect(deps.pluginRepo.disablePlugins).not.toHaveBeenCalled();
   });
@@ -1681,7 +1681,7 @@ describe('makePluginInstallUC', () => {
             replacedInstallationIds: [{ ...uniqueId, etag: 'old-etag' }]
           })
         ),
-        rollbackPluginConfirmation: vi
+        rollbackPluginActivation: vi
           .fn()
           .mockResolvedValue(failureResult(reason('rollback failed')))
       }),
@@ -2103,7 +2103,7 @@ describe('makePluginConfirmUC', () => {
         confirmPlugin: vi
           .fn()
           .mockResolvedValue(successResult({ ...plugin(), replacedInstallationIds: ['old-inst'] })),
-        rollbackPluginConfirmation: vi
+        rollbackPluginActivation: vi
           .fn()
           .mockResolvedValue(failureResult(reason('rollback failed')))
       }),
@@ -2120,24 +2120,24 @@ describe('makePluginConfirmUC', () => {
 
     expect(err).toBeNull();
     expect(result?.failed).toHaveLength(1);
-    expect(deps.pluginRepo.rollbackPluginConfirmation).toHaveBeenCalledWith(
+    expect(deps.pluginRepo.rollbackPluginActivation).toHaveBeenCalledWith({
       uniqueId,
-      'system',
-      ['old-inst'],
-      'disabled'
-    );
+      source: 'system',
+      replacedInstallationIds: ['old-inst'],
+      rollbackStatus: 'disabled'
+    });
     expect(appLogger.error).toHaveBeenCalledWith(
       'Plugin Confirm Rollback Error',
       expect.objectContaining({ uniqueId })
     );
   });
 
-  it('still records registration failure when rollbackPluginConfirmation is unavailable', async () => {
+  it('still records registration failure when rollbackPluginActivation is unavailable', async () => {
     const deps = makeDeps({
       pluginRepo: basePluginRepo({
         listActive: vi.fn().mockResolvedValue(successResult([])),
         confirmPlugin: vi.fn().mockResolvedValue(successResult(plugin())),
-        rollbackPluginConfirmation: undefined
+        rollbackPluginActivation: undefined
       }),
       pluginRuntimeManager: baseRuntimeManager({
         register: vi.fn().mockResolvedValue(failureResult(reason('register failed')))

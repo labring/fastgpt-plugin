@@ -1578,7 +1578,7 @@ describe('PluginRepo.listToolSummaries', () => {
   });
 });
 
-describe('PluginRepo.rollbackPluginConfirmation', () => {
+describe('PluginRepo.rollbackPluginActivation', () => {
   it('rolls back active installations to pending by default or disabled when specified', async () => {
     (PluginRepo as unknown as { _instance?: PluginRepo })._instance = undefined;
 
@@ -1603,7 +1603,11 @@ describe('PluginRepo.rollbackPluginConfirmation', () => {
     const targetId = { pluginId: 'plugin-a', version: '1.0.0', etag: 'etag-a' };
     const replacedIds = [{ pluginId: 'plugin-a', version: '0.9.0', etag: 'etag-old' }];
 
-    const [, pendingErr] = await repo.rollbackPluginConfirmation(targetId, 'team-a', replacedIds);
+    const [, pendingErr] = await repo.rollbackPluginActivation({
+      uniqueId: targetId,
+      source: 'team-a',
+      replacedInstallationIds: replacedIds
+    });
     expect(pendingErr).toBeNull();
     expect(installationModel.updateOne).toHaveBeenNthCalledWith(
       1,
@@ -1618,12 +1622,12 @@ describe('PluginRepo.rollbackPluginConfirmation', () => {
       { session }
     );
 
-    const [, disabledErr] = await repo.rollbackPluginConfirmation(
-      targetId,
-      'team-a',
-      replacedIds,
-      'disabled'
-    );
+    const [, disabledErr] = await repo.rollbackPluginActivation({
+      uniqueId: targetId,
+      source: 'team-a',
+      replacedInstallationIds: replacedIds,
+      rollbackStatus: 'disabled'
+    });
     expect(disabledErr).toBeNull();
     expect(installationModel.updateOne).toHaveBeenNthCalledWith(
       2,
