@@ -1577,3 +1577,65 @@ describe('PluginRepo.listToolSummaries', () => {
     ]);
   });
 });
+
+describe('PluginRepo.rollbackPluginConfirmation', () => {
+  it('rolls back active installations to pending by default or disabled when specified', async () => {
+    (PluginRepo as unknown as { _instance?: PluginRepo })._instance = undefined;
+
+    const session = { id: 'session' };
+    const installationModel = {
+      find: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue([]) }),
+      updateOne: vi.fn().mockResolvedValue({}),
+      updateMany: vi.fn().mockResolvedValue({})
+    };
+    const pluginModel = {
+      updateMany: vi.fn().mockResolvedValue({})
+    };
+    const repo = PluginRepo.getInstance({
+      mongoClient: {
+        sessionRun: vi.fn(async (fn: (session: unknown) => Promise<unknown>) => fn(session)),
+        getModel: vi.fn((modelName: string) =>
+          modelName === 'pluginInstallation' ? installationModel : pluginModel
+        )
+      }
+    } as unknown as PluginRepoDeps);
+
+    const targetId = { pluginId: 'plugin-a', version: '1.0.0', etag: 'etag-a' };
+    const replacedIds = [{ pluginId: 'plugin-a', version: '0.9.0', etag: 'etag-old' }];
+
+    const [, pendingErr] = await repo.rollbackPluginConfirmation(targetId, 'team-a', replacedIds);
+    expect(pendingErr).toBeNull();
+    expect(installationModel.updateOne).toHaveBeenNthCalledWith(
+      1,
+      { source: 'team-a', ...targetId, status: 'active' },
+      {
+        $set: {
+          status: 'pending',
+          expiredAt: expect.any(Date),
+          updatedAt: expect.any(Date)
+        }
+      },
+      { session }
+    );
+
+    const [, disabledErr] = await repo.rollbackPluginConfirmation(
+      targetId,
+      'team-a',
+      replacedIds,
+      'disabled'
+    );
+    expect(disabledErr).toBeNull();
+    expect(installationModel.updateOne).toHaveBeenNthCalledWith(
+      2,
+      { source: 'team-a', ...targetId, status: 'active' },
+      {
+        $set: {
+          status: 'disabled',
+          updatedAt: expect.any(Date)
+        },
+        $unset: { expiredAt: 1 }
+      },
+      { session }
+    );
+  });
+});

@@ -20,12 +20,7 @@ import {
   PluginUniqueIdSchema,
   type PluginUniqueIdType
 } from '@domain/value-objects/plugin.vo';
-import {
-  failureResult,
-  type Result,
-  type ResultFailure,
-  successResult
-} from '@domain/value-objects/result.vo';
+import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import { toUsecaseErrorLog } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
@@ -46,8 +41,6 @@ export type PluginInstallUCDeps = {
 };
 
 const DEFAULT_BATCH_DOWNLOAD_SIZE = 5;
-// Direct URL installs have no prior pending state, so rollback marks the installation disabled (restored = true).
-const ROLLBACK_TO_DISABLED_INSTALLATION = true;
 
 /** Input Type*/
 type Input = { urls: string[]; source?: PluginSourceType; batchDownloadSize?: number };
@@ -57,17 +50,10 @@ type InstallFailure = {
   reason: I18nStringType;
 };
 
-type DownloadedBatchItem =
-  | {
-      url: string;
-      file: FileObject;
-      err?: undefined;
-    }
-  | {
-      url: string;
-      err: ResultFailure;
-      file?: undefined;
-    };
+type DownloadedBatchItem = {
+  url: string;
+  result: Result<FileObject>;
+};
 
 type InstallDownloadedItemParams = {
   deps: PluginInstallUCDeps;
@@ -153,7 +139,7 @@ const rollbackFailedInstall = async (
     uniqueId,
     source,
     replacedInstallationIds,
-    ROLLBACK_TO_DISABLED_INSTALLATION
+    'disabled'
   );
   if (rollbackErr) {
     deps.logger.error('Plugin Install Rollback Error', {
@@ -172,15 +158,16 @@ const installDownloadedItem = async ({
   failedDownload?: InstallFailure;
   failedInstalls: InstallFailure[];
 }> => {
-  const { url } = item;
-  if (item.err) {
+  const { url, result } = item;
+  const [downloadedFile, downloadErr] = result;
+  if (downloadErr) {
     return {
       installed: [],
       failedDownload: {
         url,
         reason: {
-          en: `Download failed:${item.err.reason.en}`,
-          'zh-CN': `下载失败:${item.err.reason['zh-CN']}`
+          en: `Download failed:${downloadErr.reason.en}`,
+          'zh-CN': `下载失败:${downloadErr.reason['zh-CN']}`
         }
       },
       failedInstalls: []
@@ -192,7 +179,7 @@ const installDownloadedItem = async ({
 
   const [, extractErr] = await forEachPkgFile(
     deps.pluginPKGFileResolver,
-    item.file,
+    downloadedFile,
     async (pkgFileResult) => {
       const [pkgFile, entryErr] = pkgFileResult;
       if (entryErr) {
@@ -300,13 +287,10 @@ export const makePluginInstallUC =
     for (let offset = 0; offset < input.urls.length; offset += batchSize) {
       const urlBatch = input.urls.slice(offset, offset + batchSize);
       const downloadedBatch: DownloadedBatchItem[] = await Promise.all(
-        urlBatch.map(async (url): Promise<DownloadedBatchItem> => {
-          const [file, downloadErr] = await downloadPluginFile(deps.urlFileFetcher, url);
-          if (downloadErr) {
-            return { url, err: downloadErr };
-          }
-          return { url, file };
-        })
+        urlBatch.map(async (url): Promise<DownloadedBatchItem> => ({
+          url,
+          result: await downloadPluginFile(deps.urlFileFetcher, url)
+        }))
       );
 
       while (downloadedBatch.length > 0) {

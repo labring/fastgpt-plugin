@@ -70,6 +70,8 @@ export type PluginConfirmResultType = PluginType & {
   replacedInstallationIds?: PluginUniqueIdType[];
 };
 
+export type PluginRollbackTargetStatusType = 'pending' | 'disabled';
+
 export type PluginDeleteInputType =
   | (Required<Pick<UserPluginIdType, 'pluginId' | 'source' | 'version'>> & {
       scope?: 'version';
@@ -107,7 +109,7 @@ export interface PluginRepoPort {
     uniqueId: PluginUniqueIdType,
     source?: PluginSourceType,
     replacedInstallationIds?: PluginUniqueIdType[],
-    restored?: boolean
+    rollbackStatus?: PluginRollbackTargetStatusType
   ): Promise<Result>;
   /** 删除 pending 插件及其临时文件 */
   deletePendingPlugin(uniqueId: PluginUniqueIdType, source?: PluginSourceType): Promise<Result>;

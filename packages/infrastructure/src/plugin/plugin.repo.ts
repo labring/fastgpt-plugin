@@ -18,6 +18,7 @@ import type {
   PluginListItemType,
   PluginListOutputType,
   PluginRepoPort,
+  PluginRollbackTargetStatusType,
   PluginVersionListInputType,
   PluginVersionListOutputType
 } from '@domain/ports/plugin/plugin-repo.port';
@@ -721,8 +722,10 @@ export class PluginRepo implements PluginRepoPort {
     uniqueId: PluginUniqueIdType,
     source: PluginSourceType = 'system',
     replacedInstallationIds: PluginUniqueIdType[] = [],
-    restored = false
+    rollbackStatus: PluginRollbackTargetStatusType = 'pending'
   ): Promise<Result> {
+    const rollbackToDisabled = rollbackStatus === 'disabled';
+
     try {
       await this.deps.mongoClient.sessionRun(async (session) => {
         const installationModel = this.deps.mongoClient.getModel('pluginInstallation');
@@ -730,11 +733,13 @@ export class PluginRepo implements PluginRepoPort {
           { source, ...uniqueId, status: 'active' },
           {
             $set: {
-              status: restored ? 'disabled' : 'pending',
-              ...(restored ? {} : { expiredAt: addMinutes(Date.now(), PluginRepo.ExpiresMinutes) }),
+              status: rollbackStatus,
+              ...(rollbackToDisabled
+                ? {}
+                : { expiredAt: addMinutes(Date.now(), PluginRepo.ExpiresMinutes) }),
               updatedAt: new Date()
             },
-            ...(restored ? { $unset: { expiredAt: 1 } } : {})
+            ...(rollbackToDisabled ? { $unset: { expiredAt: 1 } } : {})
           },
           { session }
         );

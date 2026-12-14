@@ -1664,7 +1664,7 @@ describe('makePluginInstallUC', () => {
       { ...uniqueId, pluginId: 'register' },
       'team-a',
       replacedInstallationIds,
-      true
+      'disabled'
     );
     expect(deps.pluginRepo.disableUnreferencedPlugins).not.toHaveBeenCalled();
     expect(deps.pluginRepo.disablePlugins).not.toHaveBeenCalled();
@@ -2124,7 +2124,7 @@ describe('makePluginConfirmUC', () => {
       uniqueId,
       'system',
       ['old-inst'],
-      true
+      'disabled'
     );
     expect(appLogger.error).toHaveBeenCalledWith(
       'Plugin Confirm Rollback Error',

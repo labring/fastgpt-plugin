@@ -109,7 +109,7 @@ export const makePluginConfirmUC =
                 uniqueId,
                 source,
                 plugin.replacedInstallationIds,
-                ...(restore ? [true] as const : [])
+                ...(restore ? (['disabled'] as const) : [])
               );
               if (rollbackErr) {
                 deps.logger.error('Plugin Confirm Rollback Error', {
