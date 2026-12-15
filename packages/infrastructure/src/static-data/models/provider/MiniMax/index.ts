@@ -54,6 +54,24 @@ const models: ProviderConfigType = {
   list: [
     {
       type: ModelTypeEnum.llm,
+      model: 'MiniMax-M4',
+      maxContext: 1000000,
+      maxTokens: 131072,
+      quoteMaxToken: 868928,
+      maxTemperature: 1,
+      responseFormatList: ['text'],
+      vision: true,
+      video: true,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['low', 'medium', 'high', 'xhigh'],
+      toolChoice: true,
+      fieldMap: {
+        max_tokens: 'max_completion_tokens'
+      }
+    },
+    {
+      type: ModelTypeEnum.llm,
       model: 'MiniMax-M3.1-Flash',
       maxContext: 1000000,
       maxTokens: 100000,

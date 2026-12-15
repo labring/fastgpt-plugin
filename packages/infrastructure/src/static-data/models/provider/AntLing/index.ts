@@ -21,6 +21,21 @@ const models: ProviderConfigType = {
     },
     {
       type: ModelTypeEnum.llm,
+      model: 'Ling-3.2-air',
+      maxContext: 1000000,
+      maxTokens: 256000,
+      quoteMaxToken: 744000,
+      maxTemperature: 1,
+      responseFormatList: ['text', 'json_object', 'json_schema'],
+      vision: true,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['none', 'high'],
+      toolChoice: true,
+      video: true
+    },
+    {
+      type: ModelTypeEnum.llm,
       model: 'Ling-3.0-flash-VL',
       maxContext: 256000,
       maxTokens: 102400,
