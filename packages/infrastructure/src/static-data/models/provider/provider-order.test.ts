@@ -87,7 +87,8 @@ describe('static model provider ordering', () => {
     const openai = providerConfigs.find(({ provider }) => provider === 'OpenAI');
     const hunyuan = providerConfigs.find(({ provider }) => provider === 'Hunyuan');
 
-    expect(openai?.list.slice(0, 3).map(({ model }) => model)).toEqual([
+    expect(openai?.list.slice(0, 4).map(({ model }) => model)).toEqual([
+      'gpt-6.3-astra',
       'gpt-6.2-astra',
       'gpt-6.2-sol',
       'gpt-6-astra'
