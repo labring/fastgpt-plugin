@@ -8,7 +8,7 @@ import { type ParsedPkgFile, parsePkg, type ParsePkgParams } from './index';
 
 describe('sdk/client parsePkg exports', () => {
   it('parses Buffer and Readable inputs and exposes matching buffer and stream on ParsedPkgFile', async () => {
-    const pkgBuffer = await readFile('sdk/client/test/getTime.pkg');
+    const pkgBuffer = await readFile('test/fixtures/tools/getTime/getTime.pkg');
 
     const bufferParams: ParsePkgParams = { input: pkgBuffer };
     const [fromBuffer, bufferErr] = await parsePkg(bufferParams);
