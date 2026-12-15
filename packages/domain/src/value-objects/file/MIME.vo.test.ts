@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { detectMimeTypeFromContent, getMimeTypeFromFilename } from './MIME.vo';
+import {
+  detectFileMimeType,
+  detectMimeTypeFromContent,
+  getMimeTypeFromFilename
+} from './MIME.vo';
 
 describe('detectMimeTypeFromContent', () => {
   it('returns fallback instead of text/plain for empty buffers', () => {
@@ -80,5 +84,17 @@ describe('detectMimeTypeFromContent', () => {
         'text/plain'
       )
     ).toBe('image/svg+xml');
+  });
+});
+
+describe('detectFileMimeType', () => {
+  it('combines content detection with filename fallback', () => {
+    expect(detectFileMimeType(Buffer.from('# 中文文档\n'), 'README.zh-CN.md')).toBe(
+      'text/markdown'
+    );
+    expect(detectFileMimeType(Buffer.from('export default {};\n'), 'index.js')).toBe(
+      'application/javascript'
+    );
+    expect(detectFileMimeType(Buffer.from([0x00, 0x01, 0x02]))).toBe('application/octet-stream');
   });
 });

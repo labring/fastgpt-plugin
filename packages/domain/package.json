@@ -12,6 +12,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@fastgpt-plugin/shared": "workspace:*",
     "typescript": "catalog:"
   },
   "exports": {

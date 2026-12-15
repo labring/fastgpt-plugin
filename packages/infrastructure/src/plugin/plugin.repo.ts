@@ -18,6 +18,7 @@ import type {
   PluginListItemType,
   PluginListOutputType,
   PluginRepoPort,
+  PluginRollbackActivationInputType,
   PluginVersionListInputType,
   PluginVersionListOutputType
 } from '@domain/ports/plugin/plugin-repo.port';
@@ -410,11 +411,11 @@ export class PluginRepo implements PluginRepoPort {
     pluginRecord,
     source,
     uniqueId
-  }: ReplaceInstalledPluginInput): Promise<Result<boolean>> {
+  }: ReplaceInstalledPluginInput): Promise<Result<PluginCreateResultType>> {
     const pluginModel = this.deps.mongoClient.getModel('plugin');
 
     try {
-      const runtimeRegistrationRequired = await this.deps.mongoClient.sessionRun(async (session) => {
+      const replaceResult = await this.deps.mongoClient.sessionRun(async (session) => {
         const installationModel = this.deps.mongoClient.getModel('pluginInstallation');
         const existingInstallation = await installationModel
           .findOne(
@@ -430,7 +431,9 @@ export class PluginRepo implements PluginRepoPort {
           .lean();
 
         if (existingInstallation?.etag === uniqueId.etag && (existingInstallation.status === 'active' || existingInstallation.status === undefined)) {
-          return false;
+          return {
+            runtimeRegistrationRequired: false
+          };
         }
         if (existingInstallation?.etag === uniqueId.etag && existingInstallation.status !== 'disabled') {
           throw new DuplicatePluginInstallationError();
@@ -460,7 +463,11 @@ export class PluginRepo implements PluginRepoPort {
           );
         }
 
-        await this.disableSourceActiveInstallations(source, uniqueId, session);
+        const replacedInstallationIds = await this.disableSourceActiveInstallations(
+          source,
+          uniqueId,
+          session
+        );
 
         try {
           await this.updateInstallation(source, installedPlugin, session);
@@ -476,10 +483,13 @@ export class PluginRepo implements PluginRepoPort {
         if (replaceActiveErr) {
           throw replaceActiveErr.error;
         }
-        return shouldActivateTarget;
+        return {
+          runtimeRegistrationRequired: shouldActivateTarget,
+          ...(replacedInstallationIds.length > 0 ? { replacedInstallationIds } : {})
+        };
       }, {});
 
-      return successResult(runtimeRegistrationRequired);
+      return successResult(replaceResult);
     } catch (error) {
       if (error instanceof DuplicatePluginInstallationError) {
         return failureResult({
@@ -708,12 +718,14 @@ export class PluginRepo implements PluginRepoPort {
     }
   }
 
-  async rollbackPluginConfirmation(
-    uniqueId: PluginUniqueIdType,
-    source: PluginSourceType = 'system',
-    replacedInstallationIds: PluginUniqueIdType[] = [],
-    restored = false
-  ): Promise<Result> {
+  async rollbackPluginActivation({
+    uniqueId,
+    source = 'system',
+    replacedInstallationIds = [],
+    rollbackStatus = 'pending'
+  }: PluginRollbackActivationInputType): Promise<Result> {
+    const rollbackToDisabled = rollbackStatus === 'disabled';
+
     try {
       await this.deps.mongoClient.sessionRun(async (session) => {
         const installationModel = this.deps.mongoClient.getModel('pluginInstallation');
@@ -721,11 +733,13 @@ export class PluginRepo implements PluginRepoPort {
           { source, ...uniqueId, status: 'active' },
           {
             $set: {
-              status: restored ? 'disabled' : 'pending',
-              ...(restored ? {} : { expiredAt: addMinutes(Date.now(), PluginRepo.ExpiresMinutes) }),
+              status: rollbackStatus,
+              ...(rollbackToDisabled
+                ? {}
+                : { expiredAt: addMinutes(Date.now(), PluginRepo.ExpiresMinutes) }),
               updatedAt: new Date()
             },
-            ...(restored ? { $unset: { expiredAt: 1 } } : {})
+            ...(rollbackToDisabled ? { $unset: { expiredAt: 1 } } : {})
           },
           { session }
         );
@@ -755,7 +769,7 @@ export class PluginRepo implements PluginRepoPort {
       return successResult({});
     } catch (error) {
       return failureResult(
-        { en: 'Failed to rollback plugin confirmation', 'zh-CN': '恢复插件待确认状态失败' },
+        { en: 'Failed to rollback plugin activation', 'zh-CN': '回滚插件激活状态失败' },
         error
       );
     }
@@ -1329,14 +1343,12 @@ export class PluginRepo implements PluginRepoPort {
         await this.updateInstallation(source, installedPlugin, undefined, 'pending', pendingExpiresAt);
         return successResult({ runtimeRegistrationRequired: false });
       }
-      const [runtimeRegistrationRequired, replaceErr] = await this.replaceInstalledPlugin({
+      return this.replaceInstalledPlugin({
         activateTarget: installedPlugin.status !== PluginStatusEnum.active,
         installedPlugin,
         source,
         uniqueId
       });
-      if (replaceErr) return failureResult(replaceErr);
-      return successResult({ runtimeRegistrationRequired });
     }
 
     const pluginRecord = this.toPluginRecord(plugin);
@@ -1437,16 +1449,13 @@ export class PluginRepo implements PluginRepoPort {
         return successResult({ runtimeRegistrationRequired: false });
       }
 
-      const [runtimeRegistrationRequired, replaceActiveErr] = await this.replaceInstalledPlugin({
+      return this.replaceInstalledPlugin({
         activateTarget: true,
         installedPlugin,
         pluginRecord: shouldUpdatePluginRecord ? pluginRecord : undefined,
         source,
         uniqueId
       });
-      if (replaceActiveErr) return failureResult(replaceActiveErr);
-
-      return successResult({ runtimeRegistrationRequired });
     }
 
     return failureResult(
