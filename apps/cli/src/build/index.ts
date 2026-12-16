@@ -210,58 +210,58 @@ async function createBuildPlan(entryDir: string, plugin: PackablePluginExport): 
   const logoFiles = new Map<string, string>([[rootLogoName, rootLogoPath]]);
   const defaultPluginServerEngineRange = await resolveDefaultPluginServerEngineRange(entryDir);
 
-  if (plugin.getPluginType() === 'moderation') {
-    const userModerationManifest = applyDefaultEngines(
-      plugin.getUserModerationManifest(),
-      defaultPluginServerEngineRange
-    );
-    const manifestCandidate = {
-      ...userModerationManifest,
-      type: 'moderation',
-      icon: rootLogoName,
-      secretSchema: toManifestJsonSchema(z.toJSONSchema(plugin.getSecretSchema()))
-    };
-    const manifest = ModerationManifestSchema.parse(manifestCandidate);
+  const buildValidatedManifest = <T extends PluginManifestType>(
+    rawManifest: Record<string, unknown>,
+    schema: z.ZodType<T>
+  ): T => {
+    const manifest = schema.parse(applyDefaultEngines(rawManifest, defaultPluginServerEngineRange));
     assertValidManifestEngines(manifest);
+    return manifest;
+  };
+
+  const toLogoFileList = () =>
+    [...logoFiles.entries()].map(([fileName, sourcePath]) => ({
+      fileName,
+      sourcePath
+    }));
+
+  if (plugin.getPluginType() === 'moderation') {
+    const manifest = buildValidatedManifest(
+      {
+        ...plugin.getUserModerationManifest(),
+        type: 'moderation',
+        icon: rootLogoName,
+        secretSchema: toManifestJsonSchema(z.toJSONSchema(plugin.getSecretSchema()))
+      },
+      ModerationManifestSchema
+    );
 
     return {
       manifest,
-      logoFiles: [...logoFiles.entries()].map(([fileName, sourcePath]) => ({
-        fileName,
-        sourcePath
-      }))
+      logoFiles: toLogoFileList()
     };
   }
 
   if (plugin.getPluginType() === 'externalDataset') {
-    const userExternalDatasetManifest = applyDefaultEngines(
-      plugin.getUserExternalDatasetManifest(),
-      defaultPluginServerEngineRange
+    const manifest = buildValidatedManifest(
+      {
+        ...plugin.getUserExternalDatasetManifest(),
+        type: 'externalDataset',
+        icon: rootLogoName,
+        secretSchema: toManifestJsonSchema(z.toJSONSchema(plugin.getSecretSchema())),
+        inputSchema: toManifestJsonSchema(z.toJSONSchema(plugin.getInputSchema())),
+        supportedEvents: plugin.getSupportedEvents()
+      },
+      ExternalDatasetManifestSchema
     );
-    const manifestCandidate = {
-      ...userExternalDatasetManifest,
-      type: 'externalDataset',
-      icon: rootLogoName,
-      secretSchema: toManifestJsonSchema(z.toJSONSchema(plugin.getSecretSchema())),
-      inputSchema: toManifestJsonSchema(z.toJSONSchema(plugin.getInputSchema())),
-      supportedEvents: plugin.getSupportedEvents()
-    };
-    const manifest = ExternalDatasetManifestSchema.parse(manifestCandidate);
-    assertValidManifestEngines(manifest);
 
     return {
       manifest,
-      logoFiles: [...logoFiles.entries()].map(([fileName, sourcePath]) => ({
-        fileName,
-        sourcePath
-      }))
+      logoFiles: toLogoFileList()
     };
   }
 
-  const userManifest = applyDefaultEngines(
-    { ...plugin.getUserToolManifest() },
-    defaultPluginServerEngineRange
-  );
+  const userManifest = { ...plugin.getUserToolManifest() };
   delete userManifest.toolDescription;
   const secretSchema = toManifestJsonSchema(z.toJSONSchema(plugin.getSecretSchema()));
 
@@ -306,15 +306,11 @@ async function createBuildPlan(entryDir: string, plugin: PackablePluginExport): 
     );
   }
 
-  const manifest = ToolManifestSchema.parse(manifestCandidate);
-  assertValidManifestEngines(manifest);
+  const manifest = buildValidatedManifest(manifestCandidate, ToolManifestSchema);
 
   return {
     manifest,
-    logoFiles: [...logoFiles.entries()].map(([fileName, sourcePath]) => ({
-      fileName,
-      sourcePath
-    }))
+    logoFiles: toLogoFileList()
   };
 }
 
