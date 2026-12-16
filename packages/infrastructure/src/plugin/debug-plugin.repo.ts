@@ -323,9 +323,9 @@ export class DebugPluginRepoOverlay implements PluginRepoPort {
       const text = await response.text();
       if (!response.ok) {
         const code =
-          response.status >= 500
-            ? ErrorCode.operationFailed
-            : ErrorCode.connectionGatewaySessionNotFound;
+          response.status === 404
+            ? ErrorCode.connectionGatewaySessionNotFound
+            : ErrorCode.operationFailed;
         return failureResult(
           createError(code, {
             message: `Debug plugin session lookup failed: ${source}`,

@@ -289,6 +289,27 @@ describe('DebugPluginRepoOverlay', () => {
     });
   });
 
+  it('classifies gateway 401 auth errors as operationFailed rather than 404 session_not_found', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('{"error":"unauthorized"}', { status: 401 })
+    );
+    const repo = createRepo();
+
+    const [, err] = await repo.getPluginByUserPluginId({
+      pluginId: 'getTime',
+      source: 'debug:user:u1'
+    });
+
+    expect(err).toMatchObject({
+      code: 'common.operation_failed',
+      data: {
+        source: 'debug:user:u1',
+        gatewayBaseUrl: 'http://gateway.local',
+        gatewayStatus: 401
+      }
+    });
+  });
+
   it('does not expose debug metadata from a disconnected session', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       jsonResponse(makeGatewayStatus({ status: 'closed', ownerAlive: false }))

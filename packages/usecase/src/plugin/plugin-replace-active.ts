@@ -6,7 +6,7 @@ import type {
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
 import { PluginUniqueIdSchema, type PluginUniqueIdType } from '@domain/value-objects/plugin.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import { isExpectedClientFailure, toUsecaseErrorLog } from '@usecase/log-error';
+import { logUsecaseErrorEntry, toUsecaseErrorLog } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 export const listReplacedActivePlugins = async (
@@ -85,13 +85,17 @@ export const disableAndUnregisterReplacedPlugins = async (deps: {
             replacementUniqueId: deps.replacementUniqueId
           });
           if (unregisterErr) {
-            const logMethod = isExpectedClientFailure(unregisterErr) ? 'warn' : 'error';
-            deps.logger[logMethod]('Failed to unregister replaced plugin runtime', {
-              pluginId: uniqueId.pluginId,
-              version: uniqueId.version,
-              etag: uniqueId.etag,
-              error: toUsecaseErrorLog(unregisterErr)
-            });
+            logUsecaseErrorEntry(
+              deps.logger,
+              'Failed to unregister replaced plugin runtime',
+              unregisterErr,
+              {
+                pluginId: uniqueId.pluginId,
+                version: uniqueId.version,
+                etag: uniqueId.etag,
+                error: toUsecaseErrorLog(unregisterErr)
+              }
+            );
           }
         } catch (error) {
           deps.logger.error('Failed to unregister replaced plugin runtime', {

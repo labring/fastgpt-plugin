@@ -113,6 +113,47 @@ export function isExpectedClientError(error: unknown): error is RegisteredError 
   );
 }
 
+/**
+ * Check whether an error (along its cause chain) or fallback error code represents an expected 4xx failure.
+ */
+export function isExpectedClientErrorChain(error: unknown, fallbackCode?: string): boolean {
+  const registered = findOutermostRegisteredError(error);
+  if (registered) {
+    return isExpectedClientError(registered);
+  }
+
+  if (fallbackCode) {
+    const def = getErrorDefinition(fallbackCode);
+    if (def) {
+      const httpStatus = def.httpStatus ?? 500;
+      const severity = def.severity ?? 'expected';
+      return httpStatus >= 400 && httpStatus < 500 && severity === 'expected';
+    }
+  }
+
+  return false;
+}
+
+function findOutermostRegisteredError(error: unknown): RegisteredError | undefined {
+  let current: unknown = error;
+  const seen = new Set<unknown>();
+
+  for (let depth = 0; depth <= 5 && current !== undefined && current !== null; depth++) {
+    if (current instanceof RegisteredError) {
+      return current;
+    }
+
+    if (typeof current !== 'object' || seen.has(current)) {
+      return undefined;
+    }
+
+    seen.add(current);
+    current = (current as { cause?: unknown }).cause;
+  }
+
+  return undefined;
+}
+
 export function createReasonError(
   reason: I18nStringType,
   options: { cause?: unknown } = {}

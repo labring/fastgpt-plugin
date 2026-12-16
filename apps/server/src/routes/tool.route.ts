@@ -168,6 +168,14 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
         cleanupStreamAbort();
       };
 
+      const buildToolErrorLogData = () => ({
+        pluginId: body.pluginId,
+        source: body.source ?? 'system',
+        ...(body.version ? { version: body.version } : {}),
+        ...(body.childId ? { childId: body.childId } : {}),
+        input: redactForLog(body.input)
+      });
+
       const stream = createAbortableByteStream({
         signal: abortController.signal,
         start: async ({ enqueue, isClosed }) => {
@@ -178,13 +186,7 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
             if (message.type === 'error') {
               deps.logger.debug('Tool Returned Error', {
                 message: message.data,
-                data: {
-                  pluginId: body.pluginId,
-                  source: body.source ?? 'system',
-                  ...(body.version ? { version: body.version } : {}),
-                  ...(body.childId ? { childId: body.childId } : {}),
-                  input: redactForLog(body.input)
-                }
+                data: buildToolErrorLogData()
               });
             }
             enqueue(encoder.encode(`${JSON.stringify(message)}\n\n`));
@@ -198,13 +200,7 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
           deps.logger.error('Tool Stream Consume Error', {
             code: ErrorCode.pluginInvokeFailed,
             error: streamErr,
-            data: {
-              pluginId: body.pluginId,
-              source: body.source ?? 'system',
-              ...(body.version ? { version: body.version } : {}),
-              ...(body.childId ? { childId: body.childId } : {}),
-              input: redactForLog(body.input)
-            }
+            data: buildToolErrorLogData()
           });
           enqueue(encoder.encode(`${JSON.stringify(errorMessage)}\n\n`));
         },

@@ -6,7 +6,7 @@ import type {
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
 import { PluginUniqueIdSchema } from '@domain/value-objects/plugin.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import { isExpectedClientFailure, isResultFailure, toUsecaseErrorLog } from '@usecase/log-error';
+import { isResultFailure, logUsecaseErrorEntry, toUsecaseErrorLog } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 export type PluginDeleteUCDeps = {
@@ -23,8 +23,7 @@ export const makePluginDeleteUC =
     const [deleteResult, deleteErr] = await pluginRepo.deletePluginInstallation(input);
 
     if (deleteErr) {
-      const logMethod = isExpectedClientFailure(deleteErr) ? 'warn' : 'error';
-      logger[logMethod]('Plugin Delete Installation Error', {
+      logUsecaseErrorEntry(logger, 'Plugin Delete Installation Error', deleteErr, {
         input,
         error: toUsecaseErrorLog(deleteErr)
       });
@@ -49,11 +48,7 @@ export const makePluginDeleteUC =
       }
 
       if (unregisterErr) {
-        const logMethod =
-          isResultFailure(unregisterErr) && isExpectedClientFailure(unregisterErr)
-            ? 'warn'
-            : 'error';
-        logger[logMethod]('Failed to unregister deleted plugin runtime', {
+        logUsecaseErrorEntry(logger, 'Failed to unregister deleted plugin runtime', unregisterErr, {
           pluginId: uniqueId.pluginId,
           source: input.source,
           version: uniqueId.version,
