@@ -241,4 +241,59 @@ describe('buildPluginPackage', () => {
     }
   });
 
+  it('fills default engines.pluginServer from local sdk-factory and respects explicit author override', async () => {
+    const sdkDir = path.join(entryDir, 'node_modules', '@fastgpt-plugin', 'sdk-factory');
+    await mkdir(sdkDir, { recursive: true });
+    await writeFile(
+      path.join(entryDir, 'package.json'),
+      JSON.stringify({ name: 'test-plugin', type: 'module' }),
+      'utf-8'
+    );
+    await writeFile(
+      path.join(sdkDir, 'package.json'),
+      JSON.stringify({ name: '@fastgpt-plugin/sdk-factory', type: 'module', main: 'index.js' }),
+      'utf-8'
+    );
+    await writeFile(
+      path.join(sdkDir, 'index.js'),
+      'export const DEFAULT_PLUGIN_SERVER_ENGINE_RANGE = ">=1.4.0";\n',
+      'utf-8'
+    );
+
+    await buildPluginPackage({ entry: entryDir, output: outputDir, minify: false, format: 'esm' });
+    const manifestWithDefault = JSON.parse(
+      await readFile(path.join(outputDir, 'manifest.json'), 'utf-8')
+    );
+    expect(manifestWithDefault.engines).toEqual({ pluginServer: '>=1.4.0' });
+
+    const rootTool = createToolExport();
+    testGlobal.__fastgptPluginBuildTestTool = {
+      ...rootTool,
+      getUserToolManifest: () => ({
+        ...rootTool.getUserToolManifest(),
+        engines: { pluginServer: '>=1.5.0 <2.0.0' }
+      })
+    };
+
+    await buildPluginPackage({ entry: entryDir, output: outputDir, minify: false, format: 'esm' });
+    const manifestWithOverride = JSON.parse(
+      await readFile(path.join(outputDir, 'manifest.json'), 'utf-8')
+    );
+    expect(manifestWithOverride.engines).toEqual({ pluginServer: '>=1.5.0 <2.0.0' });
+  });
+
+  it('rejects invalid engines.pluginServer range during build', async () => {
+    const rootTool = createToolExport();
+    testGlobal.__fastgptPluginBuildTestTool = {
+      ...rootTool,
+      getUserToolManifest: () => ({
+        ...rootTool.getUserToolManifest(),
+        engines: { pluginServer: 'not-a-valid-range' }
+      })
+    };
+
+    await expect(
+      buildPluginPackage({ entry: entryDir, output: outputDir, minify: false, format: 'esm' })
+    ).rejects.toThrow(/manifest\.engines\.pluginServer/);
+  });
 });

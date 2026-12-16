@@ -1,6 +1,7 @@
 import z from 'zod';
 
 import { PluginPermissionEnumSchema } from '@domain/value-objects/permission.vo';
+import { PluginEnginesSchema } from '@domain/value-objects/plugin/plugin-engines.vo';
 
 import { I18nLangSchema, TolerantI18nStringSchema } from '../value-objects/i18n-string.vo';
 
@@ -60,7 +61,8 @@ export const PluginBaseSchema = z.object({
   toolDescription: z.unknown().optional(), // Legacy field retained for compatibility.
   tags: z.array(PluginTagSchema).optional(),
   versionDescription: TolerantI18nStringSchema.optional(),
-  permission: z.array(PluginPermissionEnumSchema).optional()
+  permission: z.array(PluginPermissionEnumSchema).optional(),
+  engines: PluginEnginesSchema.optional()
 });
 
 export type PluginBaseType = z.output<typeof PluginBaseSchema>;

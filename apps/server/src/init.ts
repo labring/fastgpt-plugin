@@ -18,6 +18,7 @@ import {
   redisClient,
   s3PublicClients
 } from './deps';
+import { getPluginServerVersion } from './version';
 
 export const init = async () => {
   const logger = getLogger(root);
@@ -54,7 +55,8 @@ export const init = async () => {
     pluginRepo,
     pluginRuntimeManager,
     logger,
-    registerConcurrency: serverEnv.PLUGIN_REGISTER_CONCURRENCY
+    registerConcurrency: serverEnv.PLUGIN_REGISTER_CONCURRENCY,
+    serverVersion: getPluginServerVersion()
   });
 
   const [, err] = await pluginRegisterActiveUC();

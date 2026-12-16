@@ -14,6 +14,12 @@ import {
   type ToolSecretSchema
 } from './tool-factory';
 
+/**
+ * 当前 sdk-factory 版本默认要求的 fastgpt-plugin 服务端版本范围。
+ * 仅当 sdk-factory 合入依赖新版服务端运行时/协议的能力时按需提升；undefined 表示兼容存量版本。
+ */
+export const DEFAULT_PLUGIN_SERVER_ENGINE_RANGE: string | undefined = undefined;
+
 export { configurePluginProxy, hasProxyEnv } from './proxy';
 export { createToolHandler };
 
