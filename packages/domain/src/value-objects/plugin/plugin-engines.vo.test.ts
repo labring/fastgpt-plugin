@@ -106,6 +106,31 @@ describe('plugin-engines.vo', () => {
           range: '>=1.4.0 <2.0.0'
         })
       ).toBe(false);
+      // ^ / ~ / x-range / hyphen range 经 semver.Range 展开会带合成的 <X.Y.0-0，不得误触发严格 prerelease 分支
+      expect(
+        isPluginServerVersionCompatible({ serverVersion: '1.4.0-beta1', range: '^1.4.0' })
+      ).toBe(true);
+      expect(
+        isPluginServerVersionCompatible({ serverVersion: '2.0.0-alpha.1', range: '^1.4.0' })
+      ).toBe(false);
+      expect(
+        isPluginServerVersionCompatible({ serverVersion: '1.4.0-beta1', range: '~1.4.0' })
+      ).toBe(true);
+      expect(
+        isPluginServerVersionCompatible({ serverVersion: '1.5.0-alpha.1', range: '~1.4.0' })
+      ).toBe(false);
+      expect(
+        isPluginServerVersionCompatible({ serverVersion: '1.4.0-beta1', range: '1.4.x' })
+      ).toBe(true);
+      expect(
+        isPluginServerVersionCompatible({ serverVersion: '1.4.0-beta1', range: '1.4 - 1.5' })
+      ).toBe(true);
+      expect(
+        isPluginServerVersionCompatible({
+          serverVersion: '1.4.0-beta1',
+          range: '>=1.4.0+build-1'
+        })
+      ).toBe(true);
     });
 
     it('enforces strict prerelease matching when range explicitly includes prerelease', () => {
@@ -133,6 +158,24 @@ describe('plugin-engines.vo', () => {
           range: '>=1.4.0-beta.2'
         })
       ).toBe(true);
+      expect(
+        isPluginServerVersionCompatible({
+          serverVersion: '1.4.0-beta.1',
+          range: '^1.4.0-beta.2'
+        })
+      ).toBe(false);
+      expect(
+        isPluginServerVersionCompatible({
+          serverVersion: '1.4.0-beta.2',
+          range: '^1.4.0-beta.2'
+        })
+      ).toBe(true);
+      expect(
+        isPluginServerVersionCompatible({
+          serverVersion: '2.0.0-alpha.1',
+          range: '^1.4.0-beta.2'
+        })
+      ).toBe(false);
     });
   });
 });

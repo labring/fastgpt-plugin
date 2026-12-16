@@ -65,9 +65,9 @@ export const isPluginServerVersionCompatible = ({
     return false;
   }
 
-  const hasExplicitPrerelease = parsedRange.set.some((comparators) =>
-    comparators.some((comparator) => comparator.semver.prerelease.length > 0)
-  );
+  // 检查原始 Range 是否显式声明 prerelease（避免把 semver.Range 对 ^/~/x-range 自动展开的 <X.Y.0-0 误判为显式 prerelease）
+  const rangeWithoutBuildMetadata = trimmedRange.replace(/\+[^\s|]+/g, '');
+  const hasExplicitPrerelease = /\d-[0-9A-Za-z]/.test(rangeWithoutBuildMetadata);
 
   if (hasExplicitPrerelease) {
     return semver.satisfies(parsedVersion, parsedRange, { includePrerelease: true });
