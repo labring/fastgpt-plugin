@@ -11,7 +11,7 @@ import type {
   ModerationManagerPort
 } from '@domain/ports/plugin/moderation.port';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import { toUsecaseErrorLog } from '@usecase/log-error';
+import { logUsecaseError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 export type ModerationDetailUCDeps = {
@@ -28,7 +28,7 @@ export const makeModerationDetailUC =
     logger.debug('Moderation Detail', { input });
     const [result, error] = await moderationManager.detail(input);
     if (error) {
-      logger.error('Moderation Detail Error', toUsecaseErrorLog(error, { input }));
+      logUsecaseError(logger, 'Moderation Detail Error', error, { input });
       return failureResult(error);
     }
     return successResult(result);

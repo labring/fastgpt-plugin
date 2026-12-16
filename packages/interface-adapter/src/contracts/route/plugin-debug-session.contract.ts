@@ -61,7 +61,8 @@ export const PluginDebugSessionContract = {
     response: {
       200: jsonResponse({ data: PluginDebugSessionConnectionKeyExchangeResponseDTOSchema }),
       400: jsonResponse({ error: ErrorResponseDTOSchema }),
-      404: jsonResponse({ error: ErrorResponseDTOSchema })
+      404: jsonResponse({ error: ErrorResponseDTOSchema }),
+      500: jsonResponse({ error: ErrorResponseDTOSchema })
     }
   }),
   Status: defineContract({

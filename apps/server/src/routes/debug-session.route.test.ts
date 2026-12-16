@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createError } from '@domain/value-objects/error.vo';
 import { successResult } from '@domain/value-objects/result.vo';
+import { ErrorCode } from '@infrastructure/errors/error.registry';
+import { getLogger, mod } from '@infrastructure/logger';
 
 import { makeDebugSessionRoute } from './debug-session.route';
 
@@ -176,6 +179,82 @@ describe('debug session route', () => {
     expect(payload.error.code).toBe('plugin.remote_debug_disabled');
     expect(create).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 without logging an error when connection key is not found', async () => {
+    const pluginLogger = getLogger(mod.plugin);
+    const warnSpy = vi.spyOn(pluginLogger, 'warn');
+    const errorSpy = vi.spyOn(pluginLogger, 'error');
+    const app = makeDebugSessionRoute({
+      remoteDebugEnabled: true,
+      gatewayBaseUrl: 'http://localhost:3010',
+      gatewayPublicUrl: 'ws://localhost:3011/connection-gateway/v1',
+      gatewayAuthToken: 'token',
+      jwtSecret: 'test-secret',
+      pluginDebugSessionRepo: {
+        exchangeConnectionKey: vi.fn(async () => {
+          throw createError(ErrorCode.pluginDebugConnectionKeyNotFound);
+        })
+      } as never,
+      pluginRepo: {
+        list: vi.fn(async () => successResult([]))
+      } as never
+    });
+
+    const response = await app.request('/plugin/debug-sessions/connection-key:exchange', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        connectionKey: 'missing-key'
+      })
+    });
+    const payload = await response.json();
+
+    expect(response.status).toBe(404);
+    expect(payload.error.code).toBe(ErrorCode.pluginDebugConnectionKeyNotFound);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Exchange debug channel connection key failed'),
+      expect.objectContaining({ error: expect.any(Error) })
+    );
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it('returns 500 and logs an error when exchangeConnectionKey fails unexpectedly', async () => {
+    const pluginLogger = getLogger(mod.plugin);
+    const errorSpy = vi.spyOn(pluginLogger, 'error');
+    const app = makeDebugSessionRoute({
+      remoteDebugEnabled: true,
+      gatewayBaseUrl: 'http://localhost:3010',
+      gatewayPublicUrl: 'ws://localhost:3011/connection-gateway/v1',
+      gatewayAuthToken: 'token',
+      jwtSecret: 'test-secret',
+      pluginDebugSessionRepo: {
+        exchangeConnectionKey: vi.fn(async () => {
+          throw new Error('Redis connection refused');
+        })
+      } as never,
+      pluginRepo: {
+        list: vi.fn(async () => successResult([]))
+      } as never
+    });
+
+    const response = await app.request('/plugin/debug-sessions/connection-key:exchange', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        connectionKey: 'valid-key'
+      })
+    });
+
+    expect(response.status).toBe(500);
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Exchange debug channel connection key failed'),
+      expect.objectContaining({ error: expect.any(Error) })
+    );
   });
 });
 

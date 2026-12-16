@@ -6,7 +6,7 @@ import {
 } from '@domain/ports/plugin/moderation.port';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
-import { createError } from '@domain/value-objects/error.vo';
+import { createError, RegisteredError } from '@domain/value-objects/error.vo';
 import {
   type ModerationCheckPayloadType,
   type ModerationCheckRunInputType,
@@ -108,6 +108,23 @@ export class ModerationManager implements ModerationManagerPort {
             })
           );
         }
+      }
+
+      if (
+        detailErr.error instanceof RegisteredError &&
+        detailErr.error.httpStatus >= 400 &&
+        detailErr.error.httpStatus < 500
+      ) {
+        return failureResult(
+          createError(detailErr.error.code, {
+            message: 'Failed to get moderation plugin detail',
+            reason: {
+              en: 'Failed to get moderation plugin detail',
+              'zh-CN': '获取审查插件详情失败'
+            },
+            cause: detailErr.error
+          })
+        );
       }
 
       return failureResult(

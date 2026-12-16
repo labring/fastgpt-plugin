@@ -9,7 +9,7 @@ import {
   type ToolManagerPort,
   type ToolRunOptions
 } from '@domain/ports/plugin/tool.port';
-import { createError } from '@domain/value-objects/error.vo';
+import { createError, RegisteredError } from '@domain/value-objects/error.vo';
 import type { PluginSourceType } from '@domain/value-objects/plugin.vo';
 import type { PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
@@ -180,6 +180,23 @@ export class ToolManager implements ToolManagerPort {
             })
           );
         }
+      }
+
+      if (
+        detailErr.error instanceof RegisteredError &&
+        detailErr.error.httpStatus >= 400 &&
+        detailErr.error.httpStatus < 500
+      ) {
+        return failureResult(
+          createError(detailErr.error.code, {
+            message: 'Failed to get tool detail',
+            reason: {
+              en: 'Failed to get tool detail',
+              'zh-CN': '获取工具详情失败'
+            },
+            cause: detailErr.error
+          })
+        );
       }
 
       return failureResult(

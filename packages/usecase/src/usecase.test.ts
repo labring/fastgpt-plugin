@@ -7,6 +7,7 @@ import type {
   ModerationDetailType,
   ModerationManagerPort
 } from '@domain/ports/plugin/moderation.port';
+import { createError } from '@domain/value-objects/error.vo';
 import type { FileObject } from '@domain/value-objects/file/file-object.vo';
 import type { PkgContentFileObjects } from '@domain/value-objects/file/pkg-file.vo';
 import type { I18nStringType } from '@domain/value-objects/i18n-string.vo';
@@ -14,6 +15,7 @@ import type { ModerationResultType } from '@domain/value-objects/moderation.vo';
 import type { PluginUniqueIdType } from '@domain/value-objects/plugin.vo';
 import { failureResult, successResult } from '@domain/value-objects/result.vo';
 import type { UsecaseLogger } from '@usecase/logger.port';
+import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { makeModelListUC } from './model/model-list.uc';
 import { makeProviderListUC } from './model/providers.uc';
@@ -566,6 +568,40 @@ describe('simple usecases', () => {
         })
       })
     );
+  });
+
+  it('logs expected 404 plugin-not-found failures as warn instead of error', async () => {
+    const missingErr = createError(ErrorCode.pluginRuntimePluginNotFound, {
+      message: 'Failed to get tool detail',
+      reason: { en: 'Failed to get tool detail', 'zh-CN': '获取工具详情失败' },
+      cause: createError(ErrorCode.pluginRuntimePluginNotFound)
+    });
+    const result = failureResult(missingErr);
+    const usecaseLogger = logger();
+
+    await expect(
+      makeToolDetailUC({
+        toolManager: baseToolManager({
+          detail: vi.fn().mockResolvedValue(result)
+        }),
+        logger: usecaseLogger
+      })({
+        pluginId: 'missingTool',
+        source: 'system'
+      })
+    ).resolves.toEqual(result);
+
+    expect(usecaseLogger.warn).toHaveBeenCalledWith(
+      'Tool Detail Error',
+      expect.objectContaining({
+        code: ErrorCode.pluginRuntimePluginNotFound,
+        input: {
+          pluginId: 'missingTool',
+          source: 'system'
+        }
+      })
+    );
+    expect(usecaseLogger.error).not.toHaveBeenCalled();
   });
 
   it('records tool run error code and diagnostic context without secret fields', async () => {

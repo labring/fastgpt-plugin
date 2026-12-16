@@ -8,11 +8,13 @@ import type {
   ExchangePluginDebugSessionConnectionKeyOutput,
   PluginDebugSessionPort
 } from '@domain/ports/plugin/plugin-debug-session.port';
+import { createError } from '@domain/value-objects/error.vo';
 import {
   makePluginDebugSessionSource,
   type PluginDebugSession,
   PluginDebugSessionSchema
 } from '@domain/value-objects/plugin-debug-session.vo';
+import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 const KEY_PREFIX = 'plugin-debug:sessions';
 
@@ -47,7 +49,7 @@ export class InMemoryPluginDebugSessionRepo implements PluginDebugSessionPort {
     const connectionKeyHash = hashConnectionKey(connectionKey, this.hashSecret);
     const tmbId = this.connectionKeys.get(connectionKeyHash);
     if (!tmbId) {
-      throw new Error('Debug connection key not found');
+      throw createError(ErrorCode.pluginDebugConnectionKeyNotFound);
     }
 
     const session = this.sessions.get(this.sessionKey({ tmbId }));
@@ -57,7 +59,7 @@ export class InMemoryPluginDebugSessionRepo implements PluginDebugSessionPort {
       session.status !== 'enabled' ||
       session.connectionKeyHash !== connectionKeyHash
     ) {
-      throw new Error('Debug connection key disabled');
+      throw createError(ErrorCode.pluginDebugConnectionKeyDisabled);
     }
 
     return { session: await this.ensureConnectionKeyStored(session, connectionKey) };
@@ -178,7 +180,7 @@ export class RedisPluginDebugSessionRepo implements PluginDebugSessionPort {
     const connectionKeyHash = hashConnectionKey(connectionKey, this.hashSecret);
     const tmbId = await this.redis.get(this.connectionKeyRedisKey(connectionKeyHash));
     if (!tmbId) {
-      throw new Error('Debug connection key not found');
+      throw createError(ErrorCode.pluginDebugConnectionKeyNotFound);
     }
 
     const session = await this.get({ tmbId: String(tmbId) });
@@ -188,7 +190,7 @@ export class RedisPluginDebugSessionRepo implements PluginDebugSessionPort {
       session.status !== 'enabled' ||
       session.connectionKeyHash !== connectionKeyHash
     ) {
-      throw new Error('Debug connection key disabled');
+      throw createError(ErrorCode.pluginDebugConnectionKeyDisabled);
     }
 
     return { session: await this.ensureConnectionKeyStored(session, connectionKey) };

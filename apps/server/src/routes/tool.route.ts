@@ -14,6 +14,7 @@ import {
 } from '@infrastructure/hono/utils/response';
 import { bindAbortListener, linkAbortController } from '@shared/utils/abort';
 import { getErrText } from '@shared/utils/err';
+import { redactForLog } from '@shared/utils/redact';
 
 export type ToolRouteDeps = ToolRunUCDeps & ToolListUCDeps & ToolDetailUCDeps;
 
@@ -182,7 +183,7 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
                   source: body.source ?? 'system',
                   ...(body.version ? { version: body.version } : {}),
                   ...(body.childId ? { childId: body.childId } : {}),
-                  input: body.input
+                  input: redactForLog(body.input)
                 }
               });
             }
@@ -202,7 +203,7 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
               source: body.source ?? 'system',
               ...(body.version ? { version: body.version } : {}),
               ...(body.childId ? { childId: body.childId } : {}),
-              input: body.input
+              input: redactForLog(body.input)
             }
           });
           enqueue(encoder.encode(`${JSON.stringify(errorMessage)}\n\n`));

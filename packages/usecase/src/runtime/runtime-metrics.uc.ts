@@ -7,7 +7,7 @@
 
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import { toUsecaseErrorLog } from '@usecase/log-error';
+import { logUsecaseError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 /** Dependencies */
 export type RuntimeMetricsUCDeps = {
@@ -27,7 +27,7 @@ export const makeRuntimeMetricsUC =
     logger.debug('Runtime Metrics');
     const [result, error] = await pluginRuntimeManager.globalStatus();
     if (error) {
-      logger.error('Runtime Metrics Error', toUsecaseErrorLog(error));
+      logUsecaseError(logger, 'Runtime Metrics Error', error);
       return failureResult(error);
     }
     return successResult(result);

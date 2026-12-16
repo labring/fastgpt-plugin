@@ -140,6 +140,83 @@ describe('tool route', () => {
     expect(response.status).toBe(499);
     expect(logger.error).not.toHaveBeenCalled();
   });
+
+  it('redacts sensitive input fields in Tool Returned Error and Tool Stream Consume Error logs', async () => {
+    const returnedErrorStream = StreamData.create<PluginStreamMessageType>();
+    returnedErrorStream.send({ type: 'error', data: 'Access denied' });
+    returnedErrorStream.close();
+
+    const logger = createLogger();
+    const run = vi
+      .fn()
+      .mockResolvedValueOnce([returnedErrorStream, null])
+      .mockImplementationOnce(async () => {
+        const failedStream = StreamData.create<PluginStreamMessageType>();
+        failedStream.fail(new Error('Pod process exited: code=null, signal=SIGTERM'));
+        return [failedStream, null];
+      });
+    const app = makeToolRoute({
+      logger,
+      toolManager: createToolManager(run)
+    });
+
+    const body = JSON.stringify({
+      pluginId: 'databaseConnection',
+      input: {
+        host: 'db.example.com',
+        user: 'db_user',
+        password: 'plaintext-password',
+        apiKey: 'secret-api-key'
+      },
+      systemVar: {
+        app: { id: 'app', name: 'app' },
+        chat: { chatId: 'chat' },
+        invokeToken: 'token',
+        time: '2026-01-01T00:00:00Z'
+      }
+    });
+
+    const firstRes = await app.request('/tool/runStream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body
+    });
+    await firstRes.text();
+
+    const secondRes = await app.request('/tool/runStream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body
+    });
+    await secondRes.text();
+
+    expect(logger.debug).toHaveBeenCalledWith(
+      'Tool Returned Error',
+      expect.objectContaining({
+        data: expect.objectContaining({
+          input: {
+            host: 'db.example.com',
+            user: 'db_user',
+            password: '[redacted]',
+            apiKey: '[redacted]'
+          }
+        })
+      })
+    );
+    expect(logger.error).toHaveBeenCalledWith(
+      'Tool Stream Consume Error',
+      expect.objectContaining({
+        data: expect.objectContaining({
+          input: {
+            host: 'db.example.com',
+            user: 'db_user',
+            password: '[redacted]',
+            apiKey: '[redacted]'
+          }
+        })
+      })
+    );
+  });
 });
 
 function createToolInput() {

@@ -10,7 +10,7 @@ import type { PluginStreamMessageType } from '@domain/value-objects/plugin-strea
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import type { StreamData } from '@domain/value-objects/stream.vo';
 import type { ToolRunInputType } from '@domain/value-objects/tool.vo';
-import { toUsecaseErrorLog } from '@usecase/log-error';
+import { logUsecaseError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 /** Dependencies */
@@ -31,7 +31,7 @@ export const makeToolRunUC =
         logger.debug('Tool Run Aborted', { input: toToolRunLogInput(input) });
         return failureResult(error);
       }
-      logger.error('Tool Run Error', toUsecaseErrorLog(error, { input: toToolRunLogInput(input) }));
+      logUsecaseError(logger, 'Tool Run Error', error, { input: toToolRunLogInput(input) });
       return failureResult(error);
     }
     return successResult(result);
