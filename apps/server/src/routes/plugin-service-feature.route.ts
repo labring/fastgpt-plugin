@@ -3,8 +3,6 @@ import { PluginServiceFeatureContract } from '@interface-adapter/contracts/route
 import { serverEnv } from '@infrastructure/env';
 import { createOpenAPIHono, createRoute, R } from '@infrastructure/hono/utils/response';
 
-import { getPluginServerVersion } from '../version';
-
 export type PluginServiceFeatureRouteDeps = {
   remoteDebugEnabled?: boolean;
   serverVersion?: string;
@@ -13,7 +11,7 @@ export type PluginServiceFeatureRouteDeps = {
 export const makePluginServiceFeatureRoute = (deps: PluginServiceFeatureRouteDeps = {}) => {
   const route = createOpenAPIHono();
   const remoteDebugEnabled = deps.remoteDebugEnabled ?? serverEnv.REMOTE_DEBUG_ENABLED;
-  const serverVersion = deps.serverVersion ?? getPluginServerVersion();
+  const { serverVersion } = deps;
 
   route.openapi(
     createRoute({

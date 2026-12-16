@@ -53,10 +53,14 @@ export const isPluginServerVersionCompatible = ({
     return false;
   }
 
-  let parsedRange: semver.Range;
-  try {
-    parsedRange = new semver.Range(trimmedRange);
-  } catch {
+  const parsedRange = (() => {
+    try {
+      return new semver.Range(trimmedRange);
+    } catch {
+      return undefined;
+    }
+  })();
+  if (!parsedRange) {
     return false;
   }
 
