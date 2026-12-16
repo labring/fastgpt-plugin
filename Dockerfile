@@ -74,6 +74,8 @@ COPY --from=builder /app/apps/server/dist ./dist
 
 RUN chmod -R go-w /app
 
+ARG PLUGIN_SERVER_VERSION=""
+ENV PLUGIN_SERVER_VERSION=${PLUGIN_SERVER_VERSION}
 ENV NODE_ENV=production
 ENV PORT=3000
 ENV LOCAL_FILE_BASE_PATH=/runtime/cache/fastgpt-plugin

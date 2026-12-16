@@ -14,6 +14,7 @@ import { failureResult, type Result, successResult } from '@domain/value-objects
 import { toUsecaseErrorLog } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
+import { assertPluginEngineCompatibility } from './plugin-engine-compatibility';
 import {
   disableAndUnregisterReplacedPlugins,
   listReplacedActivePlugins,
@@ -25,6 +26,7 @@ export type PluginConfirmUCDeps = {
   pluginRepo: PluginRepoPort;
   pluginRuntimeManager: PluginRuntimeManagerPort;
   logger: UsecaseLogger;
+  serverVersion?: string;
 };
 
 /** Input Type*/
@@ -73,10 +75,15 @@ export const makePluginConfirmUC =
         );
       }
 
-      // Verify retained files before changing installation state after an uninstall.
+      // Verify retained files and engine compatibility before changing installation state after an uninstall.
       if (restore) {
-        const [, fileErr] = await deps.pluginRepo.getPluginById(uniqueId);
+        const [retainedPlugin, fileErr] = await deps.pluginRepo.getPluginById(uniqueId);
         if (fileErr) return failureResult(fileErr);
+        const [, restoreCompatErr] = assertPluginEngineCompatibility({
+          plugin: retainedPlugin.info,
+          serverVersion: deps.serverVersion
+        });
+        if (restoreCompatErr) return failureResult(restoreCompatErr);
       }
 
       // confirmPlugin performs the source-scoped pending lookup atomically with confirmation.
@@ -94,6 +101,23 @@ export const makePluginConfirmUC =
           },
           err
         );
+      }
+
+      const [, compatErr] = assertPluginEngineCompatibility({
+        plugin,
+        serverVersion: deps.serverVersion
+      });
+      if (compatErr) {
+        if (!plugin.idempotent) {
+          await rollbackFailedPluginActivation(deps, {
+            uniqueId,
+            source,
+            replacedInstallationIds: plugin.replacedInstallationIds,
+            ...(restore ? { rollbackStatus: 'disabled' as const } : {}),
+            logMessage: 'Plugin Confirm Incompatible Rollback Error'
+          });
+        }
+        return failureResult(compatErr);
       }
 
       // Register the plugin to runtime only when this source confirmed the first entity.

@@ -75,6 +75,13 @@ export type {
 export { PluginPermissionEnum, PluginPermissionEnumSchema } from './types';
 export { ToolMessageContentPartSchema } from './types';
 export { pluginTagList } from './types';
+export {
+  isPluginServerVersionCompatible,
+  isValidPluginServerVersionRange,
+  normalizePluginServerVersion,
+  PluginEnginesSchema,
+  type PluginEnginesType
+} from '@domain/value-objects/plugin/plugin-engines.vo';
 
 /**
  * 内容审查（moderation）标准结构的运行时 zod schema。
