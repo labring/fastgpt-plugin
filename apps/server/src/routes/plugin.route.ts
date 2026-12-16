@@ -20,8 +20,6 @@ import { makePluginVersionsUC } from '@usecase/plugin/plugin-versions.uc';
 import { createOpenAPIHono, createRoute, R } from '@infrastructure/hono/utils/response';
 import { getLogger, mod } from '@infrastructure/logger';
 
-import { getPluginServerVersion } from '../version';
-
 export type PluginRouteDeps = {
   urlFileFetcher: URLFileFetcherPort;
   pluginPKGFileResolver: PluginPKGFilePort;
@@ -35,7 +33,6 @@ export const makePluginRoute = (deps: PluginRouteDeps) => {
   const logger = getLogger(mod.plugin);
   const usecaseDeps = {
     ...deps,
-    serverVersion: deps.serverVersion ?? getPluginServerVersion(),
     logger
   };
 

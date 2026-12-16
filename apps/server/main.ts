@@ -28,7 +28,10 @@ logger.debug(serverEnv);
 const modelRoute = makeModelRoute(deps);
 const debugSessionRoute = makeDebugSessionRoute(deps);
 const pluginRoute = makePluginRoute(deps);
-const pluginServiceFeatureRoute = makePluginServiceFeatureRoute();
+const pluginServiceFeatureRoute = makePluginServiceFeatureRoute({
+  remoteDebugEnabled: serverEnv.REMOTE_DEBUG_ENABLED,
+  serverVersion: deps.serverVersion
+});
 const runtimeRoute = makeRuntimeRoute(deps);
 const toolRoute = makeToolRoute({ toolManager: deps.toolManager, logger: getLogger(mod.tool) });
 const moderationRoute = makeModerationRoute({
