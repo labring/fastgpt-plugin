@@ -248,6 +248,26 @@ describe('DebugPluginRepoOverlay', () => {
     ]);
   });
 
+  it('filters out non-tool debug plugins in listToolSummaries without throwing', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse(
+        makeGatewayStatus({
+          metadataOverrides: {
+            dbops: { type: 'moderation' }
+          }
+        })
+      )
+    );
+    const repo = createRepo();
+
+    const [tools, err] = await repo.listToolSummaries({
+      sources: ['debug:user:u1']
+    });
+
+    expect(err).toBeNull();
+    expect(tools?.map((tool) => tool.pluginId)).toEqual(['getTime']);
+  });
+
   it('keeps gateway lookup diagnostics when session lookup fails', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response('{"error":"missing"}', { status: 404 })
