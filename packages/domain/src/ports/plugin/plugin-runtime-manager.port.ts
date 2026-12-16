@@ -8,7 +8,14 @@ import type { PluginTypeType } from '../../entities/plugin-base.entity';
 import type { PluginSourceType, PluginUniqueIdType } from '../../value-objects/plugin.vo';
 import type { Result } from '../../value-objects/result.vo';
 
-const rawPluginInvokeEventnameSchema = z.enum(['run', 'check', 'unknown']);
+const rawPluginInvokeEventnameSchema = z.enum([
+  'run',
+  'check',
+  'search',
+  'validate',
+  'listDatasets',
+  'unknown'
+]);
 export const PluginInvokeEventnameEnum = rawPluginInvokeEventnameSchema.enum;
 export const PluginInvokeEventnameSchema = rawPluginInvokeEventnameSchema.catch(
   PluginInvokeEventnameEnum.unknown
@@ -106,6 +113,7 @@ export interface PluginRuntimeManagerPort<
 export const PluginTypeEventNames = {
   tool: ['run'],
   moderation: ['check'],
+  externalDataset: ['search', 'validate', 'listDatasets'],
   unknown: []
 } as const satisfies Record<PluginTypeType, readonly PluginInvokeEventNameType[]>;
 

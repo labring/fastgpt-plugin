@@ -6,6 +6,7 @@ export const OpenAPITagsEnum = {
   plugin: 'plugin',
   tool: 'tool',
   moderation: 'moderation',
+  externalDataset: 'externalDataset',
   model: 'model',
   workflow: 'workflow',
   connectionGateway: 'connection-gateway'

@@ -53,3 +53,26 @@ export type UserModerationManifestType = z.infer<typeof UserModerationManifestSc
 export const defineModerationManifest = <T extends UserModerationManifestType>(manifest: T) => {
   return UserModerationManifestSchema.parse({ ...manifest, type: 'moderation' });
 };
+
+export const UserExternalDatasetMetaSchema = z
+  .object({
+    provider: z.string().min(1).optional(),
+    docUrl: z.string().optional()
+  })
+  .strict();
+
+export type UserExternalDatasetMetaType = z.infer<typeof UserExternalDatasetMetaSchema>;
+
+export const UserExternalDatasetManifestSchema = z.object({
+  ...PluginManifestBaseSchema.omit({ type: true }).shape,
+  meta: UserExternalDatasetMetaSchema.optional(),
+  icon: z.string().optional()
+});
+
+export type UserExternalDatasetManifestType = z.infer<typeof UserExternalDatasetManifestSchema>;
+
+export const defineExternalDatasetManifest = <T extends UserExternalDatasetManifestType>(
+  manifest: T
+) => {
+  return UserExternalDatasetManifestSchema.parse({ ...manifest, type: 'externalDataset' });
+};
