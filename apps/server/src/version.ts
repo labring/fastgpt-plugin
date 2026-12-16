@@ -1,10 +1,11 @@
 import { normalizePluginServerVersion } from '@domain/value-objects/plugin/plugin-engines.vo';
+import { serverEnv } from '@infrastructure/env';
 import { getLogger, root } from '@infrastructure/logger';
 
 import serverPackageJson from '../package.json' with { type: 'json' };
 
 export const resolvePluginServerVersion = ({
-  envVersion = process.env.PLUGIN_SERVER_VERSION,
+  envVersion,
   packageVersion = serverPackageJson.version,
   onInvalidEnvVersion
 }: {
@@ -41,6 +42,7 @@ export const getPluginServerVersion = (): string => {
   }
 
   cachedPluginServerVersion = resolvePluginServerVersion({
+    envVersion: serverEnv.PLUGIN_SERVER_VERSION,
     onInvalidEnvVersion: (rawVersion) => {
       getLogger(root).warn('Invalid PLUGIN_SERVER_VERSION, falling back to package.json version', {
         rawVersion

@@ -77,15 +77,18 @@ export const makePluginConfirmUC =
         );
       }
 
-      // Verify retained files and engine compatibility before changing installation state after an uninstall.
-      if (restore) {
-        const [retainedPlugin, fileErr] = await deps.pluginRepo.getPluginById(uniqueId);
-        if (fileErr) return failureResult(fileErr);
-        const [, restoreCompatErr] = assertPluginEngineCompatibility({
-          plugin: retainedPlugin.info,
-          serverVersion: deps.serverVersion
-        });
-        if (restoreCompatErr) return failureResult(restoreCompatErr);
+      // Confirm / restore 变更数据库状态前先校验插件 engines.pluginServer 兼容性，避免先激活再回滚污染同版本 active 记录。
+      if (restore || deps.serverVersion) {
+        const [existingPlugin, fileErr] = await deps.pluginRepo.getPluginById(uniqueId);
+        if (fileErr) {
+          if (restore) return failureResult(fileErr);
+        } else {
+          const [, compatErr] = assertPluginEngineCompatibility({
+            plugin: existingPlugin.info,
+            serverVersion: deps.serverVersion
+          });
+          if (compatErr) return failureResult(compatErr);
+        }
       }
 
       // confirmPlugin performs the source-scoped pending lookup atomically with confirmation.
@@ -100,23 +103,6 @@ export const makePluginConfirmUC =
           },
           err
         );
-      }
-
-      const [, compatErr] = assertPluginEngineCompatibility({
-        plugin,
-        serverVersion: deps.serverVersion
-      });
-      if (compatErr) {
-        if (!plugin.idempotent) {
-          await rollbackFailedPluginActivation(deps, {
-            uniqueId,
-            source,
-            replacedInstallationIds: plugin.replacedInstallationIds,
-            ...(restore ? { rollbackStatus: 'disabled' as const } : {}),
-            logMessage: 'Plugin Confirm Incompatible Rollback Error'
-          });
-        }
-        return failureResult(compatErr);
       }
 
       // Register the plugin to runtime only when this source confirmed the first entity.

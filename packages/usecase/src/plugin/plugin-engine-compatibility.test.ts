@@ -140,20 +140,14 @@ describe('plugin engine compatibility enforcement in usecases', () => {
     expect(pluginRuntimeManager.register).not.toHaveBeenCalled();
   });
 
-  it('rolls back incompatible pending confirm after server downgrade in makePluginConfirmUC', async () => {
+  it('blocks incompatible pending confirm before mutating DB after server downgrade in makePluginConfirmUC', async () => {
     const plugin = createToolPlugin({ engines: { pluginServer: '>=1.4.0' } });
     const uniqueId = { pluginId: plugin.pluginId, version: plugin.version, etag: plugin.etag };
     const pluginRepo = {
       listActive: vi.fn().mockResolvedValue(successResult([])),
-      confirmPlugin: vi.fn().mockResolvedValue(
-        successResult({
-          ...plugin,
-          runtimeRegistrationRequired: true,
-          idempotent: false,
-          replacedInstallationIds: []
-        })
-      ),
-      rollbackPluginActivation: vi.fn().mockResolvedValue(successResult({}))
+      getPluginById: vi.fn().mockResolvedValue(successResult({ info: plugin })),
+      confirmPlugin: vi.fn(),
+      rollbackPluginActivation: vi.fn()
     } as unknown as PluginRepoPort;
     const pluginRuntimeManager = {
       register: vi.fn()
@@ -171,7 +165,9 @@ describe('plugin engine compatibility enforcement in usecases', () => {
     expect(err).toBeNull();
     expect(result?.confirmed).toEqual([]);
     expect(result?.failed).toHaveLength(1);
-    expect(pluginRepo.rollbackPluginActivation).toHaveBeenCalledTimes(1);
+    expect(result?.failed[0]?.reason.en).toContain('>=1.4.0');
+    expect(pluginRepo.confirmPlugin).not.toHaveBeenCalled();
+    expect(pluginRepo.rollbackPluginActivation).not.toHaveBeenCalled();
     expect(pluginRuntimeManager.register).not.toHaveBeenCalled();
   });
 

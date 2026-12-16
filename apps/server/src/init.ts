@@ -16,9 +16,9 @@ import {
   privateRemoteFileStorageRepo,
   publicRemoteFileStorageRepo,
   redisClient,
-  s3PublicClients
+  s3PublicClients,
+  serverVersion
 } from './deps';
-import { getPluginServerVersion } from './version';
 
 export const init = async () => {
   const logger = getLogger(root);
@@ -56,7 +56,7 @@ export const init = async () => {
     pluginRuntimeManager,
     logger,
     registerConcurrency: serverEnv.PLUGIN_REGISTER_CONCURRENCY,
-    serverVersion: getPluginServerVersion()
+    serverVersion
   });
 
   const [, err] = await pluginRegisterActiveUC();

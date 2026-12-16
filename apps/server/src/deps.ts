@@ -23,7 +23,10 @@ import { MongoClient } from '@infrastructure/storage/mongo/index';
 import { createS3Clients } from '@infrastructure/storage/s3';
 import { URLFileFetcher } from '@infrastructure/utils/url-file-fetcher';
 
+import { getPluginServerVersion } from './version';
+
 export const mongoClient = MongoClient.getInstance();
+export const serverVersion = getPluginServerVersion();
 export const { privateClients: s3PrivateClients, publicClients: s3PublicClients } =
   createS3Clients();
 
@@ -137,7 +140,8 @@ const deps = {
   pluginDebugSessionRepo,
   pluginDebugConnectionStore,
   gatewayClient,
-  gatewayTokenSigner
+  gatewayTokenSigner,
+  serverVersion
 };
 
 export default deps;
