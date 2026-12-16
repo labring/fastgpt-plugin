@@ -53,6 +53,8 @@ type RegisterOptions = Partial<LocalPoolPluginConfigType> & {
   publishVersionKey?: boolean;
 };
 
+const MIN_HEALTH_CHECK_ERROR_RATE_SAMPLES = 10;
+
 // ============ PluginManager ============
 
 /**
@@ -81,6 +83,8 @@ export class LocalPoolPluginRuntimeManager
   private destroyed = false;
   /** 定时健康检查 */
   private healthCheckTimer: NodeJS.Timeout | null = null;
+  private readonly unhealthyErrorRatePlugins = new Set<string>();
+  private readonly noAvailablePodsPlugins = new Set<string>();
 
   // 单例相关
   private static instance: LocalPoolPluginRuntimeManager;
@@ -342,19 +346,19 @@ export class LocalPoolPluginRuntimeManager
           },
           onPodLog: ({
             podId,
-            level,
+            stream,
             message
           }: {
             podId: string;
-            level: 'debug' | 'error';
+            stream: 'stdout' | 'stderr';
             message: string;
           }) => {
             const prefix = `[plugin:${id}][pod:${podId.slice(0, 8)}]`;
-            if (level === 'error') {
-              this.logger.error(`${prefix} ${message}`);
-            } else {
-              this.logger.debug(`${prefix} ${message}`);
-            }
+            this.logger.debug(`${prefix} ${message}`, {
+              pluginId: id,
+              podId,
+              stream
+            });
           }
         },
         info.info.permission ?? []
@@ -421,6 +425,8 @@ export class LocalPoolPluginRuntimeManager
     }
 
     this.plugins.delete(id);
+    this.unhealthyErrorRatePlugins.delete(id);
+    this.noAvailablePodsPlugins.delete(id);
     this.removePluginRuntimeId(uniqueId.pluginId, id);
     return successResult({});
   }
@@ -489,6 +495,8 @@ export class LocalPoolPluginRuntimeManager
 
     await Promise.all([...this.plugins.values()].map(({ service }) => service.destroy(options)));
     this.plugins.clear();
+    this.unhealthyErrorRatePlugins.clear();
+    this.noAvailablePodsPlugins.clear();
   }
 
   // ============ 内部 ============
@@ -588,18 +596,43 @@ export class LocalPoolPluginRuntimeManager
 
   private startHealthCheck(): void {
     this.healthCheckTimer = setInterval(() => {
-      const pluginIds: string[] = [];
-
       for (const [id, { service }] of this.plugins) {
-        pluginIds.push(id);
         const m = service.getMetrics();
-        if (m.pods.total === 0 && (service as any).config?.minPods > 0) {
-          this.logger.warn('Plugin unhealthy: no available pods', { pluginId: id });
-        }
-        if (m.errorRate > 0.5) {
-          this.logger.warn('Plugin unhealthy: error rate too high', {
+        const hasNoAvailablePods = m.pods.total === 0 && (service as any).config?.minPods > 0;
+        if (hasNoAvailablePods) {
+          if (!this.noAvailablePodsPlugins.has(id)) {
+            this.noAvailablePodsPlugins.add(id);
+            this.logger.warn('Plugin unhealthy: no available pods', { pluginId: id });
+          }
+        } else if (this.noAvailablePodsPlugins.delete(id)) {
+          this.logger.info('Plugin recovered: pods available', {
             pluginId: id,
-            errorRate: m.errorRate
+            totalPods: m.pods.total
+          });
+        }
+
+        const outcomeStats =
+          typeof service.getRecentOutcomeStats === 'function'
+            ? service.getRecentOutcomeStats()
+            : { total: m.totalRequests, errorRate: m.errorRate };
+        const hasHighErrorRate =
+          outcomeStats.total >= MIN_HEALTH_CHECK_ERROR_RATE_SAMPLES &&
+          outcomeStats.errorRate > 0.5;
+
+        if (hasHighErrorRate) {
+          if (!this.unhealthyErrorRatePlugins.has(id)) {
+            this.unhealthyErrorRatePlugins.add(id);
+            this.logger.warn('Plugin unhealthy: error rate too high', {
+              pluginId: id,
+              errorRate: outcomeStats.errorRate,
+              sampleCount: outcomeStats.total
+            });
+          }
+        } else if (this.unhealthyErrorRatePlugins.delete(id)) {
+          this.logger.info('Plugin recovered: error rate normal', {
+            pluginId: id,
+            errorRate: outcomeStats.errorRate,
+            sampleCount: outcomeStats.total
           });
         }
       }

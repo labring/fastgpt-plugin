@@ -95,10 +95,10 @@ export class PodFleet {
           this.handlePodTimeout(pod, requestId, method);
         },
         onStdout: (line: string) => {
-          this.options.callbacks.onPodLog?.({ podId, level: 'debug', message: line });
+          this.options.callbacks.onPodLog?.({ podId, stream: 'stdout', message: line });
         },
         onStderr: (line: string) => {
-          this.options.callbacks.onPodLog?.({ podId, level: 'error', message: line });
+          this.options.callbacks.onPodLog?.({ podId, stream: 'stderr', message: line });
         }
       }
     });

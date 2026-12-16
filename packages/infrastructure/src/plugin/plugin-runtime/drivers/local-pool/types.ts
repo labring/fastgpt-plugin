@@ -143,7 +143,7 @@ export interface PluginServiceCallbacks {
     error: unknown;
     failureKind: RuntimeFailureKind;
   }) => void;
-  onPodLog?: (event: { podId: string; level: 'debug' | 'error'; message: string }) => void;
+  onPodLog?: (event: { podId: string; stream: 'stdout' | 'stderr'; message: string }) => void;
   onPodCrashed?: () => void;
   onPodStartup?: (payload: { outcome: 'success' | 'failure' | 'timeout' }) => void;
 }

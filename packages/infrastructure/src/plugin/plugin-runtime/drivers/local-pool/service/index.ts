@@ -20,7 +20,7 @@ import { LocalPoolServiceConfigSchema } from '../types';
 import { PodFleet } from './pod-fleet';
 import { createServiceRequest, isQueueFullError } from './request';
 import { RequestQueue } from './request-queue';
-import { ServiceStats } from './stats';
+import { type RecentOutcomeStats, ServiceStats } from './stats';
 import type { ServiceRequest } from './types';
 
 export class PluginService {
@@ -183,6 +183,10 @@ export class PluginService {
 
   getMetrics(): ServiceMetrics {
     return this.stats.toMetrics(this.fleet.getStats(), this.queue.length, this.config);
+  }
+
+  getRecentOutcomeStats(now = Date.now()): RecentOutcomeStats {
+    return this.stats.getRecentOutcomeStats(now);
   }
 
   async updateConfig(partial: Partial<ServiceConfig>): Promise<void> {
@@ -471,7 +475,9 @@ export class PluginService {
     invocationId?: string,
     failureKind: RuntimeFailureKind = getRuntimeFailureKind(error)
   ): void {
-    this.stats.recordFailed();
+    if (failureKind !== 'request_aborted') {
+      this.stats.recordFailed();
+    }
     getRuntimeMetrics().recordInvocationFailed({
       ...this.getRuntimeMetricAttributes(),
       failureKind
@@ -484,7 +490,9 @@ export class PluginService {
     error: unknown,
     failureKind: RuntimeFailureKind = getRuntimeFailureKind(error)
   ): void {
-    this.stats.recordFailed();
+    if (failureKind !== 'request_aborted') {
+      this.stats.recordFailed();
+    }
     getRuntimeMetrics().recordInvocationFailed({
       ...this.getRuntimeMetricAttributes(),
       failureKind

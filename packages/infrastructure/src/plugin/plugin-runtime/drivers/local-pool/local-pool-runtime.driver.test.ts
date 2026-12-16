@@ -706,4 +706,100 @@ describe('LocalPoolPluginRuntimeManager invoke', () => {
 
     await manager.shutdown();
   });
+
+  it('logs pod stderr output at debug level instead of error', async () => {
+    const manager = createManager();
+    const managerLogger = (manager as any).logger;
+    const debugSpy = vi.spyOn(managerLogger, 'debug');
+    const errorSpy = vi.spyOn(managerLogger, 'error');
+
+    const [registerRes, registerErr] = await manager.register(weatherUniqueId);
+    expect(registerErr).toBeNull();
+    expect(registerRes).toEqual({});
+
+    const ctorOptions = serviceMockState.PluginService.mock.calls[0] as unknown[];
+    const callbacks = ctorOptions[3] as {
+      onPodLog?: (event: { podId: string; stream: 'stdout' | 'stderr'; message: string }) => void;
+    };
+
+    callbacks.onPodLog?.({
+      podId: '12345678-abcd',
+      stream: 'stderr',
+      message: 'Database query error: connect ETIMEDOUT'
+    });
+
+    expect(debugSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        '[plugin:localPool@weather@1.0.0@etag-weather][pod:12345678] Database query error: connect ETIMEDOUT'
+      ),
+      {
+        pluginId: 'localPool@weather@1.0.0@etag-weather',
+        podId: '12345678-abcd',
+        stream: 'stderr'
+      }
+    );
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    await manager.shutdown();
+  });
+
+  it('requires min samples and deduplicates unhealthy error rate warnings until recovery', async () => {
+    vi.useFakeTimers();
+    const manager = createManager();
+    const managerLogger = (manager as any).logger;
+    const warnSpy = vi.spyOn(managerLogger, 'warn');
+    const infoSpy = vi.spyOn(managerLogger, 'info');
+
+    let outcomeStats = { total: 3, failed: 2, errorRate: 2 / 3 };
+    (manager as any).plugins.set(runtimeId, {
+      config: pluginConfig(),
+      filePath: '/virtual/weather.js',
+      service: {
+        destroy: vi.fn(async () => {}),
+        getMetrics: vi.fn(() => ({
+          pods: { total: 1, running: 0, busy: 0, idle: 1, pending: 0 },
+          queueLength: 0,
+          responseTime: { avg: 0, p95: 0 },
+          rps: 0,
+          errorRate: outcomeStats.errorRate,
+          crashCount: 0,
+          totalRequests: outcomeStats.total
+        })),
+        getRecentOutcomeStats: vi.fn(() => outcomeStats)
+      },
+      meta: weatherPluginInfo(),
+      mutex: { acquire: vi.fn(), release: vi.fn() }
+    });
+
+    // Below minimum sample threshold: should not warn
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(warnSpy).not.toHaveBeenCalled();
+
+    // Above threshold and > 0.5: warns once across consecutive ticks
+    outcomeStats = { total: 10, failed: 6, errorRate: 0.6 };
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Plugin unhealthy: error rate too high'), {
+      pluginId: runtimeId,
+      errorRate: 0.6,
+      sampleCount: 10
+    });
+
+    // Recovers: logs info once and can warn again if unhealthy recurs
+    outcomeStats = { total: 20, failed: 4, errorRate: 0.2 };
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('Plugin recovered: error rate normal'), {
+      pluginId: runtimeId,
+      errorRate: 0.2,
+      sampleCount: 20
+    });
+
+    outcomeStats = { total: 20, failed: 12, errorRate: 0.6 };
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+
+    vi.useRealTimers();
+    await manager.shutdown();
+  });
 });

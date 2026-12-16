@@ -898,7 +898,7 @@ describe('PluginService', () => {
 
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(podMock.pods[0].activeRequests).toBe(0);
-    expect(service.getMetrics().errorRate).toBe(1);
+    expect(service.getMetrics().errorRate).toBe(0);
     expect(runtimeMetricsMock.recorder.recordInvocationFailed).toHaveBeenCalledWith(
       expect.objectContaining({
         failureKind: 'request_aborted'
@@ -977,7 +977,7 @@ describe('PluginService', () => {
     controller.abort();
     await expect(queued).rejects.toMatchObject({ name: 'AbortError' });
     expect(replacementSessions.has('inv-transferred-abort')).toBe(false);
-    expect(replacement.getMetrics().errorRate).toBe(0.5);
+    expect(replacement.getMetrics().errorRate).toBe(0);
 
     releaseBusy();
     releaseReplacementBusy();
@@ -1022,7 +1022,7 @@ describe('PluginService', () => {
     releaseInvoke();
 
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-    expect(service.getMetrics().errorRate).toBe(1);
+    expect(service.getMetrics().errorRate).toBe(0);
     expect(podMock.pods[0].activeRequests).toBe(0);
     await service.destroy();
   });
@@ -1069,7 +1069,7 @@ describe('PluginService', () => {
 
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     expect(activeStream.isClosed).toBe(true);
-    expect(service.getMetrics().errorRate).toBe(1);
+    expect(service.getMetrics().errorRate).toBe(0);
     expect(runtimeMetricsMock.recorder.recordInvocationFailed).toHaveBeenCalledWith(
       expect.objectContaining({
         failureKind: 'request_aborted'
@@ -1146,6 +1146,31 @@ describe('PluginService', () => {
     // 后台冷启动完成后，新 Pod 自动消费排队中的请求
     releaseStart();
     await expect(queuedCall).resolves.toEqual({ value: 'queued' });
+    await service.destroy();
+  });
+
+  it('expires errorRate samples after the sliding window elapses', async () => {
+    vi.useFakeTimers();
+    const service = createService(makeConfig({ minPods: 1, maxPods: 1 }));
+    podMock.invokeHandlers.push(() => Promise.reject(new Error('boom')));
+
+    await service.initialize();
+
+    await expect(
+      service.invoke({
+        eventName: 'run',
+        payload: {},
+        returnStream: false
+      })
+    ).rejects.toThrow('boom');
+
+    expect(service.getMetrics().errorRate).toBe(1);
+    expect(service.getRecentOutcomeStats()).toEqual({ total: 1, failed: 1, errorRate: 1 });
+
+    vi.advanceTimersByTime(5 * 60_000 + 1);
+
+    expect(service.getMetrics().errorRate).toBe(0);
+    expect(service.getRecentOutcomeStats()).toEqual({ total: 0, failed: 0, errorRate: 0 });
     await service.destroy();
   });
 });
