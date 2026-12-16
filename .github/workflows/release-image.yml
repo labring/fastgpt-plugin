@@ -87,6 +87,8 @@ jobs:
           file: Dockerfile
           target: runner
           platforms: linux/${{ matrix.archs.arch }}
+          build-args: |
+            PLUGIN_SERVER_VERSION=${{ steps.version.outputs.value }}
           outputs: type=image,"name=ghcr.io/${{ github.repository_owner }}/fastgpt-plugin",push-by-digest=true,push=true
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -104,6 +106,8 @@ jobs:
           file: Dockerfile
           target: runner
           platforms: linux/${{ matrix.archs.arch }}
+          build-args: |
+            PLUGIN_SERVER_VERSION=${{ steps.version.outputs.value }}
           provenance: false
           sbom: false
           outputs: type=image,"name=${{ secrets.FASTGPT_ALI_IMAGE_PREFIX }}/fastgpt-plugin",push-by-digest=true,push=true

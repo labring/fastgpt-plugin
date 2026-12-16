@@ -69,7 +69,8 @@ const PluginListViewProjection = {
     readmeUrls: 1,
     repoUrl: 1,
     description: 1,
-    tags: 1
+    tags: 1,
+    engines: 1
   },
   toolSummary: {
     pluginId: 1,
@@ -85,6 +86,7 @@ const PluginListViewProjection = {
     repoUrl: 1,
     description: 1,
     tags: 1,
+    engines: 1,
     'data.secretSchema': 1,
     'data.toolDescription': 1,
     'data.children.id': 1,
@@ -1033,6 +1035,7 @@ export class PluginRepo implements PluginRepoPort {
           repoUrl: plugin.repoUrl ?? undefined,
           description: plugin.description,
           tags: plugin.tags ?? undefined,
+          engines: plugin.engines ?? undefined,
           source,
           ...(input.includeDisabled ? { installationStatus } : {})
         })
@@ -1090,6 +1093,7 @@ export class PluginRepo implements PluginRepoPort {
           description: plugin.description,
           toolDescription: data?.toolDescription,
           tags: plugin.tags ?? undefined,
+          engines: plugin.engines ?? undefined,
           source,
           ...(includeDisabled ? { installationStatus } : {}),
           isToolset: Boolean(data?.children?.length),

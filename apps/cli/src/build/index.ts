@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -7,6 +8,7 @@ import { build as tsdownBuild } from 'tsdown';
 import z from 'zod';
 
 import type { PluginTypeType } from '@domain/entities/plugin-base.entity';
+import { isValidPluginServerVersionRange } from '@domain/value-objects/plugin/plugin-engines.vo';
 import {
   ExternalDatasetManifestSchema,
   ModerationManifestSchema,
@@ -206,17 +208,24 @@ async function createBuildPlan(entryDir: string, plugin: PackablePluginExport): 
 
   const rootLogoName = path.basename(rootLogoPath);
   const logoFiles = new Map<string, string>([[rootLogoName, rootLogoPath]]);
+  const defaultPluginServerEngineRange = await resolveDefaultPluginServerEngineRange(entryDir);
 
   if (plugin.getPluginType() === 'moderation') {
+    const userModerationManifest = applyDefaultEngines(
+      plugin.getUserModerationManifest(),
+      defaultPluginServerEngineRange
+    );
     const manifestCandidate = {
-      ...plugin.getUserModerationManifest(),
+      ...userModerationManifest,
       type: 'moderation',
       icon: rootLogoName,
       secretSchema: toManifestJsonSchema(z.toJSONSchema(plugin.getSecretSchema()))
     };
+    const manifest = ModerationManifestSchema.parse(manifestCandidate);
+    assertValidManifestEngines(manifest);
 
     return {
-      manifest: ModerationManifestSchema.parse(manifestCandidate),
+      manifest,
       logoFiles: [...logoFiles.entries()].map(([fileName, sourcePath]) => ({
         fileName,
         sourcePath
@@ -225,17 +234,23 @@ async function createBuildPlan(entryDir: string, plugin: PackablePluginExport): 
   }
 
   if (plugin.getPluginType() === 'externalDataset') {
+    const userExternalDatasetManifest = applyDefaultEngines(
+      plugin.getUserExternalDatasetManifest(),
+      defaultPluginServerEngineRange
+    );
     const manifestCandidate = {
-      ...plugin.getUserExternalDatasetManifest(),
+      ...userExternalDatasetManifest,
       type: 'externalDataset',
       icon: rootLogoName,
       secretSchema: toManifestJsonSchema(z.toJSONSchema(plugin.getSecretSchema())),
       inputSchema: toManifestJsonSchema(z.toJSONSchema(plugin.getInputSchema())),
       supportedEvents: plugin.getSupportedEvents()
     };
+    const manifest = ExternalDatasetManifestSchema.parse(manifestCandidate);
+    assertValidManifestEngines(manifest);
 
     return {
-      manifest: ExternalDatasetManifestSchema.parse(manifestCandidate),
+      manifest,
       logoFiles: [...logoFiles.entries()].map(([fileName, sourcePath]) => ({
         fileName,
         sourcePath
@@ -243,7 +258,10 @@ async function createBuildPlan(entryDir: string, plugin: PackablePluginExport): 
     };
   }
 
-  const userManifest = { ...plugin.getUserToolManifest() };
+  const userManifest = applyDefaultEngines(
+    { ...plugin.getUserToolManifest() },
+    defaultPluginServerEngineRange
+  );
   delete userManifest.toolDescription;
   const secretSchema = toManifestJsonSchema(z.toJSONSchema(plugin.getSecretSchema()));
 
@@ -288,13 +306,65 @@ async function createBuildPlan(entryDir: string, plugin: PackablePluginExport): 
     );
   }
 
+  const manifest = ToolManifestSchema.parse(manifestCandidate);
+  assertValidManifestEngines(manifest);
+
   return {
-    manifest: ToolManifestSchema.parse(manifestCandidate),
+    manifest,
     logoFiles: [...logoFiles.entries()].map(([fileName, sourcePath]) => ({
       fileName,
       sourcePath
     }))
   };
+}
+
+/** 从插件所在工程依赖的 @fastgpt-plugin/sdk-factory 读取默认服务端兼容范围 */
+async function resolveDefaultPluginServerEngineRange(entryDir: string): Promise<string | undefined> {
+  try {
+    const requireFromEntry = createRequire(path.join(entryDir, 'package.json'));
+    const sdkEntryPath = requireFromEntry.resolve(SDK_FACTORY_PACKAGE);
+    // 运行时按目标插件目录解析其实际安装的 sdk-factory，无法使用静态 import
+    const sdkMod = (await import(pathToFileURL(sdkEntryPath).href)) as {
+      DEFAULT_PLUGIN_SERVER_ENGINE_RANGE?: unknown;
+    };
+    const range = sdkMod.DEFAULT_PLUGIN_SERVER_ENGINE_RANGE;
+    return typeof range === 'string' && range.trim() ? range.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function applyDefaultEngines(
+  rawManifest: Record<string, unknown>,
+  defaultPluginServerEngineRange: string | undefined
+): Record<string, unknown> {
+  if (!defaultPluginServerEngineRange) {
+    return rawManifest;
+  }
+
+  const existingEngines =
+    rawManifest.engines && typeof rawManifest.engines === 'object'
+      ? (rawManifest.engines as Record<string, unknown>)
+      : undefined;
+
+  if (typeof existingEngines?.pluginServer === 'string' && existingEngines.pluginServer.trim()) {
+    return rawManifest;
+  }
+
+  return {
+    ...rawManifest,
+    engines: {
+      ...existingEngines,
+      pluginServer: defaultPluginServerEngineRange
+    }
+  };
+}
+
+function assertValidManifestEngines(manifest: PluginManifestType): void {
+  const range = manifest.engines?.pluginServer;
+  if (range && !isValidPluginServerVersionRange(range)) {
+    throw new Error(`manifest.engines.pluginServer 不是有效的 SemVer 版本范围: ${range}`);
+  }
 }
 
 async function copyLogoFiles(

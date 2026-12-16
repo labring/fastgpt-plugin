@@ -21,6 +21,7 @@ import {
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
+import { assertPluginEngineCompatibility } from './plugin-engine-compatibility';
 import { forEachPkgFile } from './plugin-pkg-files';
 import {
   disableAndUnregisterReplacedPlugins,
@@ -36,6 +37,7 @@ export type PluginInstallUCDeps = {
   pluginRepo: PluginRepoPort;
   pluginRuntimeManager: PluginRuntimeManagerPort;
   logger: UsecaseLogger;
+  serverVersion?: string;
 };
 
 const DEFAULT_BATCH_DOWNLOAD_SIZE = 5;
@@ -83,7 +85,7 @@ const downloadPluginFile = async (
 };
 
 const persistInstallPkg = async (
-  deps: Pick<PluginInstallUCDeps, 'pluginPKGFileResolver' | 'pluginRepo'>,
+  deps: Pick<PluginInstallUCDeps, 'pluginPKGFileResolver' | 'pluginRepo' | 'serverVersion'>,
   pkgFile: FileObject,
   source: PluginSourceType
 ) => {
@@ -94,6 +96,14 @@ const persistInstallPkg = async (
   );
   if (parseErr) {
     return failureResult(parseErr);
+  }
+
+  const [, compatErr] = assertPluginEngineCompatibility({
+    plugin: parsed.info,
+    serverVersion: deps.serverVersion
+  });
+  if (compatErr) {
+    return failureResult(compatErr);
   }
 
   const uniqueId = PluginUniqueIdSchema.parse(parsed.info);
@@ -163,7 +173,11 @@ const installDownloadedItem = async ({
       }
 
       const [persisted, persistErr] = await persistInstallPkg(
-        { pluginPKGFileResolver: deps.pluginPKGFileResolver, pluginRepo: deps.pluginRepo },
+        {
+          pluginPKGFileResolver: deps.pluginPKGFileResolver,
+          pluginRepo: deps.pluginRepo,
+          serverVersion: deps.serverVersion
+        },
         pkgFile,
         source
       );
