@@ -224,6 +224,7 @@ Connection Gateway 的长连接协议、session、mailbox、owner lease 和资�
 
 | 环境变量 | 说明 |
 | --- | --- |
+| `PLUGIN_SERVER_VERSION` | 可选的服务端 SemVer 版本覆盖，用于 `GET /api/plugin/features` 返回及 `engines.pluginServer` 兼容性校验；未设置或非法时回退到 `apps/server/package.json` 版本号。 |
 | `POOL_HEALTH_CHECK_INTERVAL` | 健康检查间隔，单位为毫秒。进程池按此间隔检查已注册插件 service。 |
 | `POOL_MAX_TOTAL_PODS` | 当前 server 进程内所有插件 Pod 的总上限。插件注册和配置更新时会校验该配额。 |
 | `POOL_SERVICE_MIN_PODS` | 单插件默认最小工作节点数。 |

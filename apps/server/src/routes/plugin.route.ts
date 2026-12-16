@@ -25,7 +25,7 @@ export type PluginRouteDeps = {
   pluginPKGFileResolver: PluginPKGFilePort;
   pluginRepo: PluginRepoPort;
   pluginRuntimeManager: PluginRuntimeManagerPort;
-  serverVersion?: string;
+  serverVersion: string;
 };
 
 export const makePluginRoute = (deps: PluginRouteDeps) => {

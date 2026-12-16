@@ -8,7 +8,7 @@ import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
 import type { URLFileFetcherPort } from '@domain/ports/url-file-fetcher.port';
 import type { PkgContentFileObjects } from '@domain/value-objects/file/pkg-file.vo';
-import { successResult } from '@domain/value-objects/result.vo';
+import { failureResult, successResult } from '@domain/value-objects/result.vo';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 import { makePluginConfirmUC } from './plugin-confirm.uc';
@@ -168,6 +168,37 @@ describe('plugin engine compatibility enforcement in usecases', () => {
     expect(result?.failed[0]?.reason.en).toContain('>=1.4.0');
     expect(pluginRepo.confirmPlugin).not.toHaveBeenCalled();
     expect(pluginRepo.rollbackPluginActivation).not.toHaveBeenCalled();
+    expect(pluginRuntimeManager.register).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without calling confirmPlugin when getPluginById errors during pending confirm', async () => {
+    const plugin = createToolPlugin({ engines: { pluginServer: '>=1.4.0' } });
+    const uniqueId = { pluginId: plugin.pluginId, version: plugin.version, etag: plugin.etag };
+    const pluginRepo = {
+      listActive: vi.fn().mockResolvedValue(successResult([])),
+      getPluginById: vi.fn().mockResolvedValue(
+        failureResult({ en: 'Failed to read plugin', 'zh-CN': '读取插件失败' })
+      ),
+      confirmPlugin: vi.fn()
+    } as unknown as PluginRepoPort;
+    const pluginRuntimeManager = {
+      register: vi.fn()
+    } as unknown as PluginRuntimeManagerPort;
+
+    const [result, err] = await makePluginConfirmUC({
+      pluginRepo,
+      pluginRuntimeManager,
+      logger: createLogger(),
+      serverVersion: '1.3.2'
+    })({
+      uniqueIds: [uniqueId]
+    });
+
+    expect(err).toBeNull();
+    expect(result?.confirmed).toEqual([]);
+    expect(result?.failed).toHaveLength(1);
+    expect(result?.failed[0]?.reason.en).toBe('Failed to read plugin');
+    expect(pluginRepo.confirmPlugin).not.toHaveBeenCalled();
     expect(pluginRuntimeManager.register).not.toHaveBeenCalled();
   });
 

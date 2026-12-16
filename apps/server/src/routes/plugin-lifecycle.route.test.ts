@@ -15,7 +15,11 @@ function setup() {
     list: vi.fn().mockResolvedValue(successResult([]))
   };
   const runtime = { register: vi.fn().mockResolvedValue(successResult({})), unregister: vi.fn() };
-  const app = makePluginRoute({ pluginRepo: repo, pluginRuntimeManager: runtime } as unknown as PluginRouteDeps);
+  const app = makePluginRoute({
+    pluginRepo: repo,
+    pluginRuntimeManager: runtime,
+    serverVersion: '1.3.2'
+  } as unknown as PluginRouteDeps);
   return { app, repo, runtime };
 }
 
