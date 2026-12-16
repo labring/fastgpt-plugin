@@ -8,11 +8,13 @@ import z from 'zod';
 
 import type { PluginTypeType } from '@domain/entities/plugin-base.entity';
 import {
+  ExternalDatasetManifestSchema,
   ModerationManifestSchema,
   type PluginManifestType,
   ToolManifestSchema,
   type ToolManifestType
 } from '@domain/value-objects/plugin/plugin-manifest.vo';
+
 import { findReadmeFiles, resolveReadmeFilePath } from '../helpers/readme-files';
 
 const SDK_FACTORY_PACKAGE = '@fastgpt-plugin/sdk-factory';
@@ -47,7 +49,10 @@ type PackablePluginExport = {
   getPluginType(): PluginTypeType;
   getUserToolManifest(): Record<string, unknown>;
   getUserModerationManifest(): Record<string, unknown>;
+  getUserExternalDatasetManifest(): Record<string, unknown>;
   getSecretSchema(): z.ZodType<any>;
+  getInputSchema(): z.ZodType<any>;
+  getSupportedEvents(): string[];
   getToolHandler(childId?: string): PackableToolHandler | undefined;
   getChildManifests(): PackableToolChild[];
 };
@@ -196,6 +201,25 @@ async function createBuildPlan(entryDir: string, plugin: PackablePluginExport): 
 
     return {
       manifest: ModerationManifestSchema.parse(manifestCandidate),
+      logoFiles: [...logoFiles.entries()].map(([fileName, sourcePath]) => ({
+        fileName,
+        sourcePath
+      }))
+    };
+  }
+
+  if (plugin.getPluginType() === 'externalDataset') {
+    const manifestCandidate = {
+      ...plugin.getUserExternalDatasetManifest(),
+      type: 'externalDataset',
+      icon: rootLogoName,
+      secretSchema: toManifestJsonSchema(z.toJSONSchema(plugin.getSecretSchema())),
+      inputSchema: toManifestJsonSchema(z.toJSONSchema(plugin.getInputSchema())),
+      supportedEvents: plugin.getSupportedEvents()
+    };
+
+    return {
+      manifest: ExternalDatasetManifestSchema.parse(manifestCandidate),
       logoFiles: [...logoFiles.entries()].map(([fileName, sourcePath]) => ({
         fileName,
         sourcePath

@@ -145,6 +145,38 @@ export class PluginRepo implements PluginRepoPort {
     return new Semver(a).compare(new Semver(b));
   }
 
+  private toTimestamp(raw?: Date | string): number {
+    if (!raw) return 0;
+    const ms = raw instanceof Date ? raw.getTime() : Date.parse(String(raw));
+    return Number.isFinite(ms) ? ms : 0;
+  }
+
+  /**
+   * 比较两条同 source+pluginId 安装记录的优先级（返回值 > 0 表示 a 优先于 b）：
+   * 1. active 永远优先于 disabled；
+   * 2. 同状态按 semver 版本号降序；
+   * 3. 同状态同版本号（如热更新覆写同版本不同 etag）先按 updatedAt 降序、再按 createAt 降序，避免 restore 复活历史旧包。
+   */
+  private compareInstallationPriority(
+    a: { status?: string; version: string; updatedAt?: Date | string; createAt?: Date | string },
+    b: { status?: string; version: string; updatedAt?: Date | string; createAt?: Date | string }
+  ): number {
+    const aActive = a.status !== 'disabled';
+    const bActive = b.status !== 'disabled';
+    if (aActive !== bActive) {
+      return aActive ? 1 : -1;
+    }
+    const versionDiff = this.compareVersions(a.version, b.version);
+    if (versionDiff !== 0) {
+      return versionDiff;
+    }
+    const updatedDiff = this.toTimestamp(a.updatedAt) - this.toTimestamp(b.updatedAt);
+    if (updatedDiff !== 0) {
+      return updatedDiff;
+    }
+    return this.toTimestamp(a.createAt) - this.toTimestamp(b.createAt);
+  }
+
   private toPluginRecord(plugin: PluginType) {
     return serializePluginRecordJsonSchemaFields(pluginCodecRegistry.toRecord(plugin));
   }
@@ -530,18 +562,19 @@ export class PluginRepo implements PluginRepoPort {
 
     const installation = normalizedVersion
       ? await installationModel
-        .findOne(
+        .find(
           includeDisabled ? { source: normalizedSource, version: normalizedVersion, pluginId, status: { $in: ['active', 'disabled'] } } : this.getActiveInstallationFilter({ source: normalizedSource, version: normalizedVersion, pluginId }),
-          { _id: 0, pluginId: 1, version: 1, etag: 1 }
+          { _id: 0, pluginId: 1, version: 1, etag: 1, status: 1, updatedAt: 1, createAt: 1 }
         )
         .lean()
+        .then((items) => items.sort((a, b) => this.compareInstallationPriority(b, a))[0])
       : await installationModel
         .find(
           includeDisabled ? { source: normalizedSource, pluginId, status: { $in: ['active', 'disabled'] } } : this.getActiveInstallationFilter({ source: normalizedSource, pluginId }),
-          { _id: 0, pluginId: 1, version: 1, etag: 1 }
+          { _id: 0, pluginId: 1, version: 1, etag: 1, status: 1, updatedAt: 1, createAt: 1 }
         )
         .lean()
-        .then((items) => items.sort((a, b) => this.compareVersions(b.version, a.version))[0]);
+        .then((items) => items.sort((a, b) => this.compareInstallationPriority(b, a))[0]);
 
     if (installation) {
       const plugin = await pluginModel
@@ -881,6 +914,8 @@ export class PluginRepo implements PluginRepoPort {
           pluginId: 1,
           version: 1,
           etag: 1,
+          updatedAt: 1,
+          createAt: 1,
           pluginObjectId: 1
         }
       )
@@ -894,6 +929,8 @@ export class PluginRepo implements PluginRepoPort {
         pluginId: string;
         version: string;
         etag: string;
+        updatedAt?: Date;
+        createAt?: Date;
         pluginObjectId?: unknown;
       }
     >();
@@ -904,8 +941,7 @@ export class PluginRepo implements PluginRepoPort {
 
       if (
         !existingInstallation ||
-        (existingInstallation.status === 'disabled' && installation.status !== 'disabled') ||
-        (existingInstallation.status === installation.status && this.compareVersions(installation.version, existingInstallation.version) > 0)
+        this.compareInstallationPriority(installation, existingInstallation) > 0
       ) {
         latestInstallationMap.set(key, installation);
       }
