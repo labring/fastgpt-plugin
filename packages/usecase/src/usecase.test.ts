@@ -7,7 +7,7 @@ import type {
   ModerationDetailType,
   ModerationManagerPort
 } from '@domain/ports/plugin/moderation.port';
-import { createError } from '@domain/value-objects/error.vo';
+import { createError, registerErrors } from '@domain/value-objects/error.vo';
 import type { FileObject } from '@domain/value-objects/file/file-object.vo';
 import type { PkgContentFileObjects } from '@domain/value-objects/file/pkg-file.vo';
 import type { I18nStringType } from '@domain/value-objects/i18n-string.vo';
@@ -15,7 +15,6 @@ import type { ModerationResultType } from '@domain/value-objects/moderation.vo';
 import type { PluginUniqueIdType } from '@domain/value-objects/plugin.vo';
 import { failureResult, successResult } from '@domain/value-objects/result.vo';
 import type { UsecaseLogger } from '@usecase/logger.port';
-import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { makeModelListUC } from './model/model-list.uc';
 import { makeProviderListUC } from './model/providers.uc';
@@ -41,6 +40,18 @@ import { makeRuntimeMetricsUC } from './runtime/runtime-metrics.uc';
 import { makeToolDetailUC } from './tool/tool-detail.uc';
 import { makeToolListUC } from './tool/tool-list.uc';
 import { makeToolRunUC } from './tool/tool-run.uc';
+
+const TEST_NOT_FOUND_ERROR_CODE = 'test.usecase.not_found';
+
+registerErrors([
+  {
+    code: TEST_NOT_FOUND_ERROR_CODE,
+    message: 'Not found in test',
+    reason: { en: 'Not found in test', 'zh-CN': '测试未找到' },
+    httpStatus: 404,
+    severity: 'expected'
+  }
+]);
 
 const uniqueId: PluginUniqueIdType = {
   pluginId: 'plugin-a',
@@ -571,10 +582,10 @@ describe('simple usecases', () => {
   });
 
   it('logs expected 404 plugin-not-found failures as warn instead of error', async () => {
-    const missingErr = createError(ErrorCode.pluginRuntimePluginNotFound, {
+    const missingErr = createError(TEST_NOT_FOUND_ERROR_CODE, {
       message: 'Failed to get tool detail',
       reason: { en: 'Failed to get tool detail', 'zh-CN': '获取工具详情失败' },
-      cause: createError(ErrorCode.pluginRuntimePluginNotFound)
+      cause: createError(TEST_NOT_FOUND_ERROR_CODE)
     });
     const result = failureResult(missingErr);
     const usecaseLogger = logger();
@@ -594,7 +605,7 @@ describe('simple usecases', () => {
     expect(usecaseLogger.warn).toHaveBeenCalledWith(
       'Tool Detail Error',
       expect.objectContaining({
-        code: ErrorCode.pluginRuntimePluginNotFound,
+        code: TEST_NOT_FOUND_ERROR_CODE,
         input: {
           pluginId: 'missingTool',
           source: 'system'
@@ -602,6 +613,63 @@ describe('simple usecases', () => {
       })
     );
     expect(usecaseLogger.error).not.toHaveBeenCalled();
+  });
+
+  it('redacts sensitive input fields in Tool Run and Tool Run Aborted debug logs', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const abortedResult = failureResult(reason('aborted'));
+    const usecaseLogger = logger();
+
+    await expect(
+      makeToolRunUC({
+        toolManager: baseToolManager({
+          run: vi.fn().mockResolvedValue(abortedResult)
+        }),
+        logger: usecaseLogger
+      })(
+        {
+          pluginId: 'databaseConnection',
+          input: {
+            host: 'db.example.com',
+            password: 'secret-password',
+            dbPassword: 'compound-secret-password'
+          },
+          systemVar: {
+            app: { id: 'app', name: 'app' },
+            chat: { chatId: 'chat', uid: 'user' },
+            invokeToken: 'invoke-token',
+            time: '2026-01-01T00:00:00Z'
+          }
+        },
+        { signal: controller.signal }
+      )
+    ).resolves.toEqual(abortedResult);
+
+    expect(usecaseLogger.debug).toHaveBeenCalledWith(
+      'Tool Run',
+      expect.objectContaining({
+        input: expect.objectContaining({
+          input: {
+            host: 'db.example.com',
+            password: '[redacted]',
+            dbPassword: '[redacted]'
+          }
+        })
+      })
+    );
+    expect(usecaseLogger.debug).toHaveBeenCalledWith(
+      'Tool Run Aborted',
+      expect.objectContaining({
+        input: expect.objectContaining({
+          input: {
+            host: 'db.example.com',
+            password: '[redacted]',
+            dbPassword: '[redacted]'
+          }
+        })
+      })
+    );
   });
 
   it('records tool run error code and diagnostic context without secret fields', async () => {
@@ -2451,6 +2519,36 @@ describe('makePluginDeleteUC', () => {
       etag: uniqueId.etag,
       error: unregisterError
     });
+  });
+
+  it('logs expected 404 unregister failures as warn instead of error', async () => {
+    const appLogger = logger();
+    const deps = makeDeps({
+      pluginRuntimeManager: baseRuntimeManager({
+        unregister: vi
+          .fn()
+          .mockResolvedValue(failureResult(createError(TEST_NOT_FOUND_ERROR_CODE)))
+      }),
+      logger: appLogger
+    });
+
+    const [result, err] = await makePluginDeleteUC(deps)(input);
+
+    expect(err).toBeNull();
+    expect(result).toEqual({});
+    expect(appLogger.warn).toHaveBeenCalledWith(
+      'Failed to unregister deleted plugin runtime',
+      expect.objectContaining({
+        pluginId: uniqueId.pluginId,
+        source: input.source,
+        version: uniqueId.version,
+        etag: uniqueId.etag,
+        error: expect.objectContaining({
+          code: TEST_NOT_FOUND_ERROR_CODE
+        })
+      })
+    );
+    expect(appLogger.error).not.toHaveBeenCalled();
   });
 
   it('does not unregister non-runnable plugins', async () => {

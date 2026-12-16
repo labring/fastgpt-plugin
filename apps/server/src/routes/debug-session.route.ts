@@ -9,7 +9,7 @@ import z from 'zod';
 
 import type { PluginDebugSessionPort } from '@domain/ports/plugin/plugin-debug-session.port';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
-import { createError, RegisteredError } from '@domain/value-objects/error.vo';
+import { createError, isExpectedClientError } from '@domain/value-objects/error.vo';
 import type { PluginDebugSession } from '@domain/value-objects/plugin-debug-session.vo';
 import { HmacConnectionGatewayToken } from '@infrastructure/connection-gateway/token';
 import { serverEnv } from '@infrastructure/env';
@@ -174,12 +174,7 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
           expiresAt
         });
       } catch (error) {
-        if (
-          error instanceof RegisteredError &&
-          error.httpStatus >= 400 &&
-          error.httpStatus < 500 &&
-          error.severity === 'expected'
-        ) {
+        if (isExpectedClientError(error) && error.httpStatus === 404) {
           logger.warn('Exchange debug channel connection key failed', { error });
           return R.fail(c, 404, error);
         }

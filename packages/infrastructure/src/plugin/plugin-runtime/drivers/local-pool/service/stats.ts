@@ -15,7 +15,6 @@ export type RecentOutcomeStats = {
 export class ServiceStats {
   private totalRequests = 0;
   private completedRequests = 0;
-  private failedRequests = 0;
   private crashCount = 0;
   private responseTimes: number[] = [];
   private recentOutcomes: Array<{ at: number; failed: boolean }> = [];
@@ -36,7 +35,6 @@ export class ServiceStats {
   }
 
   recordFailed(now = Date.now()): void {
-    this.failedRequests++;
     this.recentOutcomes.push({ at: now, failed: true });
     this.pruneOutcomes(now);
   }

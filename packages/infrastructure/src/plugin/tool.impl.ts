@@ -9,7 +9,7 @@ import {
   type ToolManagerPort,
   type ToolRunOptions
 } from '@domain/ports/plugin/tool.port';
-import { createError, RegisteredError } from '@domain/value-objects/error.vo';
+import { createError } from '@domain/value-objects/error.vo';
 import type { PluginSourceType } from '@domain/value-objects/plugin.vo';
 import type { PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
@@ -19,6 +19,7 @@ import type { ToolRunInputType } from '@domain/value-objects/tool.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { createPluginInvokeOptions, toPluginInvokeError } from './utils/plugin-invoke';
+import { wrapPluginDetailError, wrapPluginLookupError } from './utils/plugin-lookup-error';
 import { Semver } from './utils/semver';
 
 type JsonObject = Record<string, unknown>;
@@ -182,30 +183,10 @@ export class ToolManager implements ToolManagerPort {
         }
       }
 
-      if (
-        detailErr.error instanceof RegisteredError &&
-        detailErr.error.httpStatus >= 400 &&
-        detailErr.error.httpStatus < 500
-      ) {
-        return failureResult(
-          createError(detailErr.error.code, {
-            message: 'Failed to get tool detail',
-            reason: {
-              en: 'Failed to get tool detail',
-              'zh-CN': '获取工具详情失败'
-            },
-            cause: detailErr.error
-          })
-        );
-      }
-
-      return failureResult(
-        {
-          en: 'Failed to get tool detail',
-          'zh-CN': '获取工具详情失败'
-        },
-        detailErr
-      );
+      return wrapPluginDetailError(detailErr, {
+        en: 'Failed to get tool detail',
+        'zh-CN': '获取工具详情失败'
+      });
     }
 
     if (tool.type !== 'tool') {
@@ -249,23 +230,13 @@ export class ToolManager implements ToolManagerPort {
     });
 
     if (err) {
-      return failureResult(
-        createError(ErrorCode.pluginRuntimePluginNotFound, {
-          message: 'Failed to get plugin by plugin id',
-          reason: {
-            en: 'Failed to get plugin by plugin id',
-            'zh-CN': '获取插件失败'
-          },
-          cause: err.error,
-          data: {
-            childId,
-            input,
-            pluginId,
-            source: source ?? 'system',
-            ...(version ? { version } : {})
-          }
-        })
-      );
+      return wrapPluginLookupError(err, {
+        childId,
+        input,
+        pluginId,
+        source: source ?? 'system',
+        ...(version ? { version } : {})
+      });
     }
 
     const plugin = res;

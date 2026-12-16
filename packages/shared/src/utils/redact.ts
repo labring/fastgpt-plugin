@@ -6,7 +6,7 @@ export type RedactForLogOptions = {
 const DEFAULT_MAX_DEPTH = 8;
 
 const SENSITIVE_KEY_PATTERN =
-  /^(authorization|token|accessToken|refreshToken|apiKey|api_key|secret|secrets|password|passwd|pwd|passphrase|privateKey|invokeToken|connectionString|connection_string|connectionKey|connection_key)$/i;
+  /^(authorization|dsn|passphrase|passwd|pwd|password|secret|secrets|token|connection[_-]?string|connection[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|invoke[_-]?token|id[_-]?token)$|(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|connection[_-]?string|connection[_-]?key)$/i;
 
 /**
  * Redact sensitive fields, binary/stream objects, and oversized values before writing log payloads.

@@ -12,6 +12,7 @@ import type { StreamData } from '@domain/value-objects/stream.vo';
 import type { ToolRunInputType } from '@domain/value-objects/tool.vo';
 import { logUsecaseError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
+import { redactForLog } from '@shared/utils/redact';
 
 /** Dependencies */
 export type ToolRunUCDeps = {
@@ -43,7 +44,7 @@ function toToolRunLogInput(input: ToolRunInputType): Record<string, unknown> {
     source: input.source ?? 'system',
     ...(input.version ? { version: input.version } : {}),
     ...(input.childId ? { childId: input.childId } : {}),
-    input: input.input,
+    input: redactForLog(input.input),
     hasSecrets: Boolean(input.secrets && Object.keys(input.secrets).length > 0),
     systemVar: {
       app: input.systemVar.app,

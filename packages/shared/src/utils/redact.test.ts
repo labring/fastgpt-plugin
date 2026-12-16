@@ -41,6 +41,28 @@ describe('redactForLog', () => {
     });
   });
 
+  it('redacts compound sensitive keys while preserving non-sensitive key names', () => {
+    expect(
+      redactForLog({
+        dbPassword: 'secret',
+        db_password: 'secret',
+        access_token: 'tok',
+        client_secret: 'sec',
+        dsn: 'postgres://user:pass@localhost/db',
+        keyId: 'key-123',
+        versionKey: 'v1'
+      })
+    ).toEqual({
+      dbPassword: '[redacted]',
+      db_password: '[redacted]',
+      access_token: '[redacted]',
+      client_secret: '[redacted]',
+      dsn: '[redacted]',
+      keyId: 'key-123',
+      versionKey: 'v1'
+    });
+  });
+
   it('truncates long strings only when maxStringChars is specified', () => {
     const longText = 'x'.repeat(20);
 

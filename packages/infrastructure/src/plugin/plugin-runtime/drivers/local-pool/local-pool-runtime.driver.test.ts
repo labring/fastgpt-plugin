@@ -4,6 +4,7 @@ import { PluginTypeEnum } from '@domain/entities/plugin-base.entity';
 import { RegisteredError } from '@domain/value-objects/error.vo';
 import { successResult } from '@domain/value-objects/result.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
+import { getLogger, mod } from '@infrastructure/logger';
 import { __getRuntimeGaugeSourcesForTest } from '@infrastructure/metrics';
 
 import { LocalPoolPluginRuntimeManager } from './local-pool-runtime.driver';
@@ -22,6 +23,7 @@ const serviceMockState = vi.hoisted(() => {
     drainTo: ReturnType<typeof vi.fn>;
     invoke: ReturnType<typeof vi.fn>;
     getMetrics: ReturnType<typeof vi.fn>;
+    getRecentOutcomeStats: ReturnType<typeof vi.fn>;
   }> = [];
 
   const PluginService = vi.fn(function (
@@ -46,7 +48,14 @@ const serviceMockState = vi.hoisted(() => {
         rps: 0,
         errorRate: 0,
         crashCount: 0,
-        totalRequests: 0
+        totalRequests: 0,
+        minPods: 0,
+        maxPods: 2
+      })),
+      getRecentOutcomeStats: vi.fn(() => ({
+        total: 0,
+        failed: 0,
+        errorRate: 0
       }))
     };
     instances.push(instance);
@@ -708,10 +717,10 @@ describe('LocalPoolPluginRuntimeManager invoke', () => {
   });
 
   it('logs pod stderr output at debug level instead of error', async () => {
+    const toolLogger = getLogger(mod.tool);
+    const debugSpy = vi.spyOn(toolLogger, 'debug');
+    const errorSpy = vi.spyOn(toolLogger, 'error');
     const manager = createManager();
-    const managerLogger = (manager as any).logger;
-    const debugSpy = vi.spyOn(managerLogger, 'debug');
-    const errorSpy = vi.spyOn(managerLogger, 'error');
 
     const [registerRes, registerErr] = await manager.register(weatherUniqueId);
     expect(registerErr).toBeNull();
@@ -745,48 +754,52 @@ describe('LocalPoolPluginRuntimeManager invoke', () => {
 
   it('requires min samples and deduplicates unhealthy error rate warnings until recovery', async () => {
     vi.useFakeTimers();
+    const toolLogger = getLogger(mod.tool);
+    const warnSpy = vi.spyOn(toolLogger, 'warn');
+    const infoSpy = vi.spyOn(toolLogger, 'info');
     const manager = createManager();
-    const managerLogger = (manager as any).logger;
-    const warnSpy = vi.spyOn(managerLogger, 'warn');
-    const infoSpy = vi.spyOn(managerLogger, 'info');
+
+    await manager.register(weatherUniqueId);
+    const serviceInstance = serviceMockState.instances[0]!;
 
     let outcomeStats = { total: 3, failed: 2, errorRate: 2 / 3 };
-    (manager as any).plugins.set(runtimeId, {
-      config: pluginConfig(),
-      filePath: '/virtual/weather.js',
-      service: {
-        destroy: vi.fn(async () => {}),
-        getMetrics: vi.fn(() => ({
-          pods: { total: 1, running: 0, busy: 0, idle: 1, pending: 0 },
-          queueLength: 0,
-          responseTime: { avg: 0, p95: 0 },
-          rps: 0,
-          errorRate: outcomeStats.errorRate,
-          crashCount: 0,
-          totalRequests: outcomeStats.total
-        })),
-        getRecentOutcomeStats: vi.fn(() => outcomeStats)
-      },
-      meta: weatherPluginInfo(),
-      mutex: { acquire: vi.fn(), release: vi.fn() }
-    });
+    serviceInstance.getMetrics.mockImplementation(() => ({
+      pods: { total: 1, running: 0, busy: 0, idle: 1, pending: 0 },
+      queueLength: 0,
+      responseTime: { avg: 0, p95: 0 },
+      rps: 0,
+      errorRate: outcomeStats.errorRate,
+      crashCount: 0,
+      totalRequests: outcomeStats.total,
+      minPods: 0,
+      maxPods: 2
+    }));
+    serviceInstance.getRecentOutcomeStats.mockImplementation(() => outcomeStats);
 
     // Below minimum sample threshold: should not warn
     await vi.advanceTimersByTimeAsync(30_000);
     expect(warnSpy).not.toHaveBeenCalled();
 
     // Above threshold and > 0.5: warns once across consecutive ticks
-    outcomeStats = { total: 10, failed: 6, errorRate: 0.6 };
+    outcomeStats = { total: 10, failed: 10, errorRate: 1 };
     await vi.advanceTimersByTimeAsync(30_000);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Plugin unhealthy: error rate too high'), {
       pluginId: runtimeId,
-      errorRate: 0.6,
+      errorRate: 1,
       sampleCount: 10
     });
 
-    // Recovers: logs info once and can warn again if unhealthy recurs
+    // Window sample count drops below 10 while errorRate is still 1.0: must NOT falsely log recovery
+    outcomeStats = { total: 9, failed: 9, errorRate: 1 };
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(infoSpy).not.toHaveBeenCalledWith(
+      expect.stringContaining('Plugin recovered: error rate normal'),
+      expect.anything()
+    );
+
+    // Recovers when errorRate <= 0.5: logs info once and can warn again if unhealthy recurs
     outcomeStats = { total: 20, failed: 4, errorRate: 0.2 };
     await vi.advanceTimersByTimeAsync(30_000);
     expect(infoSpy).toHaveBeenCalledWith(expect.stringContaining('Plugin recovered: error rate normal'), {

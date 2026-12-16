@@ -6,7 +6,7 @@ import {
 } from '@domain/ports/plugin/moderation.port';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
-import { createError, RegisteredError } from '@domain/value-objects/error.vo';
+import { createError } from '@domain/value-objects/error.vo';
 import {
   type ModerationCheckPayloadType,
   type ModerationCheckRunInputType,
@@ -20,6 +20,7 @@ import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { consumePluginResult } from './utils/consume-plugin-result';
 import { createPluginInvokeOptions, toPluginInvokeError } from './utils/plugin-invoke';
+import { wrapPluginDetailError, wrapPluginLookupError } from './utils/plugin-lookup-error';
 import { Semver } from './utils/semver';
 
 export type ModerationManagerDeps = {
@@ -110,30 +111,10 @@ export class ModerationManager implements ModerationManagerPort {
         }
       }
 
-      if (
-        detailErr.error instanceof RegisteredError &&
-        detailErr.error.httpStatus >= 400 &&
-        detailErr.error.httpStatus < 500
-      ) {
-        return failureResult(
-          createError(detailErr.error.code, {
-            message: 'Failed to get moderation plugin detail',
-            reason: {
-              en: 'Failed to get moderation plugin detail',
-              'zh-CN': '获取审查插件详情失败'
-            },
-            cause: detailErr.error
-          })
-        );
-      }
-
-      return failureResult(
-        {
-          en: 'Failed to get moderation plugin detail',
-          'zh-CN': '获取审查插件详情失败'
-        },
-        detailErr
-      );
+      return wrapPluginDetailError(detailErr, {
+        en: 'Failed to get moderation plugin detail',
+        'zh-CN': '获取审查插件详情失败'
+      });
     }
 
     if (plugin.type !== 'moderation') {
@@ -171,21 +152,11 @@ export class ModerationManager implements ModerationManagerPort {
     });
 
     if (pluginErr) {
-      return failureResult(
-        createError(ErrorCode.pluginRuntimePluginNotFound, {
-          message: 'Failed to get plugin by plugin id',
-          reason: {
-            en: 'Failed to get plugin by plugin id',
-            'zh-CN': '获取插件失败'
-          },
-          cause: pluginErr.error,
-          data: {
-            pluginId,
-            source: normalizedSource,
-            ...(version ? { version } : {})
-          }
-        })
-      );
+      return wrapPluginLookupError(pluginErr, {
+        pluginId,
+        source: normalizedSource,
+        ...(version ? { version } : {})
+      });
     }
 
     if (plugin.type !== 'moderation') {

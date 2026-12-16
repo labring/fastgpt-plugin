@@ -348,10 +348,7 @@ describe('ToolManager.run', () => {
   it('returns plugin lookup errors with code and diagnostic context', async () => {
     const toolManager = createToolManager();
     getPluginByUserPluginId.mockResolvedValue(
-      failureResult({
-        en: 'Plugin not found',
-        'zh-CN': '插件未找到'
-      })
+      failureResult(createError(ErrorCode.pluginRuntimePluginNotFound))
     );
 
     const [, err] = await toolManager.run({
@@ -385,6 +382,31 @@ describe('ToolManager.run', () => {
     });
     expect(err?.data).not.toHaveProperty('secrets');
     expect(err?.data).not.toHaveProperty('systemVar');
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('preserves non-4xx error severity when plugin lookup fails unexpectedly', async () => {
+    const toolManager = createToolManager();
+    getPluginByUserPluginId.mockResolvedValue(
+      failureResult(
+        { en: 'Failed to get debug plugin metadata', 'zh-CN': '获取调试插件元数据失败' },
+        new Error('ECONNREFUSED')
+      )
+    );
+
+    const [, err] = await toolManager.run({
+      pluginId: 'getTime',
+      source: 'debug:user:u1',
+      input: {},
+      systemVar: {
+        app: { id: 'app', name: 'App' },
+        chat: { chatId: 'chat', uid: 'user' },
+        invokeToken: 'token',
+        time: '2026-01-01T00:00:00Z'
+      }
+    });
+
+    expect(err?.code).toBe(ErrorCode.operationFailed);
     expect(invoke).not.toHaveBeenCalled();
   });
 });

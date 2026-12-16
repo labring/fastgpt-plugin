@@ -1,4 +1,9 @@
-import { getErrorDefinition, RegisteredError, serializeError } from '@domain/value-objects/error.vo';
+import {
+  getErrorDefinition,
+  isExpectedClientError,
+  RegisteredError,
+  serializeError
+} from '@domain/value-objects/error.vo';
 import type { ResultFailure } from '@domain/value-objects/result.vo';
 import type { UsecaseLogger } from '@usecase/logger.port';
 import { redactForLog } from '@shared/utils/redact';
@@ -24,11 +29,7 @@ export function toUsecaseErrorLog(
 export function isExpectedClientFailure(failure: ResultFailure): boolean {
   const registered = findOutermostRegisteredError(failure.error);
   if (registered) {
-    return (
-      registered.httpStatus >= 400 &&
-      registered.httpStatus < 500 &&
-      registered.severity === 'expected'
-    );
+    return isExpectedClientError(registered);
   }
 
   if (failure.code) {

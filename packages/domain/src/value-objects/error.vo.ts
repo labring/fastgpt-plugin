@@ -101,6 +101,18 @@ export function createError(code: string, options: CreateErrorOptions = {}): Reg
   return new RegisteredError(definition, options);
 }
 
+/**
+ * Return true when an error is an expected 4xx client/business failure rather than a system fault.
+ */
+export function isExpectedClientError(error: unknown): error is RegisteredError {
+  return (
+    error instanceof RegisteredError &&
+    error.httpStatus >= 400 &&
+    error.httpStatus < 500 &&
+    error.severity === 'expected'
+  );
+}
+
 export function createReasonError(
   reason: I18nStringType,
   options: { cause?: unknown } = {}

@@ -4,9 +4,11 @@ import type { ModerationType } from '@domain/entities/moderation.entity';
 import { PluginTypeEnum } from '@domain/entities/plugin-base.entity';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
+import { createError } from '@domain/value-objects/error.vo';
 import type { PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
 import { failureResult, successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
+import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { ModerationManager, type ModerationManagerDeps } from './moderation.impl';
 
@@ -142,12 +144,26 @@ describe('ModerationManager.check', () => {
 
   it('forwards the plugin lookup failure', async () => {
     getPluginByUserPluginId.mockResolvedValue(
-      failureResult({ en: 'Plugin not found', 'zh-CN': '插件未找到' })
+      failureResult(createError(ErrorCode.pluginRuntimePluginNotFound))
     );
 
     const [, err] = await createManager().check(checkInput());
 
     expect(err?.code).toBe('plugin.runtime.plugin_not_found');
+  });
+
+  it('preserves non-4xx error severity when moderation plugin lookup fails unexpectedly', async () => {
+    getPluginByUserPluginId.mockResolvedValue(
+      failureResult(
+        { en: 'Failed to get debug plugin metadata', 'zh-CN': '获取调试插件元数据失败' },
+        new Error('ECONNREFUSED')
+      )
+    );
+
+    const [, err] = await createManager().check(checkInput());
+
+    expect(err?.code).toBe(ErrorCode.operationFailed);
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it('redacts raw content when plugin runtime invocation fails', async () => {

@@ -84,7 +84,6 @@ export class LocalPoolPluginRuntimeManager
   /** 定时健康检查 */
   private healthCheckTimer: NodeJS.Timeout | null = null;
   private readonly unhealthyErrorRatePlugins = new Set<string>();
-  private readonly noAvailablePodsPlugins = new Set<string>();
 
   // 单例相关
   private static instance: LocalPoolPluginRuntimeManager;
@@ -426,7 +425,6 @@ export class LocalPoolPluginRuntimeManager
 
     this.plugins.delete(id);
     this.unhealthyErrorRatePlugins.delete(id);
-    this.noAvailablePodsPlugins.delete(id);
     this.removePluginRuntimeId(uniqueId.pluginId, id);
     return successResult({});
   }
@@ -496,7 +494,6 @@ export class LocalPoolPluginRuntimeManager
     await Promise.all([...this.plugins.values()].map(({ service }) => service.destroy(options)));
     this.plugins.clear();
     this.unhealthyErrorRatePlugins.clear();
-    this.noAvailablePodsPlugins.clear();
   }
 
   // ============ 内部 ============
@@ -598,23 +595,11 @@ export class LocalPoolPluginRuntimeManager
     this.healthCheckTimer = setInterval(() => {
       for (const [id, { service }] of this.plugins) {
         const m = service.getMetrics();
-        const hasNoAvailablePods = m.pods.total === 0 && (service as any).config?.minPods > 0;
-        if (hasNoAvailablePods) {
-          if (!this.noAvailablePodsPlugins.has(id)) {
-            this.noAvailablePodsPlugins.add(id);
-            this.logger.warn('Plugin unhealthy: no available pods', { pluginId: id });
-          }
-        } else if (this.noAvailablePodsPlugins.delete(id)) {
-          this.logger.info('Plugin recovered: pods available', {
-            pluginId: id,
-            totalPods: m.pods.total
-          });
+        if (m.pods.total === 0 && (m.minPods ?? 0) > 0) {
+          this.logger.warn('Plugin unhealthy: no available pods', { pluginId: id });
         }
 
-        const outcomeStats =
-          typeof service.getRecentOutcomeStats === 'function'
-            ? service.getRecentOutcomeStats()
-            : { total: m.totalRequests, errorRate: m.errorRate };
+        const outcomeStats = service.getRecentOutcomeStats();
         const hasHighErrorRate =
           outcomeStats.total >= MIN_HEALTH_CHECK_ERROR_RATE_SAMPLES &&
           outcomeStats.errorRate > 0.5;
@@ -628,7 +613,10 @@ export class LocalPoolPluginRuntimeManager
               sampleCount: outcomeStats.total
             });
           }
-        } else if (this.unhealthyErrorRatePlugins.delete(id)) {
+        } else if (
+          (outcomeStats.total === 0 || outcomeStats.errorRate <= 0.5) &&
+          this.unhealthyErrorRatePlugins.delete(id)
+        ) {
           this.logger.info('Plugin recovered: error rate normal', {
             pluginId: id,
             errorRate: outcomeStats.errorRate,
