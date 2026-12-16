@@ -163,9 +163,19 @@ export const defineToolSet = <TStartup = undefined>({
   return toolSet;
 };
 
+export {
+  defineExternalDataset,
+  ExternalDatasetFactory,
+  type ExternalDatasetProvider,
+  type ExternalDatasetProviderContext,
+  type ExternalDatasetSecretSchema
+} from './external-dataset-factory';
 export type { ToolDatasetInvokeClient, ToolInvokeClient } from './invoke.client';
 export {
+  defineExternalDatasetManifest,
   defineModerationManifest,
+  type UserExternalDatasetManifestType,
+  type UserExternalDatasetMetaType,
   type UserModerationManifestType,
   type UserModerationMetaType
 } from './manifest.type';
@@ -194,6 +204,15 @@ export type {
   InvokeDatasetSearchScoreType,
   InvokeDatasetSearchTagConditionType
 } from '@domain/ports/invoke.port';
+export type {
+  ExternalDatasetChunkType,
+  ExternalDatasetListDatasetsInputType,
+  ExternalDatasetListDatasetsResultType,
+  ExternalDatasetRemoteItemType,
+  ExternalDatasetSearchInputType,
+  ExternalDatasetSearchResultType,
+  ExternalDatasetValidateResultType
+} from '@domain/value-objects/external-dataset.vo';
 export type {
   ModerationCheckInputType,
   ModerationHitType,

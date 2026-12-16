@@ -1,4 +1,10 @@
 import {
+  ExternalDatasetGetParamsDTOSchema,
+  ExternalDatasetListDatasetsInputDTOSchema,
+  ExternalDatasetSearchInputDTOSchema,
+  ExternalDatasetValidateInputDTOSchema
+} from '@interface-adapter/contracts/dto/external-dataset.dto';
+import {
   ModerationCheckInputDTOSchema,
   ModerationGetParamsDTOSchema
 } from '@interface-adapter/contracts/dto/moderation.dto';
@@ -24,6 +30,7 @@ import {
   ToolListParamsDTOSchema,
   ToolRunInputDTOSchema
 } from '@interface-adapter/contracts/dto/tool.dto';
+import { ExternalDatasetContract } from '@interface-adapter/contracts/route/external-dataset.contract';
 import { ModelContract } from '@interface-adapter/contracts/route/model.contract';
 import { ModerationContract } from '@interface-adapter/contracts/route/moderation.contract';
 import { PluginContract } from '@interface-adapter/contracts/route/plugin.contract';
@@ -38,6 +45,14 @@ import { RunToolWithStream } from './tool-stream';
 import { ClientTransport } from './transport';
 import type {
   ClientRequestOptions,
+  ExternalDatasetDetailType,
+  ExternalDatasetGetParamsType,
+  ExternalDatasetListDatasetsParamsType,
+  ExternalDatasetListDatasetsResultType,
+  ExternalDatasetSearchParamsType,
+  ExternalDatasetSearchResultType,
+  ExternalDatasetValidateParamsType,
+  ExternalDatasetValidateResultType,
   FastGPTPluginClientOptions,
   ModelListType,
   ModelProviderListType,
@@ -161,6 +176,62 @@ export class FastGPTPluginClient {
     return this.transport.requestData<ModerationResultType>({
       path: this.withApiPath(ModerationContract.Check.meta.path),
       method: ModerationContract.Check.meta.method,
+      body,
+      signal: requestOptions?.signal
+    });
+  }
+
+  async getExternalDataset(
+    params: ExternalDatasetGetParamsType,
+    requestOptions?: ClientRequestOptions
+  ): Promise<ExternalDatasetDetailType> {
+    const query = ExternalDatasetGetParamsDTOSchema.parse(params);
+
+    return this.transport.requestData<ExternalDatasetDetailType>({
+      path: this.withApiPath(ExternalDatasetContract.Get.meta.path),
+      method: ExternalDatasetContract.Get.meta.method,
+      query,
+      signal: requestOptions?.signal
+    });
+  }
+
+  async searchExternalDataset(
+    params: ExternalDatasetSearchParamsType,
+    requestOptions?: ClientRequestOptions
+  ): Promise<ExternalDatasetSearchResultType> {
+    const body = ExternalDatasetSearchInputDTOSchema.parse(params);
+
+    return this.transport.requestData<ExternalDatasetSearchResultType>({
+      path: this.withApiPath(ExternalDatasetContract.Search.meta.path),
+      method: ExternalDatasetContract.Search.meta.method,
+      body,
+      signal: requestOptions?.signal
+    });
+  }
+
+  async validateExternalDataset(
+    params: ExternalDatasetValidateParamsType,
+    requestOptions?: ClientRequestOptions
+  ): Promise<ExternalDatasetValidateResultType> {
+    const body = ExternalDatasetValidateInputDTOSchema.parse(params);
+
+    return this.transport.requestData<ExternalDatasetValidateResultType>({
+      path: this.withApiPath(ExternalDatasetContract.Validate.meta.path),
+      method: ExternalDatasetContract.Validate.meta.method,
+      body,
+      signal: requestOptions?.signal
+    });
+  }
+
+  async listExternalDatasets(
+    params: ExternalDatasetListDatasetsParamsType,
+    requestOptions?: ClientRequestOptions
+  ): Promise<ExternalDatasetListDatasetsResultType> {
+    const body = ExternalDatasetListDatasetsInputDTOSchema.parse(params);
+
+    return this.transport.requestData<ExternalDatasetListDatasetsResultType>({
+      path: this.withApiPath(ExternalDatasetContract.ListDatasets.meta.path),
+      method: ExternalDatasetContract.ListDatasets.meta.method,
       body,
       signal: requestOptions?.signal
     });

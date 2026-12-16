@@ -1,0 +1,325 @@
+import z from 'zod';
+
+import type { ExternalDatasetEventNameType } from '@domain/entities/external-dataset.entity';
+import { PluginTypeEnum, type PluginTypeType } from '@domain/entities/plugin-base.entity';
+import type { InvokePort } from '@domain/ports/invoke.port';
+import {
+  type ExternalDatasetListDatasetsInputType,
+  ExternalDatasetListDatasetsPayloadSchema,
+  ExternalDatasetListDatasetsResultSchema,
+  type ExternalDatasetListDatasetsResultType,
+  type ExternalDatasetSearchInputType,
+  ExternalDatasetSearchPayloadSchema,
+  ExternalDatasetSearchResultSchema,
+  type ExternalDatasetSearchResultType,
+  ExternalDatasetValidatePayloadSchema,
+  ExternalDatasetValidateResultSchema,
+  type ExternalDatasetValidateResultType
+} from '@domain/value-objects/external-dataset.vo';
+import type { PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
+import { StreamData } from '@domain/value-objects/stream.vo';
+import type { SystemVarType } from '@domain/value-objects/system-var.vo';
+import { PluginChannelHostMethod } from '@infrastructure/plugin/plugin-runtime/ports/channel';
+import { getErrText } from '@shared/utils/err';
+
+import { InvokeClient } from './invoke.client';
+import type { UserExternalDatasetManifestType } from './manifest.type';
+import { PluginFactory } from './plugin-factory';
+
+export type ExternalDatasetSecretSchema = z.ZodObject<any> | undefined;
+
+type ExternalDatasetSecretValue<TSecret extends ExternalDatasetSecretSchema> =
+  TSecret extends z.ZodTypeAny ? z.output<NoInfer<TSecret>> : Record<string, unknown>;
+
+export type ExternalDatasetProviderContext<TSecret extends ExternalDatasetSecretSchema = undefined> =
+  {
+    secrets: ExternalDatasetSecretValue<TSecret>;
+    remoteDatasetId?: string;
+    systemVar: SystemVarType;
+    invoke: InvokePort;
+  };
+
+export type ExternalDatasetProvider<TSecret extends ExternalDatasetSecretSchema = undefined> = {
+  /** 必填：只读检索，返回标准化分块列表 */
+  search: (
+    input: ExternalDatasetSearchInputType,
+    ctx: ExternalDatasetProviderContext<TSecret>
+  ) => Promise<ExternalDatasetSearchResultType>;
+  /** 可选：校验连接与凭证 */
+  validate?: (
+    ctx: ExternalDatasetProviderContext<TSecret>
+  ) => Promise<ExternalDatasetValidateResultType>;
+  /** 可选：列举远端知识库列表（多库平台支持） */
+  listDatasets?: (
+    input: ExternalDatasetListDatasetsInputType,
+    ctx: ExternalDatasetProviderContext<TSecret>
+  ) => Promise<ExternalDatasetListDatasetsResultType>;
+};
+
+const defaultExternalDatasetInputSchema = z.object({
+  query: z.string().min(1)
+});
+
+export class ExternalDatasetFactory extends PluginFactory {
+  private secretSchema: z.ZodObject<any> | undefined;
+  private inputSchema: z.ZodObject<any> | undefined;
+
+  private constructor(
+    private userManifest: UserExternalDatasetManifestType,
+    private provider: ExternalDatasetProvider<any>
+  ) {
+    super();
+
+    if (this.mode) {
+      this.getChannel().setRequestHandler(async (msg) => {
+        if (msg.method !== PluginChannelHostMethod.request) return;
+
+        if (msg.params.eventName === 'search') {
+          return this.getChannel().createReply(undefined, {
+            output: this.handleSearch(msg.params.payload, msg.traceId)
+          });
+        }
+        if (msg.params.eventName === 'validate') {
+          return this.getChannel().createReply(undefined, {
+            output: this.handleValidate(msg.params.payload, msg.traceId)
+          });
+        }
+        if (msg.params.eventName === 'listDatasets') {
+          return this.getChannel().createReply(undefined, {
+            output: this.handleListDatasets(msg.params.payload, msg.traceId)
+          });
+        }
+        return;
+      });
+    }
+  }
+
+  public setSecretSchema(schema: z.ZodObject<any>): void {
+    this.secretSchema = schema;
+  }
+
+  public setInputSchema(schema: z.ZodObject<any>): void {
+    this.inputSchema = schema;
+  }
+
+  public static getInstance(
+    userManifest: UserExternalDatasetManifestType,
+    provider: ExternalDatasetProvider<any>,
+    options?: {
+      secretSchema?: z.ZodObject<any>;
+      inputSchema?: z.ZodObject<any>;
+    }
+  ): ExternalDatasetFactory {
+    const factory = new ExternalDatasetFactory(userManifest, provider);
+    if (options?.secretSchema) {
+      factory.setSecretSchema(options.secretSchema);
+    }
+    if (options?.inputSchema) {
+      factory.setInputSchema(options.inputSchema);
+    }
+    return factory;
+  }
+
+  public getPluginType(): PluginTypeType {
+    return PluginTypeEnum.externalDataset;
+  }
+
+  public getSecretSchema(): z.ZodType<any> {
+    return this.secretSchema ?? z.object({});
+  }
+
+  public getInputSchema(): z.ZodType<any> {
+    return this.inputSchema ?? defaultExternalDatasetInputSchema;
+  }
+
+  public getSupportedEvents(): ExternalDatasetEventNameType[] {
+    const events: ExternalDatasetEventNameType[] = ['search'];
+    if (typeof this.provider.validate === 'function') {
+      events.push('validate');
+    }
+    if (typeof this.provider.listDatasets === 'function') {
+      events.push('listDatasets');
+    }
+    return events;
+  }
+
+  public getUserExternalDatasetManifest(): UserExternalDatasetManifestType {
+    return this.userManifest;
+  }
+
+  public getProvider(): ExternalDatasetProvider<any> {
+    return this.provider;
+  }
+
+  private parseSecrets(secrets: Record<string, unknown> | undefined): {
+    ok: true;
+    data: Record<string, unknown>;
+  } | {
+    ok: false;
+    error: string;
+  } {
+    if (!this.secretSchema) {
+      return { ok: true, data: secrets ?? {} };
+    }
+    const result = this.secretSchema.safeParse(secrets ?? {});
+    if (!result.success) {
+      return { ok: false, error: JSON.stringify(result.error.issues) };
+    }
+    return { ok: true, data: result.data };
+  }
+
+  private handleSearch(payload: unknown, traceId?: string): StreamData<PluginStreamMessageType> {
+    const output = StreamData.create<PluginStreamMessageType>();
+
+    void (async () => {
+      try {
+        const parsed = ExternalDatasetSearchPayloadSchema.safeParse(payload);
+        if (!parsed.success) {
+          output.send({ type: 'error', data: JSON.stringify(parsed.error.issues) });
+          return;
+        }
+
+        const { input, remoteDatasetId, secrets, systemVar } = parsed.data;
+        const resolvedSecrets = this.parseSecrets(secrets);
+        if (!resolvedSecrets.ok) {
+          output.send({ type: 'error', data: resolvedSecrets.error });
+          return;
+        }
+
+        const raw = await this.provider.search(input, {
+          secrets: resolvedSecrets.data,
+          remoteDatasetId,
+          systemVar,
+          invoke: new InvokeClient(this.getChannel(), { invocationId: traceId })
+        });
+
+        const result = ExternalDatasetSearchResultSchema.parse(raw);
+        output.send({ type: 'response', data: result });
+      } catch (err) {
+        output.send({
+          type: 'error',
+          data: getErrText(err, 'Unknown error during externalDataset search')
+        });
+      } finally {
+        output.end();
+      }
+    })();
+
+    return output;
+  }
+
+  private handleValidate(payload: unknown, traceId?: string): StreamData<PluginStreamMessageType> {
+    const output = StreamData.create<PluginStreamMessageType>();
+
+    void (async () => {
+      try {
+        if (!this.provider.validate) {
+          output.send({
+            type: 'error',
+            data: 'This externalDataset plugin does not implement validate'
+          });
+          return;
+        }
+
+        const parsed = ExternalDatasetValidatePayloadSchema.safeParse(payload);
+        if (!parsed.success) {
+          output.send({ type: 'error', data: JSON.stringify(parsed.error.issues) });
+          return;
+        }
+
+        const { remoteDatasetId, secrets, systemVar } = parsed.data;
+        const resolvedSecrets = this.parseSecrets(secrets);
+        if (!resolvedSecrets.ok) {
+          output.send({ type: 'error', data: resolvedSecrets.error });
+          return;
+        }
+
+        const raw = await this.provider.validate({
+          secrets: resolvedSecrets.data,
+          remoteDatasetId,
+          systemVar,
+          invoke: new InvokeClient(this.getChannel(), { invocationId: traceId })
+        });
+
+        const result = ExternalDatasetValidateResultSchema.parse(raw);
+        output.send({ type: 'response', data: result });
+      } catch (err) {
+        output.send({
+          type: 'error',
+          data: getErrText(err, 'Unknown error during externalDataset validate')
+        });
+      } finally {
+        output.end();
+      }
+    })();
+
+    return output;
+  }
+
+  private handleListDatasets(
+    payload: unknown,
+    traceId?: string
+  ): StreamData<PluginStreamMessageType> {
+    const output = StreamData.create<PluginStreamMessageType>();
+
+    void (async () => {
+      try {
+        if (!this.provider.listDatasets) {
+          output.send({
+            type: 'error',
+            data: 'This externalDataset plugin does not implement listDatasets'
+          });
+          return;
+        }
+
+        const parsed = ExternalDatasetListDatasetsPayloadSchema.safeParse(payload);
+        if (!parsed.success) {
+          output.send({ type: 'error', data: JSON.stringify(parsed.error.issues) });
+          return;
+        }
+
+        const { input, secrets, systemVar } = parsed.data;
+        const resolvedSecrets = this.parseSecrets(secrets);
+        if (!resolvedSecrets.ok) {
+          output.send({ type: 'error', data: resolvedSecrets.error });
+          return;
+        }
+
+        const raw = await this.provider.listDatasets(input ?? {}, {
+          secrets: resolvedSecrets.data,
+          systemVar,
+          invoke: new InvokeClient(this.getChannel(), { invocationId: traceId })
+        });
+
+        const result = ExternalDatasetListDatasetsResultSchema.parse(raw);
+        output.send({ type: 'response', data: result });
+      } catch (err) {
+        output.send({
+          type: 'error',
+          data: getErrText(err, 'Unknown error during externalDataset listDatasets')
+        });
+      } finally {
+        output.end();
+      }
+    })();
+
+    return output;
+  }
+}
+
+export const defineExternalDataset = <TSecretSchema extends ExternalDatasetSecretSchema = undefined>({
+  manifest,
+  secretSchema,
+  inputSchema,
+  provider
+}: {
+  manifest: UserExternalDatasetManifestType;
+  secretSchema?: TSecretSchema;
+  inputSchema?: z.ZodObject<any>;
+  provider: ExternalDatasetProvider<TSecretSchema>;
+}): ExternalDatasetFactory => {
+  return ExternalDatasetFactory.getInstance(manifest, provider, {
+    secretSchema,
+    inputSchema
+  });
+};

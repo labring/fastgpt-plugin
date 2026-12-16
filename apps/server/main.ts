@@ -12,6 +12,7 @@ import { getErrText } from '@shared/utils/err';
 import deps from './src/deps';
 import { init } from './src/init';
 import { makeDebugSessionRoute } from './src/routes/debug-session.route';
+import { makeExternalDatasetRoute } from './src/routes/external-dataset.route';
 import { makeModelRoute } from './src/routes/model.route';
 import { makeModerationRoute } from './src/routes/moderation.route';
 import { makePluginRoute } from './src/routes/plugin.route';
@@ -35,6 +36,10 @@ const moderationRoute = makeModerationRoute({
   moderationManager: deps.moderationManager,
   logger: getLogger(mod.moderation)
 });
+const externalDatasetRoute = makeExternalDatasetRoute({
+  externalDatasetManager: deps.externalDatasetManager,
+  logger: getLogger(mod.dataset)
+});
 const workflowRoute = makeWorkflowRoute(deps);
 
 app.openAPIRegistry.registerComponent('securitySchemes', 'bearerAuth', {
@@ -49,6 +54,7 @@ app.route('/api', pluginServiceFeatureRoute);
 app.route('/api', runtimeRoute);
 app.route('/api', toolRoute);
 app.route('/api', moderationRoute);
+app.route('/api', externalDatasetRoute);
 app.route('/api', workflowRoute);
 
 let server: ServerType | null = null;

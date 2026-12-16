@@ -4,6 +4,7 @@ import { RemoteFileStorageRepo } from '@infrastructure/file-storage/remote-file-
 import { FileTTLManager } from '@infrastructure/file-ttl/file-ttl.impl';
 import { DebugPluginRepoOverlay } from '@infrastructure/plugin/debug-plugin.repo';
 import { RedisPluginDebugSessionRepo } from '@infrastructure/plugin/debug-session.repo';
+import { ExternalDatasetManager } from '@infrastructure/plugin/external-dataset.impl';
 import { ModerationManager } from '@infrastructure/plugin/moderation.impl';
 import { PluginRepo } from '@infrastructure/plugin/plugin.repo';
 import { CompositePluginRuntimeManager } from '@infrastructure/plugin/plugin-runtime/composite-runtime.manager';
@@ -89,6 +90,12 @@ export const moderationManager = ModerationManager.getInstance({
   fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL
 });
 
+export const externalDatasetManager = ExternalDatasetManager.getInstance({
+  pluginRepo,
+  pluginRuntimeManager,
+  fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL
+});
+
 export const pluginDebugSessionRepo = new RedisPluginDebugSessionRepo(
   redisClient.getClient,
   serverEnv.JWT_SECRET
@@ -104,6 +111,7 @@ const deps = {
   fileTTLManager,
   toolManager,
   moderationManager,
+  externalDatasetManager,
   pluginRuntimeManager,
   pluginDebugSessionRepo
 };

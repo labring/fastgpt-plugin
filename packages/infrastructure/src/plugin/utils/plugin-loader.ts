@@ -1,9 +1,16 @@
 import json5 from 'json5';
 
+import {
+  ExternalDatasetSchema,
+  type ExternalDatasetType
+} from '@domain/entities/external-dataset.entity';
 import { ModerationSchema, type ModerationType } from '@domain/entities/moderation.entity';
 import type { PluginType } from '@domain/entities/plugin.entity';
 import { ToolSchema, type ToolType } from '@domain/entities/tool.entity';
+import type { I18nLangType } from '@domain/value-objects/i18n-string.vo';
 import {
+  ExternalDatasetManifestSchema,
+  type ExternalDatasetManifestType,
   ModerationManifestSchema,
   type ModerationManifestType,
   PluginManifestBaseSchema,
@@ -11,7 +18,6 @@ import {
   type ToolManifestType
 } from '@domain/value-objects/plugin/plugin-manifest.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import type { I18nLangType } from '@domain/value-objects/i18n-string.vo';
 
 const parse = json5.parse;
 
@@ -60,7 +66,7 @@ const resolveCommonAssets = async ({
   availableFiles,
   getAccessURL
 }: Omit<LoadPluginParams, 'manifest' | 'etag'> & {
-  manifest: ToolManifestType | ModerationManifestType;
+  manifest: ToolManifestType | ModerationManifestType | ExternalDatasetManifestType;
 }): Promise<
   Result<{
     icon: string;
@@ -126,6 +132,43 @@ const resolveCommonAssets = async ({
     ...(readmeUrl ? { readmeUrl } : {}),
     ...(Object.keys(readmeUrls).length > 0 ? { readmeUrls } : {})
   });
+};
+
+const loadExternalDataset = async ({
+  manifest,
+  etag,
+  availableFiles,
+  getAccessURL
+}: Omit<LoadPluginParams, 'manifest'> & {
+  manifest: ExternalDatasetManifestType;
+}): Promise<Result<ExternalDatasetType>> => {
+  try {
+    const [assets, assetsErr] = await resolveCommonAssets({
+      manifest,
+      availableFiles,
+      getAccessURL
+    });
+
+    if (assetsErr) {
+      return failureResult(
+        {
+          en: 'resolve external dataset plugin assets failed',
+          'zh-CN': '解析第三方知识库插件资源失败'
+        },
+        assetsErr
+      );
+    }
+
+    return successResult(ExternalDatasetSchema.parse({ ...manifest, etag, ...assets }));
+  } catch (err) {
+    return failureResult(
+      {
+        en: 'parse external dataset plugin failed',
+        'zh-CN': '解析第三方知识库插件失败'
+      },
+      err
+    );
+  }
 };
 
 const loadModeration = async ({
@@ -274,6 +317,11 @@ export const loadPlugin = async (params: LoadPluginParams): Promise<Result<Plugi
         return await loadModeration({
           ...params,
           manifest: ModerationManifestSchema.parse(manifest)
+        });
+      case 'externalDataset':
+        return await loadExternalDataset({
+          ...params,
+          manifest: ExternalDatasetManifestSchema.parse(manifest)
         });
       // case 'model':
       // case 'workflow':

@@ -4,6 +4,8 @@ import path from 'node:path';
 import z from 'zod';
 
 import {
+  ExternalDatasetManifestSchema,
+  type ExternalDatasetManifestType,
   ModerationManifestSchema,
   type ModerationManifestType,
   ToolManifestSchema,
@@ -101,7 +103,7 @@ export async function checkBuildOutput(options: CheckOptions): Promise<CheckResu
 function parseManifestByType(
   rawManifest: unknown,
   errors: string[]
-): ToolManifestType | ModerationManifestType | undefined {
+): ToolManifestType | ModerationManifestType | ExternalDatasetManifestType | undefined {
   const typeResult = z.object({ type: z.string() }).safeParse(rawManifest);
   if (!typeResult.success) {
     errors.push('manifest.json 校验失败 [type]: 缺少 type 字段');
@@ -109,14 +111,18 @@ function parseManifestByType(
   }
 
   const { type } = typeResult.data;
-  if (type !== 'tool' && type !== 'moderation') {
+  if (type !== 'tool' && type !== 'moderation' && type !== 'externalDataset') {
     errors.push(`不支持的插件类型: ${type}`);
     return undefined;
   }
 
-  const result = (type === 'tool' ? ToolManifestSchema : ModerationManifestSchema).safeParse(
-    rawManifest
-  );
+  const schema =
+    type === 'tool'
+      ? ToolManifestSchema
+      : type === 'moderation'
+        ? ModerationManifestSchema
+        : ExternalDatasetManifestSchema;
+  const result = schema.safeParse(rawManifest);
   if (!result.success) {
     for (const issue of result.error.issues) {
       errors.push(`manifest.json 校验失败 [${issue.path.join('.')}]: ${issue.message}`);
@@ -128,7 +134,7 @@ function parseManifestByType(
 }
 
 async function validateManifestAssets(
-  manifest: ToolManifestType | ModerationManifestType,
+  manifest: ToolManifestType | ModerationManifestType | ExternalDatasetManifestType,
   outputDir: string,
   errors: string[],
   warnings: string[]
