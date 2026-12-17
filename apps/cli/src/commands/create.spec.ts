@@ -100,7 +100,7 @@ describe('create command', () => {
 
     expect(pkgJson.name).toBe(normalizedName);
     expect(pkgJson.description).toBe(description);
-    expect(pkgJson.devDependencies['@fastgpt-plugin/cli']).toBe('0.2.2-beta.1');
+    expect(pkgJson.devDependencies['@fastgpt-plugin/cli']).toBe('0.2.2-beta.2');
     expect(pkgJson.devDependencies['@fastgpt-plugin/sdk-factory']).toBe('^1.2.0-beta.5');
     expect(pkgJson.devDependencies.typescript).toBe('^5.9.3');
     expect(Object.values(pkgJson.devDependencies)).not.toContain('catalog:');
