@@ -600,7 +600,7 @@ export class LocalPoolPluginRuntimeManager
           this.logger.warn('Plugin unhealthy: no available pods', { pluginId: id });
         }
 
-        const sampleCount = m.recentSampleCount ?? m.totalRequests;
+        const sampleCount = m.recentSampleCount;
         const isErrorRateHigh = m.errorRate > HEALTH_CHECK_ERROR_RATE_THRESHOLD;
 
         if (sampleCount >= MIN_HEALTH_CHECK_ERROR_RATE_SAMPLES && isErrorRateHigh) {

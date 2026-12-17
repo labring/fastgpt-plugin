@@ -62,7 +62,7 @@ export async function buildHttpRequestLogContext(
   return {
     method: c.req.method,
     path: c.req.path,
-    ...(Object.keys(query).length > 0 ? { query: redactForLog(query, { maxStringChars: MAX_STRING_CHARS }) } : {}),
+    ...(Object.keys(query).length > 0 ? { query: redactRequestLogValue(query) } : {}),
     headers: {
       ...(c.req.header('content-type') ? { contentType: c.req.header('content-type') } : {}),
       ...(c.req.header('content-length') ? { contentLength: c.req.header('content-length') } : {}),
@@ -159,21 +159,27 @@ async function readBodySnapshot(snapshot: BodySnapshot): Promise<unknown> {
 }
 
 function parseBodyText(text: string, contentType: string): unknown {
+  return redactRequestLogValue(decodeBodyText(text, contentType));
+}
+
+function decodeBodyText(text: string, contentType: string): unknown {
   if (isJson(contentType)) {
     try {
-      return redactForLog(JSON.parse(text), { maxStringChars: MAX_STRING_CHARS });
+      return JSON.parse(text);
     } catch {
-      return redactForLog(text, { maxStringChars: MAX_STRING_CHARS });
+      return text;
     }
   }
 
   if (contentType.toLowerCase().includes('application/x-www-form-urlencoded')) {
-    return redactForLog(toQueryObject(new URLSearchParams(text)), {
-      maxStringChars: MAX_STRING_CHARS
-    });
+    return toQueryObject(new URLSearchParams(text));
   }
 
-  return redactForLog(text, { maxStringChars: MAX_STRING_CHARS });
+  return text;
+}
+
+function redactRequestLogValue(value: unknown): unknown {
+  return redactForLog(value, { maxStringChars: MAX_STRING_CHARS });
 }
 
 function toQueryObject(searchParams: URLSearchParams): Record<string, string | string[]> {

@@ -6,12 +6,6 @@ const MAX_RESPONSE_TIME_SAMPLES = 1000;
 const ERROR_RATE_WINDOW_MS = 5 * 60_000;
 const MAX_OUTCOME_SAMPLES = 200;
 
-export type RecentOutcomeStats = {
-  total: number;
-  failed: number;
-  errorRate: number;
-};
-
 export class ServiceStats {
   private totalRequests = 0;
   private completedRequests = 0;
@@ -45,21 +39,6 @@ export class ServiceStats {
     this.crashCount++;
   }
 
-  getRecentOutcomeStats(): RecentOutcomeStats {
-    this.pruneOutcomes(Date.now());
-    const total = this.recentOutcomes.length;
-    if (total === 0) {
-      return { total: 0, failed: 0, errorRate: 0 };
-    }
-
-    const failed = this.recentOutcomes.reduce((sum, entry) => sum + (entry.failed ? 1 : 0), 0);
-    return {
-      total,
-      failed,
-      errorRate: failed / total
-    };
-  }
-
   toMetrics(pods: PodStats, queueLength: number, config: ServiceConfig): ServiceMetrics {
     const responseTime = this.getResponseTimeStats();
     const { total, errorRate } = this.getRecentOutcomeStats();
@@ -75,6 +54,20 @@ export class ServiceStats {
       totalRequests: this.totalRequests,
       maxPods: config.maxPods,
       minPods: config.minPods
+    };
+  }
+
+  private getRecentOutcomeStats(): { total: number; errorRate: number } {
+    this.pruneOutcomes(Date.now());
+    const total = this.recentOutcomes.length;
+    if (total === 0) {
+      return { total: 0, errorRate: 0 };
+    }
+
+    const failed = this.recentOutcomes.reduce((sum, entry) => sum + (entry.failed ? 1 : 0), 0);
+    return {
+      total,
+      errorRate: failed / total
     };
   }
 
