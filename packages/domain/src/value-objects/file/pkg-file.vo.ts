@@ -82,3 +82,12 @@ export type PkgContentFileObjects = {
   readmes?: Partial<Record<I18nLangType, FileObject>>;
   logos?: FileObject[];
 };
+
+export const isPkgFileName = (fileName?: string): boolean =>
+  fileName?.toLowerCase().endsWith('.pkg') ?? false;
+
+export const isZipFileName = (fileName?: string): boolean =>
+  fileName?.toLowerCase().endsWith('.zip') ?? false;
+
+export const isSupportedPluginPackageFileName = (fileName?: string): boolean =>
+  isPkgFileName(fileName) || isZipFileName(fileName);

@@ -5,7 +5,10 @@ import type { PluginSourceType } from '../../value-objects/plugin.vo';
 import type { Result } from '../../value-objects/result.vo';
 
 export interface PluginPKGFilePort {
-  parsePluginZipFiles(zipFile: FileObject): Promise<Result<FileObject[]>>;
+  forEachPluginZipPkg(
+    zipFile: FileObject,
+    onPkgEntry: (pkgFileResult: Result<FileObject>, entryFileName: string) => Promise<void>
+  ): Promise<Result<void>>;
 
   parsePluginPkg(
     pkgFile: FileObject,

@@ -108,10 +108,10 @@ export class DebugPluginRepoOverlay implements PluginRepoPort {
     return this.deps.fallback.confirmPlugin(...args);
   }
 
-  rollbackPluginConfirmation(
-    ...args: Parameters<PluginRepoPort['rollbackPluginConfirmation']>
-  ): ReturnType<PluginRepoPort['rollbackPluginConfirmation']> {
-    return this.deps.fallback.rollbackPluginConfirmation(...args);
+  rollbackPluginActivation(
+    input: Parameters<PluginRepoPort['rollbackPluginActivation']>[0]
+  ): ReturnType<PluginRepoPort['rollbackPluginActivation']> {
+    return this.deps.fallback.rollbackPluginActivation(input);
   }
 
   deletePendingPlugin(uniqueId: PluginUniqueIdType): Promise<Result> {

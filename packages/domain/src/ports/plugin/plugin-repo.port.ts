@@ -61,12 +61,22 @@ export type PluginVersionListOutputType = PluginVersionItemType[];
 
 export type PluginCreateResultType = {
   runtimeRegistrationRequired: boolean;
+  replacedInstallationIds?: PluginUniqueIdType[];
 };
 
 export type PluginConfirmResultType = PluginType & {
   runtimeRegistrationRequired?: boolean;
   idempotent?: boolean;
   replacedInstallationIds?: PluginUniqueIdType[];
+};
+
+export type PluginRollbackTargetStatusType = 'pending' | 'disabled';
+
+export type PluginRollbackActivationInputType = {
+  uniqueId: PluginUniqueIdType;
+  source?: PluginSourceType;
+  replacedInstallationIds?: PluginUniqueIdType[];
+  rollbackStatus?: PluginRollbackTargetStatusType;
 };
 
 export type PluginDeleteInputType =
@@ -102,12 +112,7 @@ export interface PluginRepoPort {
     source?: PluginSourceType,
     restore?: boolean
   ): Promise<Result<PluginConfirmResultType>>;
-  rollbackPluginConfirmation(
-    uniqueId: PluginUniqueIdType,
-    source?: PluginSourceType,
-    replacedInstallationIds?: PluginUniqueIdType[],
-    restored?: boolean
-  ): Promise<Result>;
+  rollbackPluginActivation(input: PluginRollbackActivationInputType): Promise<Result>;
   /** 删除 pending 插件及其临时文件 */
   deletePendingPlugin(uniqueId: PluginUniqueIdType, source?: PluginSourceType): Promise<Result>;
   /** 删除指定 source 下的安装关系；没有其他 source 引用时才禁用插件实体 */

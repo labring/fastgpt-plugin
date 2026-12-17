@@ -764,6 +764,77 @@ describe('PluginRepo.createPlugin', () => {
     );
   });
 
+  it('propagates replacedInstallationIds when reusing an existing plugin record replaces an active installation', async () => {
+    (PluginRepo as unknown as { _instance?: PluginRepo })._instance = undefined;
+
+    const session = { id: 'session' };
+    const installationModel = {
+      findOne: vi
+        .fn()
+        .mockReturnValueOnce({
+          lean: vi.fn().mockResolvedValue(null)
+        })
+        .mockReturnValueOnce({
+          lean: vi.fn().mockResolvedValue(null)
+        }),
+      find: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue([
+          {
+            pluginId: 'plugin-a',
+            version: '1.0.0',
+            etag: 'old-etag'
+          }
+        ])
+      }),
+      updateOne: vi.fn(),
+      updateMany: vi.fn()
+    };
+    const pluginModel = {
+      findOne: vi
+        .fn()
+        .mockReturnValueOnce({
+          lean: vi.fn().mockResolvedValue({
+            _id: 'existing-plugin',
+            ...plugin(),
+            status: PluginStatusEnum.disabled
+          })
+        })
+        .mockReturnValueOnce({
+          lean: vi.fn().mockResolvedValue({ status: PluginStatusEnum.disabled })
+        }),
+      find: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue([]) }),
+      updateOne: vi.fn(),
+      updateMany: vi.fn()
+    };
+    const repo = PluginRepo.getInstance({
+      mongoClient: {
+        sessionRun: vi.fn(async (fn: (session: unknown) => Promise<unknown>) => fn(session)),
+        getModel: vi.fn((modelName: string) =>
+          modelName === 'pluginInstallation' ? installationModel : pluginModel
+        )
+      }
+    } as unknown as PluginRepoDeps);
+
+    const [result, err] = await repo.createPlugin({
+      plugin: plugin(),
+      files: {} as PkgContentFileObjects,
+      pending: false,
+      source: 'team-a'
+    });
+
+    expect(err).toBeNull();
+    expect(result).toEqual({
+      runtimeRegistrationRequired: true,
+      replacedInstallationIds: [
+        {
+          pluginId: 'plugin-a',
+          version: '1.0.0',
+          etag: 'old-etag'
+        }
+      ]
+    });
+  });
+
   it('keeps an existing source-aware pending upload ready without rewriting files', async () => {
     (PluginRepo as any)._instance = undefined;
 
@@ -891,7 +962,16 @@ describe('PluginRepo.createPlugin', () => {
     });
 
     expect(err).toBeNull();
-    expect(result).toEqual({ runtimeRegistrationRequired: true });
+    expect(result).toEqual({
+      runtimeRegistrationRequired: true,
+      replacedInstallationIds: [
+        {
+          pluginId: 'plugin-a',
+          version: '1.0.0',
+          etag: 'old-etag'
+        }
+      ]
+    });
     expect(privateSave.mock.invocationCallOrder[0]).toBeLessThan(
       pluginModel.create.mock.invocationCallOrder[0]
     );
@@ -1495,5 +1575,71 @@ describe('PluginRepo.listToolSummaries', () => {
         hasSecret: true
       })
     ]);
+  });
+});
+
+describe('PluginRepo.rollbackPluginActivation', () => {
+  it('rolls back active installations to pending by default or disabled when specified', async () => {
+    (PluginRepo as unknown as { _instance?: PluginRepo })._instance = undefined;
+
+    const session = { id: 'session' };
+    const installationModel = {
+      find: vi.fn().mockReturnValue({ lean: vi.fn().mockResolvedValue([]) }),
+      updateOne: vi.fn().mockResolvedValue({}),
+      updateMany: vi.fn().mockResolvedValue({})
+    };
+    const pluginModel = {
+      updateMany: vi.fn().mockResolvedValue({})
+    };
+    const repo = PluginRepo.getInstance({
+      mongoClient: {
+        sessionRun: vi.fn(async (fn: (session: unknown) => Promise<unknown>) => fn(session)),
+        getModel: vi.fn((modelName: string) =>
+          modelName === 'pluginInstallation' ? installationModel : pluginModel
+        )
+      }
+    } as unknown as PluginRepoDeps);
+
+    const targetId = { pluginId: 'plugin-a', version: '1.0.0', etag: 'etag-a' };
+    const replacedIds = [{ pluginId: 'plugin-a', version: '0.9.0', etag: 'etag-old' }];
+
+    const [, pendingErr] = await repo.rollbackPluginActivation({
+      uniqueId: targetId,
+      source: 'team-a',
+      replacedInstallationIds: replacedIds
+    });
+    expect(pendingErr).toBeNull();
+    expect(installationModel.updateOne).toHaveBeenNthCalledWith(
+      1,
+      { source: 'team-a', ...targetId, status: 'active' },
+      {
+        $set: {
+          status: 'pending',
+          expiredAt: expect.any(Date),
+          updatedAt: expect.any(Date)
+        }
+      },
+      { session }
+    );
+
+    const [, disabledErr] = await repo.rollbackPluginActivation({
+      uniqueId: targetId,
+      source: 'team-a',
+      replacedInstallationIds: replacedIds,
+      rollbackStatus: 'disabled'
+    });
+    expect(disabledErr).toBeNull();
+    expect(installationModel.updateOne).toHaveBeenNthCalledWith(
+      2,
+      { source: 'team-a', ...targetId, status: 'active' },
+      {
+        $set: {
+          status: 'disabled',
+          updatedAt: expect.any(Date)
+        },
+        $unset: { expiredAt: 1 }
+      },
+      { session }
+    );
   });
 });

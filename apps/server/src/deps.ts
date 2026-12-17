@@ -54,7 +54,6 @@ export const pluginRepo = new DebugPluginRepoOverlay({
 });
 
 export const pluginPKGFileResolver = new PluginPKFFileResolver({
-  localFileStorageRepo,
   pluginRepo
 });
 
@@ -96,7 +95,6 @@ export const pluginDebugSessionRepo = new RedisPluginDebugSessionRepo(
 );
 
 const deps = {
-  localFileStorageRepo,
   pluginPKGFileResolver,
   urlFileFetcher,
   privateRemoteFileStorageRepo,

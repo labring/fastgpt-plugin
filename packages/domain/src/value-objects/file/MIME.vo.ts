@@ -144,13 +144,22 @@ export function detectMimeTypeFromContent(
     return 'text/html';
   }
 
-  const isProbablyText = buffer.subarray(0, Math.min(buffer.length, 512)).every((byte) => {
-    return byte === 0x09 || byte === 0x0a || byte === 0x0d || (byte >= 0x20 && byte <= 0x7e);
-  });
+  const isProbablyText =
+    buffer.length > 0 &&
+    buffer.subarray(0, Math.min(buffer.length, 512)).every((byte) => {
+      return byte === 0x09 || byte === 0x0a || byte === 0x0d || (byte >= 0x20 && byte <= 0x7e);
+    });
 
   if (isProbablyText) {
-    return 'text/plain';
+    return fallback !== FALLBACK_CONTENT_TYPE ? fallback : 'text/plain';
   }
 
   return fallback;
+}
+
+export function detectFileMimeType(buffer: Buffer, fileName?: string): MIMEType {
+  const fallback = fileName
+    ? (getMimeTypeFromFilename(fileName) ?? FALLBACK_CONTENT_TYPE)
+    : FALLBACK_CONTENT_TYPE;
+  return detectMimeTypeFromContent(buffer, fallback);
 }

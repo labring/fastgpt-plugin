@@ -6,8 +6,8 @@ const models: ProviderConfigType = {
     {
       type: ModelTypeEnum.llm,
       model: 'deepseek-flash',
-      maxContext: 1000000,
-      maxTokens: 384000,
+      maxContext: 1048576,
+      maxTokens: 393216,
       quoteMaxToken: 960000,
       maxTemperature: 1,
       responseFormatList: ['text', 'json_object'],
@@ -35,8 +35,8 @@ const models: ProviderConfigType = {
     {
       type: ModelTypeEnum.llm,
       model: 'deepseek-v4-pro',
-      maxContext: 1000000,
-      maxTokens: 384000,
+      maxContext: 1048576,
+      maxTokens: 393216,
       quoteMaxToken: 960000,
       maxTemperature: 1,
       responseFormatList: ['text', 'json_object'],

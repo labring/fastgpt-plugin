@@ -12,5 +12,5 @@ catalog:
   "@fastgpt-sdk/storage": ^0.9.1
   "openai": "^7.56.0"
   "typescript": "^5.9.3"
-  "zod": "^4"
+  "zod": "^4.6.7"
   "tsdown": "^0.21.10"

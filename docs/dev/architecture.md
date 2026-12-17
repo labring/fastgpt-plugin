@@ -206,7 +206,7 @@ For plugin installation:
 1. `apps/server/src/routes/plugin.route.ts` receives the request and validates DTOs.
 2. The route creates `makePluginInstallUC`.
 3. The use case downloads the plugin package through `URLFileFetcherPort`.
-4. The use case saves the temporary file through `LocalFileStoragePort`.
+4. The use case reads the stream into an in-memory `FileObject` via `createMemoryFileObjectFromStream`.
 5. The use case parses the `.pkg` or plugin packages inside a zip through `PluginPKGFilePort`.
 6. The use case writes plugin metadata and files through `PluginRepoPort`.
 7. If the plugin type is runnable (`tool` or `moderation`), the use case registers it with `PluginRuntimeManagerPort`.
