@@ -1,6 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { RegisteredError } from '@domain/value-objects/error.vo';
+import { ErrorCode } from '@infrastructure/errors/error.registry';
+
 import { InMemoryPluginDebugSessionRepo, RedisPluginDebugSessionRepo } from './debug-session.repo';
+
+async function expectDebugKeyError(
+  promise: Promise<unknown>,
+  code: string,
+  message: string
+): Promise<void> {
+  await expect(promise).rejects.toSatisfy(
+    (err: unknown) =>
+      err instanceof RegisteredError &&
+      err.code === code &&
+      err.httpStatus === 404 &&
+      err.severity === 'expected' &&
+      err.message === message
+  );
+}
 
 describe('InMemoryPluginDebugSessionRepo', () => {
   it('enables one tmbId scoped debug channel and reuses its connection key', async () => {
@@ -54,7 +72,9 @@ describe('InMemoryPluginDebugSessionRepo', () => {
 
     expect(second.connectionKey).not.toBe(first.connectionKey);
     expect(second.session.keyId).not.toBe(first.session.keyId);
-    await expect(repo.exchangeConnectionKey(first.connectionKey!, 2_001)).rejects.toThrow(
+    await expectDebugKeyError(
+      repo.exchangeConnectionKey(first.connectionKey!, 2_001),
+      ErrorCode.pluginDebugConnectionKeyNotFound,
       'Debug connection key not found'
     );
     await expect(repo.exchangeConnectionKey(second.connectionKey!, 2_001)).resolves.toMatchObject({
@@ -75,7 +95,9 @@ describe('InMemoryPluginDebugSessionRepo', () => {
       enabled: true,
       status: 'disconnected'
     });
-    await expect(repo.exchangeConnectionKey(created.connectionKey!, 2_001)).rejects.toThrow(
+    await expectDebugKeyError(
+      repo.exchangeConnectionKey(created.connectionKey!, 2_001),
+      ErrorCode.pluginDebugConnectionKeyDisabled,
       'Debug connection key disabled'
     );
 
@@ -137,7 +159,9 @@ describe('RedisPluginDebugSessionRepo', () => {
 
     redis.store.set(`plugin-debug:sessions:by-connection-key:${created.session.connectionKeyHash}`, 'tmb-1');
 
-    await expect(repo.exchangeConnectionKey(created.connectionKey!, 2_001)).rejects.toThrow(
+    await expectDebugKeyError(
+      repo.exchangeConnectionKey(created.connectionKey!, 2_001),
+      ErrorCode.pluginDebugConnectionKeyDisabled,
       'Debug connection key disabled'
     );
     await expect(repo.exchangeConnectionKey(rotated.connectionKey!, 2_001)).resolves.toMatchObject({
@@ -159,7 +183,9 @@ describe('RedisPluginDebugSessionRepo', () => {
     expect(redis.store.has(`plugin-debug:sessions:by-connection-key:${created.session.connectionKeyHash}`)).toBe(
       true
     );
-    await expect(repo.exchangeConnectionKey(created.connectionKey!, 2_001)).rejects.toThrow(
+    await expectDebugKeyError(
+      repo.exchangeConnectionKey(created.connectionKey!, 2_001),
+      ErrorCode.pluginDebugConnectionKeyDisabled,
       'Debug connection key disabled'
     );
 
@@ -251,7 +277,9 @@ describe('RedisPluginDebugSessionRepo', () => {
     const created = await repo.create({ tmbId: 'tmb-1', now: 1_000 });
     const refreshed = await repo.refresh({ tmbId: 'tmb-1', now: 2_000 });
 
-    await expect(repo.exchangeConnectionKey(created.connectionKey!, 2_001)).rejects.toThrow(
+    await expectDebugKeyError(
+      repo.exchangeConnectionKey(created.connectionKey!, 2_001),
+      ErrorCode.pluginDebugConnectionKeyNotFound,
       'Debug connection key not found'
     );
     await expect(repo.exchangeConnectionKey(refreshed.connectionKey!, 2_001)).resolves.toMatchObject({

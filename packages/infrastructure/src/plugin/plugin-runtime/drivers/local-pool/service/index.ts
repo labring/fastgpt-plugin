@@ -185,8 +185,8 @@ export class PluginService {
     return this.stats.toMetrics(this.fleet.getStats(), this.queue.length, this.config);
   }
 
-  getRecentOutcomeStats(now = Date.now()): RecentOutcomeStats {
-    return this.stats.getRecentOutcomeStats(now);
+  getRecentOutcomeStats(): RecentOutcomeStats {
+    return this.stats.getRecentOutcomeStats();
   }
 
   async updateConfig(partial: Partial<ServiceConfig>): Promise<void> {
@@ -470,11 +470,7 @@ export class PluginService {
     this.callbacks.onRequestCompleted?.({ requestId: request.requestId, duration });
   }
 
-  private recordPreRequestFailure(
-    error: unknown,
-    invocationId?: string,
-    failureKind: RuntimeFailureKind = getRuntimeFailureKind(error)
-  ): void {
+  private recordFailureMetrics(failureKind: RuntimeFailureKind): void {
     if (failureKind !== 'request_aborted') {
       this.stats.recordFailed();
     }
@@ -482,6 +478,14 @@ export class PluginService {
       ...this.getRuntimeMetricAttributes(),
       failureKind
     });
+  }
+
+  private recordPreRequestFailure(
+    error: unknown,
+    invocationId?: string,
+    failureKind: RuntimeFailureKind = getRuntimeFailureKind(error)
+  ): void {
+    this.recordFailureMetrics(failureKind);
     this.cleanupInvokeSession(invocationId);
   }
 
@@ -490,13 +494,7 @@ export class PluginService {
     error: unknown,
     failureKind: RuntimeFailureKind = getRuntimeFailureKind(error)
   ): void {
-    if (failureKind !== 'request_aborted') {
-      this.stats.recordFailed();
-    }
-    getRuntimeMetrics().recordInvocationFailed({
-      ...this.getRuntimeMetricAttributes(),
-      failureKind
-    });
+    this.recordFailureMetrics(failureKind);
     this.callbacks.onRequestFailed?.({ requestId: request.requestId, error, failureKind });
   }
 

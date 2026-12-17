@@ -18,14 +18,6 @@ export function toUsecaseErrorLog(
 }
 
 /**
- * Determine whether a usecase failure is an expected 4xx client/business failure
- * (e.g. missing plugin 404) rather than an internal system error.
- */
-export function isExpectedClientFailure(failure: ResultFailure): boolean {
-  return isExpectedClientErrorChain(failure.error, failure.code);
-}
-
-/**
  * Log a pre-built usecase error payload at `warn` for expected 4xx failures and `error` otherwise.
  */
 export function logUsecaseErrorEntry(
@@ -34,7 +26,11 @@ export function logUsecaseErrorEntry(
   failure: unknown,
   payload: Record<string, unknown>
 ): void {
-  if (isResultFailure(failure) && isExpectedClientFailure(failure)) {
+  const isExpectedClientFailure = isResultFailure(failure)
+    ? isExpectedClientErrorChain(failure.error, failure.code)
+    : isExpectedClientErrorChain(failure);
+
+  if (isExpectedClientFailure) {
     logger.warn(message, payload);
     return;
   }

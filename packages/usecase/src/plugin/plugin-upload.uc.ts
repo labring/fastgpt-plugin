@@ -13,7 +13,7 @@ import {
   type PluginUniqueIdType
 } from '@domain/value-objects/plugin.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import { toUsecaseErrorLog } from '@usecase/log-error';
+import { logUsecaseError, toUsecaseErrorLog } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 import { forEachPkgFile } from './plugin-pkg-files';
@@ -208,7 +208,7 @@ export const makePluginUploadUC =
         ...nonSystemSourceArgs(source)
       );
       if (pendingErr) {
-        logger.error('Plugin Upload Pending List Error', toUsecaseErrorLog(pendingErr));
+        logUsecaseError(logger, 'Plugin Upload Pending List Error', pendingErr);
         return failureResult(
           { en: 'Failed to get pending plugin ids', 'zh-CN': '获取待确认插件列表失败' },
           pendingErr

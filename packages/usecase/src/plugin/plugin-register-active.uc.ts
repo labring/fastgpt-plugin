@@ -4,7 +4,12 @@ import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runti
 import { normalizeToError, serializeError } from '@domain/value-objects/error.vo';
 import { PluginUniqueIdSchema, type PluginUniqueIdType } from '@domain/value-objects/plugin.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import { isResultFailure, toUsecaseErrorLog } from '@usecase/log-error';
+import {
+  isResultFailure,
+  logUsecaseError,
+  logUsecaseErrorEntry,
+  toUsecaseErrorLog
+} from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 export type PluginRegisterActiveUCDeps = {
@@ -59,7 +64,7 @@ export const makePluginRegisterActiveUC =
     const [plugins, listErr] = await deps.pluginRepo.listActive();
 
     if (listErr) {
-      deps.logger.error('Plugin Register Active List Error', toUsecaseErrorLog(listErr));
+      logUsecaseError(deps.logger, 'Plugin Register Active List Error', listErr);
       return failureResult(
         {
           en: 'Failed to get active plugins',
@@ -96,7 +101,7 @@ export const makePluginRegisterActiveUC =
 
     if (failures.length > 0) {
       for (const failure of failures) {
-        deps.logger.error('Plugin Register Active One Error', {
+        logUsecaseErrorEntry(deps.logger, 'Plugin Register Active One Error', failure.error, {
           uniqueId: failure.uniqueId,
           error: toRegisterFailureLog(failure.error)
         });

@@ -55,6 +55,7 @@ function createTestApp() {
   app.get('/ok', (c) => c.json({ ok: true }, 200));
   app.get('/not-found', (c) => c.json({ error: 'missing' }, 404));
   app.get('/bad-request', (c) => c.json({ error: 'bad' }, 400));
+  app.get('/client-closed', () => new Response(null, { status: 499 }));
   app.get('/unauthorized', (c) => c.json({ error: 'unauth' }, 401));
   app.get('/forbidden', (c) => c.json({ error: 'forbidden' }, 403));
   app.get('/rate-limited', (c) => c.json({ error: 'slow down' }, 429));
@@ -67,15 +68,17 @@ describe('loggerHonoMiddleware', () => {
     vi.clearAllMocks();
   });
 
-  it('logs info without warn for routine 400 and 404 responses', async () => {
+  it('logs info without warn for routine 400, 404, and 499 responses', async () => {
     const app = createTestApp();
 
     const res404 = await app.request('/not-found');
     const res400 = await app.request('/bad-request');
+    const res499 = await app.request('/client-closed');
 
     expect(res404.status).toBe(404);
     expect(res400.status).toBe(400);
-    expect(loggerMock.resLogger.info).toHaveBeenCalledTimes(2);
+    expect(res499.status).toBe(499);
+    expect(loggerMock.resLogger.info).toHaveBeenCalledTimes(3);
     expect(loggerMock.resLogger.warn).not.toHaveBeenCalled();
     expect(loggerMock.resLogger.error).not.toHaveBeenCalled();
   });

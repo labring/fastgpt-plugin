@@ -23,7 +23,8 @@ export class ServiceStats {
     this.totalRequests++;
   }
 
-  recordCompleted(duration: number, now = Date.now()): void {
+  recordCompleted(duration: number): void {
+    const now = Date.now();
     this.completedRequests++;
     this.responseTimes.push(duration);
     // 只保留最近样本，避免长生命周期服务的指标数组无限增长。
@@ -34,7 +35,8 @@ export class ServiceStats {
     this.pruneOutcomes(now);
   }
 
-  recordFailed(now = Date.now()): void {
+  recordFailed(): void {
+    const now = Date.now();
     this.recentOutcomes.push({ at: now, failed: true });
     this.pruneOutcomes(now);
   }
@@ -43,8 +45,8 @@ export class ServiceStats {
     this.crashCount++;
   }
 
-  getRecentOutcomeStats(now = Date.now()): RecentOutcomeStats {
-    this.pruneOutcomes(now);
+  getRecentOutcomeStats(): RecentOutcomeStats {
+    this.pruneOutcomes(Date.now());
     const total = this.recentOutcomes.length;
     if (total === 0) {
       return { total: 0, failed: 0, errorRate: 0 };
@@ -58,14 +60,9 @@ export class ServiceStats {
     };
   }
 
-  toMetrics(
-    pods: PodStats,
-    queueLength: number,
-    config: ServiceConfig,
-    now = Date.now()
-  ): ServiceMetrics {
+  toMetrics(pods: PodStats, queueLength: number, config: ServiceConfig): ServiceMetrics {
     const responseTime = this.getResponseTimeStats();
-    const { errorRate } = this.getRecentOutcomeStats(now);
+    const { errorRate } = this.getRecentOutcomeStats();
 
     return {
       pods,

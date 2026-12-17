@@ -101,16 +101,18 @@ export function createError(code: string, options: CreateErrorOptions = {}): Reg
   return new RegisteredError(definition, options);
 }
 
+function isExpectedClientStatus(
+  httpStatus: number = 500,
+  severity: ErrorSeverity = 'expected'
+): boolean {
+  return httpStatus >= 400 && httpStatus < 500 && severity === 'expected';
+}
+
 /**
  * Return true when an error is an expected 4xx client/business failure rather than a system fault.
  */
 export function isExpectedClientError(error: unknown): error is RegisteredError {
-  return (
-    error instanceof RegisteredError &&
-    error.httpStatus >= 400 &&
-    error.httpStatus < 500 &&
-    error.severity === 'expected'
-  );
+  return error instanceof RegisteredError && isExpectedClientStatus(error.httpStatus, error.severity);
 }
 
 /**
@@ -125,9 +127,7 @@ export function isExpectedClientErrorChain(error: unknown, fallbackCode?: string
   if (fallbackCode) {
     const def = getErrorDefinition(fallbackCode);
     if (def) {
-      const httpStatus = def.httpStatus ?? 500;
-      const severity = def.severity ?? 'expected';
-      return httpStatus >= 400 && httpStatus < 500 && severity === 'expected';
+      return isExpectedClientStatus(def.httpStatus, def.severity);
     }
   }
 

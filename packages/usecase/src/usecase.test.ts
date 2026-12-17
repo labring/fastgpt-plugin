@@ -2261,6 +2261,35 @@ describe('makePluginConfirmUC', () => {
       ]
     });
   });
+
+  it('logs expected 4xx runtime registration failures at warn level instead of error', async () => {
+    const appLogger = logger();
+    const deps = makeDeps({
+      logger: appLogger,
+      pluginRuntimeManager: baseRuntimeManager({
+        register: vi
+          .fn()
+          .mockResolvedValue(failureResult(createError(TEST_NOT_FOUND_ERROR_CODE)))
+      })
+    });
+
+    const [result, err] = await makePluginConfirmUC(deps)({ uniqueIds: [uniqueId] });
+
+    expect(err).toBeNull();
+    expect(result?.failed).toHaveLength(1);
+    expect(appLogger.warn).toHaveBeenCalledWith(
+      'Plugin Confirm Register Runtime Error',
+      expect.objectContaining({
+        uniqueId,
+        error: expect.objectContaining({ code: TEST_NOT_FOUND_ERROR_CODE })
+      })
+    );
+    expect(appLogger.warn).toHaveBeenCalledWith(
+      'Plugin Confirm Error',
+      expect.objectContaining({ uniqueId })
+    );
+    expect(appLogger.error).not.toHaveBeenCalled();
+  });
 });
 
 describe('makePluginRegisterActiveUC', () => {
@@ -2399,6 +2428,34 @@ describe('makePluginRegisterActiveUC', () => {
     expect(result).toBe('ok');
     expect(register).toHaveBeenCalledTimes(2);
     expect(maxActiveRegistrations).toBe(1);
+  });
+
+  it('logs expected 4xx registration failures at warn level instead of error', async () => {
+    const appLogger = logger();
+    const deps = {
+      pluginRepo: basePluginRepo({
+        listActive: vi.fn().mockResolvedValue(successResult([plugin()]))
+      }),
+      pluginRuntimeManager: baseRuntimeManager({
+        register: vi
+          .fn()
+          .mockResolvedValue(failureResult(createError(TEST_NOT_FOUND_ERROR_CODE)))
+      }),
+      logger: appLogger
+    };
+
+    const [result, err] = await makePluginRegisterActiveUC(deps)();
+
+    expect(result).toBeNull();
+    expect(err?.reason.en).toBe('Failed to register active plugin');
+    expect(appLogger.warn).toHaveBeenCalledWith(
+      'Plugin Register Active One Error',
+      expect.objectContaining({
+        uniqueId,
+        error: expect.objectContaining({ code: TEST_NOT_FOUND_ERROR_CODE })
+      })
+    );
+    expect(appLogger.error).not.toHaveBeenCalled();
   });
 });
 

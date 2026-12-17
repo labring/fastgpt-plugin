@@ -61,7 +61,7 @@ export const disableAndUnregisterReplacedPlugins = async (deps: {
       },
       disableErr
     )[1]!;
-    deps.logger.error('Plugin Replace Active Disable Error', {
+    logUsecaseErrorEntry(deps.logger, 'Plugin Replace Active Disable Error', failure, {
       replacedPluginIds,
       error: toUsecaseErrorLog(failure)
     });
@@ -98,12 +98,17 @@ export const disableAndUnregisterReplacedPlugins = async (deps: {
             );
           }
         } catch (error) {
-          deps.logger.error('Failed to unregister replaced plugin runtime', {
-            pluginId: uniqueId.pluginId,
-            version: uniqueId.version,
-            etag: uniqueId.etag,
-            error
-          });
+          logUsecaseErrorEntry(
+            deps.logger,
+            'Failed to unregister replaced plugin runtime',
+            error,
+            {
+              pluginId: uniqueId.pluginId,
+              version: uniqueId.version,
+              etag: uniqueId.etag,
+              error
+            }
+          );
         }
       })
   );
@@ -125,7 +130,7 @@ export const rollbackFailedPluginActivation = async (
   const { logMessage, ...rollbackInput } = input;
   const [, rollbackErr] = await deps.pluginRepo.rollbackPluginActivation(rollbackInput);
   if (rollbackErr) {
-    deps.logger.error(logMessage, {
+    logUsecaseErrorEntry(deps.logger, logMessage, rollbackErr, {
       uniqueId: rollbackInput.uniqueId,
       error: toUsecaseErrorLog(rollbackErr)
     });

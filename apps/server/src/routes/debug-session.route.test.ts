@@ -181,7 +181,16 @@ describe('debug session route', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('returns 404 without logging an error when connection key is not found', async () => {
+  it.each([
+    {
+      label: 'not found',
+      code: ErrorCode.pluginDebugConnectionKeyNotFound
+    },
+    {
+      label: 'disabled',
+      code: ErrorCode.pluginDebugConnectionKeyDisabled
+    }
+  ])('returns 404 without logging an error when connection key is $label', async ({ code }) => {
     const pluginLogger = getLogger(mod.plugin);
     const warnSpy = vi.spyOn(pluginLogger, 'warn');
     const errorSpy = vi.spyOn(pluginLogger, 'error');
@@ -193,7 +202,7 @@ describe('debug session route', () => {
       jwtSecret: 'test-secret',
       pluginDebugSessionRepo: {
         exchangeConnectionKey: vi.fn(async () => {
-          throw createError(ErrorCode.pluginDebugConnectionKeyNotFound);
+          throw createError(code);
         })
       } as never,
       pluginRepo: {
@@ -213,7 +222,7 @@ describe('debug session route', () => {
     const payload = await response.json();
 
     expect(response.status).toBe(404);
-    expect(payload.error.code).toBe(ErrorCode.pluginDebugConnectionKeyNotFound);
+    expect(payload.error.code).toBe(code);
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining('Exchange debug channel connection key failed'),
       expect.objectContaining({ error: expect.any(Error) })

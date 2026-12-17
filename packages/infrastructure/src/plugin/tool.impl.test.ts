@@ -78,6 +78,41 @@ describe('ToolManager.detail', () => {
     });
   });
 
+  it('propagates pluginRuntimePluginNotFound while preserving outer tool detail reason', async () => {
+    const toolManager = createToolManager();
+    const missingErr = createError(ErrorCode.pluginRuntimePluginNotFound);
+    listVersions.mockResolvedValue(successResult([]));
+    getPluginByUserPluginId.mockResolvedValue(failureResult(missingErr));
+
+    const [result, err] = await toolManager.detail({
+      pluginId: 'missingTool',
+      source: 'system'
+    });
+
+    expect(result).toBeNull();
+    expect(err?.code).toBe(ErrorCode.pluginRuntimePluginNotFound);
+    expect(err?.reason).toEqual({
+      en: 'Failed to get tool detail',
+      'zh-CN': '获取工具详情失败'
+    });
+    expect(err?.error.cause).toBe(missingErr);
+  });
+
+  it('keeps unexpected tool detail lookup errors non-4xx', async () => {
+    const toolManager = createToolManager();
+    listVersions.mockResolvedValue(successResult([]));
+    getPluginByUserPluginId.mockResolvedValue(failureResult(new Error('mongo timeout')));
+
+    const [result, err] = await toolManager.detail({
+      pluginId: 'getTime',
+      source: 'system'
+    });
+
+    expect(result).toBeNull();
+    expect(err?.code).toBeUndefined();
+    expect(err?.reason.en).toBe('Failed to get tool detail');
+  });
+
   it('falls back to latest version when requested version is missing and fallbackLatestVersion is enabled', async () => {
     const toolManager = createToolManager();
     listVersions.mockResolvedValue(

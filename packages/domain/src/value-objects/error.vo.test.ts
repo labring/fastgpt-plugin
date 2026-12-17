@@ -6,6 +6,8 @@ import {
   deserializeError,
   getErrorDefinition,
   getErrorReason,
+  isExpectedClientError,
+  isExpectedClientErrorChain,
   RegisteredError,
   registerErrors,
   serializeError,
@@ -15,7 +17,9 @@ import {
 const ErrorCode = {
   pluginRuntimeConfigLoadFailed: 'test.error.runtime_config_load_failed',
   pluginInvokeTimeout: 'test.error.invoke_timeout',
-  internalServerError: 'test.error.internal_server_error'
+  internalServerError: 'test.error.internal_server_error',
+  notFoundExpected: 'test.error.not_found_expected',
+  badRequestUnexpected: 'test.error.bad_request_unexpected'
 } as const;
 
 if (!getErrorDefinition(ErrorCode.pluginRuntimeConfigLoadFailed)) {
@@ -37,6 +41,20 @@ if (!getErrorDefinition(ErrorCode.pluginRuntimeConfigLoadFailed)) {
       reason: { en: 'Internal Server Error', 'zh-CN': '服务器内部错误' },
       httpStatus: 500,
       visibility: 'internal',
+      severity: 'unexpected'
+    },
+    {
+      code: ErrorCode.notFoundExpected,
+      message: 'Resource not found',
+      reason: { en: 'Resource not found', 'zh-CN': '资源未找到' },
+      httpStatus: 404,
+      severity: 'expected'
+    },
+    {
+      code: ErrorCode.badRequestUnexpected,
+      message: 'Unexpected bad request',
+      reason: { en: 'Unexpected bad request', 'zh-CN': '非预期请求错误' },
+      httpStatus: 400,
       severity: 'unexpected'
     }
   ]);
@@ -145,5 +163,60 @@ describe('RegisteredError', () => {
       message: reason.en,
       reason
     });
+  });
+
+  it('classifies expected 4xx registered errors with isExpectedClientError', () => {
+    expect(isExpectedClientError(createError(ErrorCode.notFoundExpected))).toBe(true);
+    expect(isExpectedClientError(createError(ErrorCode.badRequestUnexpected))).toBe(false);
+    expect(isExpectedClientError(createError(ErrorCode.pluginInvokeTimeout))).toBe(false);
+    expect(isExpectedClientError(createError(ErrorCode.internalServerError))).toBe(false);
+    expect(isExpectedClientError(createError(ErrorCode.pluginRuntimeConfigLoadFailed))).toBe(false);
+    expect(isExpectedClientError(new Error('plain error'))).toBe(false);
+    expect(isExpectedClientError('not an error')).toBe(false);
+    expect(isExpectedClientError(null)).toBe(false);
+  });
+
+  it('inspects cause chains, cycle guards, depth caps, and fallback codes in isExpectedClientErrorChain', () => {
+    const expected404 = createError(ErrorCode.notFoundExpected);
+    const timeout504 = createError(ErrorCode.pluginInvokeTimeout);
+
+    // Walks plain wrapper errors to find the outermost RegisteredError
+    expect(isExpectedClientErrorChain(new Error('outer', { cause: expected404 }))).toBe(true);
+    expect(isExpectedClientErrorChain(new Error('outer', { cause: timeout504 }))).toBe(false);
+
+    // Outermost RegisteredError decides classification over deeper causes
+    expect(
+      isExpectedClientErrorChain(
+        createError(ErrorCode.pluginInvokeTimeout, { cause: expected404 })
+      )
+    ).toBe(false);
+    expect(
+      isExpectedClientErrorChain(
+        createError(ErrorCode.notFoundExpected, { cause: timeout504 })
+      )
+    ).toBe(true);
+
+    // Cycle guard terminates without infinite looping
+    const cyclic: Error & { cause?: unknown } = new Error('cyclic');
+    cyclic.cause = cyclic;
+    expect(isExpectedClientErrorChain(cyclic)).toBe(false);
+    expect(isExpectedClientErrorChain(cyclic, ErrorCode.notFoundExpected)).toBe(true);
+
+    // Depth cap stops after 5 hops
+    let deep: Error = expected404;
+    for (let i = 0; i < 5; i++) {
+      deep = new Error(`wrap-${i}`, { cause: deep });
+    }
+    expect(isExpectedClientErrorChain(deep)).toBe(true);
+    const tooDeep = new Error('wrap-6', { cause: deep });
+    expect(isExpectedClientErrorChain(tooDeep)).toBe(false);
+
+    // Fallback code classification when no RegisteredError exists in the chain
+    const plain = new Error('plain');
+    expect(isExpectedClientErrorChain(plain, ErrorCode.notFoundExpected)).toBe(true);
+    expect(isExpectedClientErrorChain(plain, ErrorCode.badRequestUnexpected)).toBe(false);
+    expect(isExpectedClientErrorChain(plain, ErrorCode.pluginInvokeTimeout)).toBe(false);
+    expect(isExpectedClientErrorChain(plain, ErrorCode.pluginRuntimeConfigLoadFailed)).toBe(false);
+    expect(isExpectedClientErrorChain(plain, 'unknown.code')).toBe(false);
   });
 });

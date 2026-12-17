@@ -223,4 +223,37 @@ describe('ModerationManager.detail', () => {
     expect(err?.code).toBe('plugin.runtime.plugin_not_found');
     expect(err?.reason.en).toBe('Requested plugin is not a moderation plugin');
   });
+
+  it('propagates pluginRuntimePluginNotFound while preserving outer moderation detail reason', async () => {
+    const missingErr = createError(ErrorCode.pluginRuntimePluginNotFound);
+    listVersions.mockResolvedValue(successResult([]));
+    getPluginByUserPluginId.mockResolvedValue(failureResult(missingErr));
+
+    const [result, err] = await createManager().detail({
+      pluginId: 'missingModeration',
+      source: 'system'
+    });
+
+    expect(result).toBeNull();
+    expect(err?.code).toBe(ErrorCode.pluginRuntimePluginNotFound);
+    expect(err?.reason).toEqual({
+      en: 'Failed to get moderation plugin detail',
+      'zh-CN': '获取审查插件详情失败'
+    });
+    expect(err?.error.cause).toBe(missingErr);
+  });
+
+  it('keeps unexpected moderation detail lookup errors non-4xx', async () => {
+    listVersions.mockResolvedValue(successResult([]));
+    getPluginByUserPluginId.mockResolvedValue(failureResult(new Error('mongo timeout')));
+
+    const [result, err] = await createManager().detail({
+      pluginId: 'moderation-a',
+      source: 'system'
+    });
+
+    expect(result).toBeNull();
+    expect(err?.code).toBeUndefined();
+    expect(err?.reason.en).toBe('Failed to get moderation plugin detail');
+  });
 });
