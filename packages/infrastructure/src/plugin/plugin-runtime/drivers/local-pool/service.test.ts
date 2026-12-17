@@ -1164,13 +1164,59 @@ describe('PluginService', () => {
       })
     ).rejects.toThrow('boom');
 
-    expect(service.getMetrics().errorRate).toBe(1);
-    expect(service.getRecentOutcomeStats()).toEqual({ total: 1, failed: 1, errorRate: 1 });
+    expect(service.getMetrics()).toMatchObject({
+      errorRate: 1,
+      recentSampleCount: 1
+    });
 
     vi.advanceTimersByTime(5 * 60_000 + 1);
 
-    expect(service.getMetrics().errorRate).toBe(0);
-    expect(service.getRecentOutcomeStats()).toEqual({ total: 0, failed: 0, errorRate: 0 });
+    expect(service.getMetrics()).toMatchObject({
+      errorRate: 0,
+      recentSampleCount: 0
+    });
+    await service.destroy();
+  });
+
+  it('caps the errorRate sliding window at 200 recent outcomes so older failures are evicted', async () => {
+    const service = createService(
+      makeConfig({ minPods: 1, maxPods: 1, maxRequestsPerPod: 500 })
+    );
+    for (let i = 0; i < 10; i++) {
+      podMock.invokeHandlers.push(() => Promise.reject(new Error(`fail-${i}`)));
+    }
+
+    await service.initialize();
+
+    for (let i = 0; i < 10; i++) {
+      await expect(
+        service.invoke({
+          eventName: 'run',
+          payload: {},
+          returnStream: false
+        })
+      ).rejects.toThrow(`fail-${i}`);
+    }
+
+    expect(service.getMetrics()).toMatchObject({
+      errorRate: 1,
+      recentSampleCount: 10
+    });
+
+    for (let i = 0; i < 200; i++) {
+      await expect(
+        service.invoke({
+          eventName: 'run',
+          payload: { ok: i },
+          returnStream: false
+        })
+      ).resolves.toEqual({ ok: i });
+    }
+
+    expect(service.getMetrics()).toMatchObject({
+      errorRate: 0,
+      recentSampleCount: 200
+    });
     await service.destroy();
   });
 });

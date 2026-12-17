@@ -54,6 +54,7 @@ type RegisterOptions = Partial<LocalPoolPluginConfigType> & {
 };
 
 const MIN_HEALTH_CHECK_ERROR_RATE_SAMPLES = 10;
+const HEALTH_CHECK_ERROR_RATE_THRESHOLD = 0.5;
 
 // ============ PluginManager ============
 
@@ -599,28 +600,26 @@ export class LocalPoolPluginRuntimeManager
           this.logger.warn('Plugin unhealthy: no available pods', { pluginId: id });
         }
 
-        const outcomeStats = service.getRecentOutcomeStats();
-        const hasHighErrorRate =
-          outcomeStats.total >= MIN_HEALTH_CHECK_ERROR_RATE_SAMPLES &&
-          outcomeStats.errorRate > 0.5;
+        const sampleCount = m.recentSampleCount ?? m.totalRequests;
+        const isErrorRateHigh = m.errorRate > HEALTH_CHECK_ERROR_RATE_THRESHOLD;
 
-        if (hasHighErrorRate) {
+        if (sampleCount >= MIN_HEALTH_CHECK_ERROR_RATE_SAMPLES && isErrorRateHigh) {
           if (!this.unhealthyErrorRatePlugins.has(id)) {
             this.unhealthyErrorRatePlugins.add(id);
             this.logger.warn('Plugin unhealthy: error rate too high', {
               pluginId: id,
-              errorRate: outcomeStats.errorRate,
-              sampleCount: outcomeStats.total
+              errorRate: m.errorRate,
+              sampleCount
             });
           }
         } else if (
-          (outcomeStats.total === 0 || outcomeStats.errorRate <= 0.5) &&
+          (sampleCount === 0 || !isErrorRateHigh) &&
           this.unhealthyErrorRatePlugins.delete(id)
         ) {
           this.logger.info('Plugin recovered: error rate normal', {
             pluginId: id,
-            errorRate: outcomeStats.errorRate,
-            sampleCount: outcomeStats.total
+            errorRate: m.errorRate,
+            sampleCount
           });
         }
       }

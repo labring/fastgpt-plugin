@@ -6,7 +6,7 @@ import type {
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
 import { PluginUniqueIdSchema, type PluginUniqueIdType } from '@domain/value-objects/plugin.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import { logUsecaseErrorEntry, toUsecaseErrorLog } from '@usecase/log-error';
+import { logUsecaseNestedError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 export const listReplacedActivePlugins = async (
@@ -61,9 +61,8 @@ export const disableAndUnregisterReplacedPlugins = async (deps: {
       },
       disableErr
     )[1]!;
-    logUsecaseErrorEntry(deps.logger, 'Plugin Replace Active Disable Error', failure, {
-      replacedPluginIds,
-      error: toUsecaseErrorLog(failure)
+    logUsecaseNestedError(deps.logger, 'Plugin Replace Active Disable Error', failure, {
+      replacedPluginIds
     });
     return [null, failure];
   }
@@ -80,33 +79,25 @@ export const disableAndUnregisterReplacedPlugins = async (deps: {
         disabledKeys.has(`${uniqueId.pluginId}:${uniqueId.version}:${uniqueId.etag}`)
       )
       .map(async (uniqueId) => {
+        let unregisterErr: unknown;
+
         try {
-          const [, unregisterErr] = await deps.pluginRuntimeManager.unregister(uniqueId, {
+          [, unregisterErr] = await deps.pluginRuntimeManager.unregister(uniqueId, {
             replacementUniqueId: deps.replacementUniqueId
           });
-          if (unregisterErr) {
-            logUsecaseErrorEntry(
-              deps.logger,
-              'Failed to unregister replaced plugin runtime',
-              unregisterErr,
-              {
-                pluginId: uniqueId.pluginId,
-                version: uniqueId.version,
-                etag: uniqueId.etag,
-                error: toUsecaseErrorLog(unregisterErr)
-              }
-            );
-          }
         } catch (error) {
-          logUsecaseErrorEntry(
+          unregisterErr = error;
+        }
+
+        if (unregisterErr) {
+          logUsecaseNestedError(
             deps.logger,
             'Failed to unregister replaced plugin runtime',
-            error,
+            unregisterErr,
             {
               pluginId: uniqueId.pluginId,
               version: uniqueId.version,
-              etag: uniqueId.etag,
-              error
+              etag: uniqueId.etag
             }
           );
         }
@@ -130,9 +121,8 @@ export const rollbackFailedPluginActivation = async (
   const { logMessage, ...rollbackInput } = input;
   const [, rollbackErr] = await deps.pluginRepo.rollbackPluginActivation(rollbackInput);
   if (rollbackErr) {
-    logUsecaseErrorEntry(deps.logger, logMessage, rollbackErr, {
-      uniqueId: rollbackInput.uniqueId,
-      error: toUsecaseErrorLog(rollbackErr)
+    logUsecaseNestedError(deps.logger, logMessage, rollbackErr, {
+      uniqueId: rollbackInput.uniqueId
     });
   }
 };

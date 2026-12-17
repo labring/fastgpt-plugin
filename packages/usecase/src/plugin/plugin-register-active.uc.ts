@@ -7,7 +7,7 @@ import { failureResult, type Result, successResult } from '@domain/value-objects
 import {
   isResultFailure,
   logUsecaseError,
-  logUsecaseErrorEntry,
+  logUsecaseNestedError,
   toUsecaseErrorLog
 } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
@@ -101,9 +101,8 @@ export const makePluginRegisterActiveUC =
 
     if (failures.length > 0) {
       for (const failure of failures) {
-        logUsecaseErrorEntry(deps.logger, 'Plugin Register Active One Error', failure.error, {
-          uniqueId: failure.uniqueId,
-          error: toRegisterFailureLog(failure.error)
+        logUsecaseNestedError(deps.logger, 'Plugin Register Active One Error', failure.error, {
+          uniqueId: failure.uniqueId
         });
       }
 

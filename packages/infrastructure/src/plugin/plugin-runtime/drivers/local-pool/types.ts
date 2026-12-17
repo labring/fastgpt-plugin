@@ -105,6 +105,7 @@ export interface ServiceMetrics {
   responseTime: ResponseTimeStats;
   rps: number;
   errorRate: number;
+  recentSampleCount?: number;
   crashCount: number;
   totalRequests: number;
   minPods?: number;

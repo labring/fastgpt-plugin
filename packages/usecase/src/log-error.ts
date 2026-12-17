@@ -17,10 +17,7 @@ export function toUsecaseErrorLog(
   }) as Record<string, unknown>;
 }
 
-/**
- * Log a pre-built usecase error payload at `warn` for expected 4xx failures and `error` otherwise.
- */
-export function logUsecaseErrorEntry(
+function logWithExpectedSeverity(
   logger: UsecaseLogger,
   message: string,
   failure: unknown,
@@ -39,6 +36,21 @@ export function logUsecaseErrorEntry(
 }
 
 /**
+ * Log a failure nested under `context.error` at `warn` for expected 4xx failures and `error` otherwise.
+ */
+export function logUsecaseNestedError(
+  logger: UsecaseLogger,
+  message: string,
+  failure: unknown,
+  context: Record<string, unknown> = {}
+): void {
+  logWithExpectedSeverity(logger, message, failure, {
+    ...context,
+    error: isResultFailure(failure) ? toUsecaseErrorLog(failure) : failure
+  });
+}
+
+/**
  * Log usecase failures at `warn` for expected 4xx client errors and `error` for system failures.
  */
 export function logUsecaseError(
@@ -47,7 +59,7 @@ export function logUsecaseError(
   failure: ResultFailure,
   context: Record<string, unknown> = {}
 ): void {
-  logUsecaseErrorEntry(logger, message, failure, toUsecaseErrorLog(failure, context));
+  logWithExpectedSeverity(logger, message, failure, toUsecaseErrorLog(failure, context));
 }
 
 export function isResultFailure(value: unknown): value is ResultFailure {

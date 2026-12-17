@@ -20,7 +20,7 @@ import { LocalPoolServiceConfigSchema } from '../types';
 import { PodFleet } from './pod-fleet';
 import { createServiceRequest, isQueueFullError } from './request';
 import { RequestQueue } from './request-queue';
-import { type RecentOutcomeStats, ServiceStats } from './stats';
+import { ServiceStats } from './stats';
 import type { ServiceRequest } from './types';
 
 export class PluginService {
@@ -183,10 +183,6 @@ export class PluginService {
 
   getMetrics(): ServiceMetrics {
     return this.stats.toMetrics(this.fleet.getStats(), this.queue.length, this.config);
-  }
-
-  getRecentOutcomeStats(): RecentOutcomeStats {
-    return this.stats.getRecentOutcomeStats();
   }
 
   async updateConfig(partial: Partial<ServiceConfig>): Promise<void> {

@@ -11,7 +11,7 @@ import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runti
 import type { I18nStringType } from '@domain/value-objects/i18n-string.vo';
 import type { PluginSourceType, PluginUniqueIdType } from '@domain/value-objects/plugin.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import { logUsecaseErrorEntry, toUsecaseErrorLog } from '@usecase/log-error';
+import { logUsecaseNestedError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 import {
@@ -60,14 +60,11 @@ export const makePluginConfirmUC =
       );
 
       if (replacedErr) {
-        logUsecaseErrorEntry(
+        logUsecaseNestedError(
           deps.logger,
           'Plugin Confirm Replaced Active List Error',
           replacedErr,
-          {
-            uniqueId,
-            error: toUsecaseErrorLog(replacedErr)
-          }
+          { uniqueId }
         );
         return failureResult(
           {
@@ -88,10 +85,7 @@ export const makePluginConfirmUC =
       const [plugin, err] = await deps.pluginRepo.confirmPlugin(uniqueId, source, ...(restore ? [true] as const : []));
 
       if (err) {
-        logUsecaseErrorEntry(deps.logger, 'Plugin Confirm One Error', err, {
-          uniqueId,
-          error: toUsecaseErrorLog(err)
-        });
+        logUsecaseNestedError(deps.logger, 'Plugin Confirm One Error', err, { uniqueId });
         return failureResult(
           {
             en: 'Failed to confirm plugin',
@@ -117,14 +111,11 @@ export const makePluginConfirmUC =
               ...(restore ? { rollbackStatus: 'disabled' as const } : {}),
               logMessage: 'Plugin Confirm Rollback Error'
             });
-            logUsecaseErrorEntry(
+            logUsecaseNestedError(
               deps.logger,
               'Plugin Confirm Register Runtime Error',
               registerErr,
-              {
-                uniqueId,
-                error: toUsecaseErrorLog(registerErr)
-              }
+              { uniqueId }
             );
             return failureResult(
               {
@@ -143,9 +134,8 @@ export const makePluginConfirmUC =
         });
 
         if (replaceErr) {
-          logUsecaseErrorEntry(deps.logger, 'Plugin Confirm Replace Active Error', replaceErr, {
-            uniqueId,
-            error: toUsecaseErrorLog(replaceErr)
+          logUsecaseNestedError(deps.logger, 'Plugin Confirm Replace Active Error', replaceErr, {
+            uniqueId
           });
           return failureResult(replaceErr);
         }
@@ -166,10 +156,7 @@ export const makePluginConfirmUC =
     for (const uniqueId of uniqueIds) {
       const [, err] = await confirmOne(uniqueId);
       if (err) {
-        logUsecaseErrorEntry(deps.logger, 'Plugin Confirm Error', err, {
-          uniqueId,
-          error: toUsecaseErrorLog(err)
-        });
+        logUsecaseNestedError(deps.logger, 'Plugin Confirm Error', err, { uniqueId });
         failed.push({ uniqueId, reason: err.reason });
       } else {
         confirmed.push(uniqueId);

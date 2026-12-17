@@ -72,8 +72,11 @@ describe('redactForLog', () => {
     });
   });
 
-  it('omits binary/stream values and enforces maxDepth', () => {
-    const deep = { a: { b: { c: { d: 'value' } } } };
+  it('omits binary/stream values and enforces max depth', () => {
+    let deep: Record<string, unknown> = { leaf: 'value' };
+    for (let i = 0; i < 9; i++) {
+      deep = { next: deep };
+    }
 
     expect(
       redactForLog({
@@ -85,12 +88,10 @@ describe('redactForLog', () => {
       bytes: '[omitted:file]'
     });
 
-    expect(redactForLog(deep, { maxDepth: 2 })).toEqual({
-      a: {
-        b: {
-          c: '[omitted:max-depth]'
-        }
-      }
-    });
+    let cursor = redactForLog(deep) as Record<string, unknown>;
+    for (let i = 0; i < 8; i++) {
+      cursor = cursor.next as Record<string, unknown>;
+    }
+    expect(cursor.next).toBe('[omitted:max-depth]');
   });
 });

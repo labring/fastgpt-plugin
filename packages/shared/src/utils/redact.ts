@@ -1,9 +1,8 @@
 export type RedactForLogOptions = {
   maxStringChars?: number;
-  maxDepth?: number;
 };
 
-const DEFAULT_MAX_DEPTH = 8;
+const MAX_DEPTH = 8;
 
 const SENSITIVE_KEY_PATTERN =
   /^(authorization|dsn|passphrase|passwd|pwd|password|secret|secrets|token|connection[_-]?string|connection[_-]?key|api[_-]?key|private[_-]?key|access[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|invoke[_-]?token|id[_-]?token)$|(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|connection[_-]?string|connection[_-]?key)$/i;
@@ -12,17 +11,14 @@ const SENSITIVE_KEY_PATTERN =
  * Redact sensitive fields, binary/stream objects, and oversized values before writing log payloads.
  */
 export function redactForLog(value: unknown, options: RedactForLogOptions = {}): unknown {
-  return redactValue(value, undefined, 0, {
-    maxStringChars: options.maxStringChars,
-    maxDepth: options.maxDepth ?? DEFAULT_MAX_DEPTH
-  });
+  return redactValue(value, undefined, 0, options);
 }
 
 function redactValue(
   value: unknown,
   key: string | undefined,
   depth: number,
-  options: { maxStringChars?: number; maxDepth: number }
+  options: RedactForLogOptions
 ): unknown {
   if (key && isSensitiveKey(key)) {
     return '[redacted]';
@@ -43,7 +39,7 @@ function redactValue(
     return value;
   }
 
-  if (depth > options.maxDepth) {
+  if (depth > MAX_DEPTH) {
     return '[omitted:max-depth]';
   }
 

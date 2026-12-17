@@ -62,7 +62,7 @@ export class ServiceStats {
 
   toMetrics(pods: PodStats, queueLength: number, config: ServiceConfig): ServiceMetrics {
     const responseTime = this.getResponseTimeStats();
-    const { errorRate } = this.getRecentOutcomeStats();
+    const { total, errorRate } = this.getRecentOutcomeStats();
 
     return {
       pods,
@@ -70,6 +70,7 @@ export class ServiceStats {
       responseTime,
       rps: 0,
       errorRate,
+      recentSampleCount: total,
       crashCount: this.crashCount,
       totalRequests: this.totalRequests,
       maxPods: config.maxPods,
