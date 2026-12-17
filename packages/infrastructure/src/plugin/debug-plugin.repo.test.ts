@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
 import { successResult } from '@domain/value-objects/result.vo';
+import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { DebugPluginRepoOverlay } from './debug-plugin.repo';
 
@@ -266,6 +267,37 @@ describe('DebugPluginRepoOverlay', () => {
 
     expect(err).toBeNull();
     expect(tools?.map((tool) => tool.pluginId)).toEqual(['getTime']);
+  });
+
+  it('returns pluginRuntimePluginNotFound when requested debug pluginId is absent', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(makeGatewayStatus()));
+    const repo = createRepo();
+
+    const [, err] = await repo.getPluginByUserPluginId({
+      pluginId: 'missingPlugin',
+      source: 'debug:user:u1'
+    });
+
+    expect(err).toMatchObject({
+      code: ErrorCode.pluginRuntimePluginNotFound
+    });
+  });
+
+  it('returns pluginRuntimePluginNotFound when connected session has no debug metadata', async () => {
+    const statusWithoutDebugMetadata = makeGatewayStatus();
+    delete (statusWithoutDebugMetadata.data.session.metadata as Partial<{ pluginDebug: unknown }>)
+      .pluginDebug;
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(statusWithoutDebugMetadata));
+    const repo = createRepo();
+
+    const [, err] = await repo.getPluginByUserPluginId({
+      pluginId: 'getTime',
+      source: 'debug:user:u1'
+    });
+
+    expect(err).toMatchObject({
+      code: ErrorCode.pluginRuntimePluginNotFound
+    });
   });
 
   it('keeps gateway lookup diagnostics when session lookup fails', async () => {

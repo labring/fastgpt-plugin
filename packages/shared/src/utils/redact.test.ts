@@ -46,18 +46,36 @@ describe('redactForLog', () => {
       redactForLog({
         dbPassword: 'secret',
         db_password: 'secret',
+        dbPwd: 'secret',
+        dbDsn: 'postgres://user:pass@localhost/db',
+        postgres_dsn: 'postgres://user:pass@localhost/db',
+        awsAccessKey: 'ak-123',
+        aws_secret_key: 'sk-123',
+        toolSecrets: { a: '1' },
+        issuerToken: 'iss-tok',
         access_token: 'tok',
         client_secret: 'sec',
         dsn: 'postgres://user:pass@localhost/db',
+        hasSecrets: false,
+        hasSecret: true,
         keyId: 'key-123',
         versionKey: 'v1'
       })
     ).toEqual({
       dbPassword: '[redacted]',
       db_password: '[redacted]',
+      dbPwd: '[redacted]',
+      dbDsn: '[redacted]',
+      postgres_dsn: '[redacted]',
+      awsAccessKey: '[redacted]',
+      aws_secret_key: '[redacted]',
+      toolSecrets: '[redacted]',
+      issuerToken: '[redacted]',
       access_token: '[redacted]',
       client_secret: '[redacted]',
       dsn: '[redacted]',
+      hasSecrets: false,
+      hasSecret: true,
       keyId: 'key-123',
       versionKey: 'v1'
     });

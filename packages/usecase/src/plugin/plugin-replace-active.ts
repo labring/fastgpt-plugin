@@ -8,6 +8,7 @@ import { PluginUniqueIdSchema, type PluginUniqueIdType } from '@domain/value-obj
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import { logUsecaseNestedError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
+import { unregisterPluginRuntimeBestEffort } from '@usecase/plugin/plugin-runtime';
 
 export const listReplacedActivePlugins = async (
   pluginRepo: PluginRepoPort,
@@ -78,30 +79,21 @@ export const disableAndUnregisterReplacedPlugins = async (deps: {
       .filter((uniqueId) =>
         disabledKeys.has(`${uniqueId.pluginId}:${uniqueId.version}:${uniqueId.etag}`)
       )
-      .map(async (uniqueId) => {
-        let unregisterErr: unknown;
-
-        try {
-          [, unregisterErr] = await deps.pluginRuntimeManager.unregister(uniqueId, {
-            replacementUniqueId: deps.replacementUniqueId
-          });
-        } catch (error) {
-          unregisterErr = error;
-        }
-
-        if (unregisterErr) {
-          logUsecaseNestedError(
-            deps.logger,
-            'Failed to unregister replaced plugin runtime',
-            unregisterErr,
-            {
-              pluginId: uniqueId.pluginId,
-              version: uniqueId.version,
-              etag: uniqueId.etag
-            }
-          );
-        }
-      })
+      .map((uniqueId) =>
+        unregisterPluginRuntimeBestEffort(
+          {
+            pluginRuntimeManager: deps.pluginRuntimeManager,
+            logger: deps.logger
+          },
+          {
+            uniqueId,
+            options: {
+              replacementUniqueId: deps.replacementUniqueId
+            },
+            logMessage: 'Failed to unregister replaced plugin runtime'
+          }
+        )
+      )
   );
 
   return successResult({});

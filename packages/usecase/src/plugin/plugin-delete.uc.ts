@@ -8,6 +8,7 @@ import { PluginUniqueIdSchema } from '@domain/value-objects/plugin.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import { logUsecaseNestedError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
+import { unregisterPluginRuntimeBestEffort } from '@usecase/plugin/plugin-runtime';
 
 export type PluginDeleteUCDeps = {
   pluginRepo: PluginRepoPort;
@@ -36,27 +37,17 @@ export const makePluginDeleteUC =
     for (const { plugin, disabled } of deleteResult.plugins) {
       if (!disabled || !isRunnablePluginType(plugin.type)) continue;
       const uniqueId = PluginUniqueIdSchema.parse(plugin);
-      let unregisterErr;
-
-      try {
-        [, unregisterErr] = await pluginRuntimeManager.unregister(uniqueId);
-      } catch (error) {
-        unregisterErr = error;
-      }
-
-      if (unregisterErr) {
-        logUsecaseNestedError(
-          logger,
-          'Failed to unregister deleted plugin runtime',
-          unregisterErr,
-          {
-            pluginId: uniqueId.pluginId,
-            source: input.source,
-            version: uniqueId.version,
-            etag: uniqueId.etag
-          }
-        );
-      }
+      await unregisterPluginRuntimeBestEffort(
+        {
+          pluginRuntimeManager,
+          logger
+        },
+        {
+          uniqueId,
+          logMessage: 'Failed to unregister deleted plugin runtime',
+          context: { source: input.source }
+        }
+      );
     }
 
     return successResult({});

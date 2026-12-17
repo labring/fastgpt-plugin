@@ -38,13 +38,26 @@ export const makeToolRunUC =
     return successResult(result);
   };
 
-function toToolRunLogInput(input: ToolRunInputType): Record<string, unknown> {
+export type ToolInvocationLogInput = Pick<
+  ToolRunInputType,
+  'pluginId' | 'source' | 'version' | 'childId' | 'input'
+>;
+
+export function buildToolInvocationLogData(
+  input: ToolInvocationLogInput
+): Record<string, unknown> {
   return {
     pluginId: input.pluginId,
     source: input.source ?? 'system',
     ...(input.version ? { version: input.version } : {}),
     ...(input.childId ? { childId: input.childId } : {}),
-    input: redactForLog(input.input),
+    input: redactForLog(input.input)
+  };
+}
+
+function toToolRunLogInput(input: ToolRunInputType): Record<string, unknown> {
+  return {
+    ...buildToolInvocationLogData(input),
     hasSecrets: Boolean(input.secrets && Object.keys(input.secrets).length > 0),
     systemVar: {
       app: input.systemVar.app,
