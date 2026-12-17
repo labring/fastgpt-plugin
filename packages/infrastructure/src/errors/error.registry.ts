@@ -20,6 +20,7 @@ export const ErrorCode = {
   pluginRuntimeInitializeFailed: 'plugin.runtime.initialize_failed',
   pluginRuntimePluginNotFound: 'plugin.runtime.plugin_not_found',
   pluginRuntimeEventNotSupported: 'plugin.runtime.event_not_supported',
+  pluginRuntimeTenantRequired: 'plugin.runtime.tenant_required',
   pluginRuntimeShutdownFailed: 'plugin.runtime.shutdown_failed',
   pluginRemoteDebugDisabled: 'plugin.remote_debug_disabled',
   pluginDebugConnectionKeyNotFound: 'plugin.debug.connection_key_not_found',
@@ -159,6 +160,16 @@ registerErrors([
     message: 'Event not supported',
     reason: { en: 'Event not supported', 'zh-CN': '不支持的事件' },
     httpStatus: 400
+  },
+  {
+    code: ErrorCode.pluginRuntimeTenantRequired,
+    message: 'Tenant teamId is required for non-system plugin invocation',
+    reason: {
+      en: 'Tenant teamId is required for non-system plugin invocation',
+      'zh-CN': '调用非系统插件时必须提供租户 teamId'
+    },
+    httpStatus: 400,
+    telemetryKind: 'tenant_required'
   },
   {
     code: ErrorCode.pluginRuntimeShutdownFailed,

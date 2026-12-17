@@ -81,6 +81,7 @@ export class PodFleet {
       maxRequests: config.maxRequestsPerPod,
       maxOldSpaceSizeMb: config.maxOldSpaceSizeMb,
       terminationGracePeriod: config.terminationGracePeriod,
+      startupTimeoutMs: config.startupTimeoutMs,
       maxConcurrentRequests: config.maxConcurrentRequestsPerPod,
       pluginPermissions: this.options.pluginPermissions,
       getInvokeSession: this.options.getInvokeSession,

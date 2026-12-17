@@ -642,7 +642,11 @@ export class PluginService {
   private startIdleCheck(): void {
     this.idleCheckTimer = setInterval(() => {
       this.fleet.trimIdlePods();
+      if (this.fleet.size === 0 && this.fleet.pending === 0 && this.queue.length === 0) {
+        this.callbacks.onIdleEmpty?.();
+      }
     }, 5000);
+    this.idleCheckTimer.unref?.();
   }
 
   private scheduleStartupRetry(delayMs: number): void {

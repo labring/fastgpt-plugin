@@ -144,6 +144,9 @@ async function runRemoteDebugSessionOnce({
 
     await gateway.closed;
   } finally {
+    await Promise.allSettled(
+      targets.map((target) => target.runtime.shutdown({ reason: 'remote_debug_session_end' }))
+    );
     await reporter.end();
   }
 }
@@ -197,8 +200,12 @@ async function runWatchRemoteDebugSession({
         try {
           const nextTargets = await loadTargets(entries, options);
           attachRemoteInvokeBridges(nextTargets, () => currentGatewayOptions.fastgptBaseUrl);
+          const previousTargets = activeTargets;
           activeTargets = nextTargets;
           gateway?.updateTargets(nextTargets);
+          await Promise.allSettled(
+            previousTargets.map((target) => target.runtime.shutdown({ reason: 'hot_reload' }))
+          );
           reporter.log(`检测到插件文件变化，已热更新 ${nextTargets.length} 个本地插件。`);
         } catch (error) {
           reporter.log(`插件热更新失败: ${formatConnectionKeyExchangeError(error)}`);
@@ -254,6 +261,9 @@ async function runWatchRemoteDebugSession({
   } finally {
     closed = true;
     watcher.close();
+    await Promise.allSettled(
+      activeTargets.map((target) => target.runtime.shutdown({ reason: 'remote_debug_session_end' }))
+    );
     await reporter.end();
   }
 }

@@ -17,6 +17,10 @@ const serviceMockState = vi.hoisted(() => {
   const instances: Array<{
     serviceName: string;
     config: unknown;
+    callbacks?: {
+      onIdleEmpty?: () => void;
+      onPodStartup?: (payload: { outcome: 'success' | 'failure' | 'timeout' }) => void;
+    };
     initialize: ReturnType<typeof vi.fn>;
     updateConfig: ReturnType<typeof vi.fn>;
     destroy: ReturnType<typeof vi.fn>;
@@ -28,11 +32,16 @@ const serviceMockState = vi.hoisted(() => {
   const PluginService = vi.fn(function (
     serviceName: string,
     _pluginPath: string,
-    config: unknown
+    config: unknown,
+    callbacks?: {
+      onIdleEmpty?: () => void;
+      onPodStartup?: (payload: { outcome: 'success' | 'failure' | 'timeout' }) => void;
+    }
   ) {
     const instance = {
       serviceName,
       config,
+      callbacks,
       initialize: vi.fn(async () => {
         await runtimeState.initializeGate?.();
       }),
@@ -821,6 +830,203 @@ describe('LocalPoolPluginRuntimeManager invoke', () => {
     expect(warnSpy).toHaveBeenCalledTimes(3);
 
     vi.useRealTimers();
+    await manager.shutdown();
+  });
+
+  it('keeps system plugins on the shared pool and strips invokeToken and teamId from payload.systemVar', async () => {
+    const manager = createManager();
+    await manager.register(weatherUniqueId);
+
+    const payload = {
+      input: { city: 'Shanghai' },
+      systemVar: {
+        app: { id: 'app-1', name: 'App' },
+        chat: { chatId: 'chat-1', usageId: 'chat-usage-1' },
+        invokeToken: 'top-secret-token',
+        teamId: 'team-a',
+        time: '2026-01-01T00:00:00.000Z',
+        usageId: 'root-usage-1'
+      }
+    };
+
+    const [res, err] = await manager.invoke({
+      uniqueId: weatherUniqueId,
+      eventName: 'run',
+      payload,
+      returnStream: false,
+      options: {
+        source: 'system',
+        teamId: 'team-a'
+      }
+    });
+
+    expect(err).toBeNull();
+    expect(res).toEqual({ serviceName: runtimeId });
+    expect(serviceMockState.instances).toHaveLength(1);
+    expect(serviceMockState.instances[0].invoke).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: {
+          input: { city: 'Shanghai' },
+          systemVar: {
+            app: { id: 'app-1', name: 'App' },
+            chat: { chatId: 'chat-1', usageId: 'chat-usage-1' },
+            time: '2026-01-01T00:00:00.000Z',
+            usageId: 'root-usage-1'
+          }
+        }
+      })
+    );
+    // Original caller payload is not mutated.
+    expect(payload.systemVar.invokeToken).toBe('top-secret-token');
+    expect(payload.systemVar.teamId).toBe('team-a');
+
+    await manager.shutdown();
+  });
+
+  it('fails closed when invoking a non-system plugin without teamId', async () => {
+    const manager = createManager();
+    await manager.register(weatherUniqueId);
+
+    const [res, err] = await manager.invoke({
+      uniqueId: weatherUniqueId,
+      eventName: 'run',
+      payload: { input: {} },
+      returnStream: false,
+      options: {
+        source: 'community'
+      }
+    });
+
+    expect(res).toBeNull();
+    expect(err?.error).toBeInstanceOf(RegisteredError);
+    expect((err?.error as RegisteredError).code).toBe(ErrorCode.pluginRuntimeTenantRequired);
+    expect(serviceMockState.instances[0].invoke).not.toHaveBeenCalled();
+
+    await manager.shutdown();
+  });
+
+  it('isolates non-system plugins into separate tenant pools with minPods=0 and deduplicates concurrent creation', async () => {
+    pluginRuntimeConfigModel.storedConfig = pluginConfig({ minPods: 2, maxPods: 4 });
+    const manager = createManager();
+    await manager.register(weatherUniqueId);
+
+    let releaseTenantInit!: () => void;
+    const tenantInitGate = new Promise<void>((resolve) => {
+      releaseTenantInit = resolve;
+    });
+    serviceMockState.setInitializeGate(() => tenantInitGate);
+
+    const concurrentA1 = manager.invoke({
+      uniqueId: weatherUniqueId,
+      eventName: 'run',
+      payload: { input: { req: 1 } },
+      returnStream: false,
+      options: { source: 'team:team-a', teamId: 'team-a' }
+    });
+    const concurrentA2 = manager.invoke({
+      uniqueId: weatherUniqueId,
+      eventName: 'run',
+      payload: { input: { req: 2 } },
+      returnStream: false,
+      options: { source: 'team:team-a', teamId: 'team-a' }
+    });
+
+    await vi.waitFor(() => expect(serviceMockState.instances).toHaveLength(2));
+    releaseTenantInit();
+    serviceMockState.setInitializeGate(undefined);
+
+    const [[resA1, errA1], [resA2, errA2]] = await Promise.all([concurrentA1, concurrentA2]);
+    expect(errA1).toBeNull();
+    expect(errA2).toBeNull();
+    expect(resA1).toEqual({ serviceName: `${runtimeId}@team-a` });
+    expect(resA2).toEqual({ serviceName: `${runtimeId}@team-a` });
+    expect(serviceMockState.instances[1].config).toEqual(
+      expect.objectContaining({ minPods: 0, maxPods: 4 })
+    );
+
+    const [resB, errB] = await manager.invoke({
+      uniqueId: weatherUniqueId,
+      eventName: 'run',
+      payload: { input: { req: 3 } },
+      returnStream: false,
+      options: { source: 'team:team-b', teamId: 'team-b' }
+    });
+
+    expect(errB).toBeNull();
+    expect(resB).toEqual({ serviceName: `${runtimeId}@team-b` });
+    expect(serviceMockState.instances).toHaveLength(3);
+    expect(serviceMockState.instances[0].invoke).not.toHaveBeenCalled();
+
+    await manager.shutdown();
+  });
+
+  it('auto-evicts empty idle tenant pools and recreates them on subsequent calls', async () => {
+    const manager = createManager();
+    await manager.register(weatherUniqueId);
+
+    const [, err1] = await manager.invoke({
+      uniqueId: weatherUniqueId,
+      eventName: 'run',
+      payload: {},
+      returnStream: false,
+      options: { source: 'team:team-a', teamId: 'team-a' }
+    });
+    expect(err1).toBeNull();
+    expect(serviceMockState.instances).toHaveLength(2);
+
+    const tenantInstance = serviceMockState.instances[1];
+    tenantInstance.callbacks?.onIdleEmpty?.();
+
+    expect(tenantInstance.destroy).toHaveBeenCalledTimes(1);
+    expect((manager as any).plugins.has(`${runtimeId}@team-a`)).toBe(false);
+
+    const [res2, err2] = await manager.invoke({
+      uniqueId: weatherUniqueId,
+      eventName: 'run',
+      payload: {},
+      returnStream: false,
+      options: { source: 'team:team-a', teamId: 'team-a' }
+    });
+    expect(err2).toBeNull();
+    expect(res2).toEqual({ serviceName: `${runtimeId}@team-a` });
+    expect(serviceMockState.instances).toHaveLength(3);
+
+    await manager.shutdown();
+  });
+
+  it('updates tenant pool configs with minPods=0 and destroys tenant pools on unregister', async () => {
+    const manager = createManager();
+    await manager.register(weatherUniqueId);
+
+    await manager.invoke({
+      uniqueId: weatherUniqueId,
+      eventName: 'run',
+      payload: {},
+      returnStream: false,
+      options: { source: 'team:team-a', teamId: 'team-a' }
+    });
+
+    await manager.updateConfig(
+      'weather',
+      pluginConfig({ minPods: 2, maxPods: 5, podTimeout: 60_000 })
+    );
+
+    const baseInstance = serviceMockState.instances[0];
+    const tenantInstance = serviceMockState.instances[1];
+    expect(baseInstance.updateConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ minPods: 2, maxPods: 5, podTimeout: 60_000 })
+    );
+    expect(tenantInstance.updateConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ minPods: 0, maxPods: 5, podTimeout: 60_000 })
+    );
+
+    const [, unregErr] = await manager.unregister(weatherUniqueId);
+    expect(unregErr).toBeNull();
+    expect(baseInstance.destroy).toHaveBeenCalledTimes(1);
+    expect(tenantInstance.destroy).toHaveBeenCalledTimes(1);
+    expect((manager as any).plugins.size).toBe(0);
+    expect((manager as any).pluginIdMap.size).toBe(0);
+
     await manager.shutdown();
   });
 });

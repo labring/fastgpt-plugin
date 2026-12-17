@@ -1219,4 +1219,43 @@ describe('PluginService', () => {
     });
     await service.destroy();
   });
+
+  it('forwards startupTimeoutMs to created pods and notifies onIdleEmpty when scaled to zero', async () => {
+    vi.useFakeTimers();
+    try {
+      const onIdleEmpty = vi.fn();
+      const service = new PluginService(
+        'localPool@plugin-a@1.0.0@etag-1@team-1',
+        '/fake/plugin.js',
+        makeConfig({
+          minPods: 0,
+          maxPods: 1,
+          idleTimeout: 1000,
+          startupTimeoutMs: 25_000
+        }),
+        { onIdleEmpty }
+      );
+      services.push(service);
+
+      await service.initialize();
+      await expect(
+        service.invoke({
+          eventName: 'run',
+          payload: { ok: true },
+          returnStream: false
+        })
+      ).resolves.toEqual({ ok: true });
+
+      expect(podMock.pods[0].options.startupTimeoutMs).toBe(25_000);
+      expect(onIdleEmpty).not.toHaveBeenCalled();
+
+      // Advance past idleTimeout + idle check interval (5000ms)
+      vi.advanceTimersByTime(6000);
+
+      expect(service.getMetrics().pods.total).toBe(0);
+      expect(onIdleEmpty).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

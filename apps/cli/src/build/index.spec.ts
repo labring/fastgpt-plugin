@@ -16,6 +16,8 @@ import { validateReadmeFileNames } from '../helpers/readme-files';
 
 import { buildPluginPackage } from './index';
 
+const PLUGIN_BUILD_GUARD_GLOBAL_KEY = '__FASTGPT_PLUGIN_BUILD_MODE__';
+
 type BuildTestGlobal = typeof globalThis & {
   __fastgptPluginBuildTestTool?: unknown;
 };
@@ -180,6 +182,63 @@ describe('buildPluginPackage', () => {
     expect(() => validateReadmeFileNames(['README.zh-cn.md'])).toThrow(
       /Unsupported or non-canonical README filename: README\.zh-cn\.md/
     );
+  });
+
+  it('activates the build guard during module import so startup hooks never execute even when RUNTIME_MODE=dev', async () => {
+    const previousRuntimeMode = process.env.RUNTIME_MODE;
+    process.env.RUNTIME_MODE = 'dev';
+
+    const { defineTool } = await import('@fastgpt-plugin/sdk-factory');
+    const startupSpy = vi.fn(async () => ({ secret: 'should-not-run' }));
+
+    const tsdownMod = await import('tsdown');
+    vi.mocked(tsdownMod.build).mockImplementationOnce(async (config) => {
+      const outDir = (config as { outDir: string }).outDir;
+      const { writeFile: write } = await import('node:fs/promises');
+      await write(
+        path.join(outDir, 'index.js'),
+        'export default globalThis.__fastgptPluginBuildTestFactory();\n'
+      );
+      return [];
+    });
+
+    (
+      globalThis as typeof globalThis & { __fastgptPluginBuildTestFactory?: () => unknown }
+    ).__fastgptPluginBuildTestFactory = () =>
+      defineTool({
+        manifest: {
+          pluginId: 'build-guard-test',
+          version: '1.0.0',
+          name: { en: 'Build Guard Test', 'zh-CN': '构建守卫测试' },
+          description: { en: 'Build guard test', 'zh-CN': '构建守卫测试' },
+          tags: ['tools']
+        },
+        startup: startupSpy,
+        handler: {
+          inputSchema: z.object({}),
+          outputSchema: z.object({ ok: z.boolean() }),
+          handler: async () => ({ ok: true })
+        }
+      });
+
+    try {
+      await buildPluginPackage({ entry: entryDir, output: outputDir, minify: false, format: 'esm' });
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(startupSpy).not.toHaveBeenCalled();
+      expect(
+        (globalThis as Record<string, unknown>)[PLUGIN_BUILD_GUARD_GLOBAL_KEY]
+      ).toBeUndefined();
+    } finally {
+      delete (
+        globalThis as typeof globalThis & { __fastgptPluginBuildTestFactory?: () => unknown }
+      ).__fastgptPluginBuildTestFactory;
+      if (previousRuntimeMode === undefined) {
+        delete process.env.RUNTIME_MODE;
+      } else {
+        process.env.RUNTIME_MODE = previousRuntimeMode;
+      }
+    }
   });
 
 });

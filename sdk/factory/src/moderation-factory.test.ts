@@ -7,6 +7,7 @@ import z from 'zod';
 
 import { ModerationResultSchema } from '@domain/value-objects/moderation.vo';
 import type { PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
+import { PluginChannelHostMethod } from '@infrastructure/plugin/plugin-runtime/ports/channel';
 
 import {
   defineModeration,
@@ -266,5 +267,92 @@ describe('ModerationFactory', () => {
       secrets: { anything: 1 }
     });
     expect(ModerationResultSchema.parse(passthrough[0]?.data).verdict).toBe('pass');
+  });
+
+  it('supports startup appState, strips control-plane systemVar fields, and runs shutdown', async () => {
+    const runtime = createLocalDebugRuntime();
+    setCurrentLocalDebugRuntime(runtime);
+    process.env.RUNTIME_MODE = 'dev';
+
+    let startupCount = 0;
+    const shutdownLog: number[] = [];
+    let capturedSystemVar: Record<string, unknown> | undefined;
+
+    defineModeration({
+      manifest: defineModerationManifest({
+        pluginId: 'moderation-lifecycle-test',
+        version: '1.0.0',
+        name: { en: 'Moderation Lifecycle', 'zh-CN': '审查生命周期' },
+        description: { en: 'Moderation Lifecycle', 'zh-CN': '审查生命周期' },
+        meta: { provider: 'dict-provider' }
+      }),
+      startup: async () => {
+        startupCount += 1;
+        return {
+          blockedWords: new Set(['forbidden'])
+        };
+      },
+      shutdown: async (appState) => {
+        shutdownLog.push(appState.blockedWords.size);
+      },
+      provider: {
+        name: 'dict-provider',
+        check: async (input, ctx) => {
+          capturedSystemVar = ctx.systemVar as unknown as Record<string, unknown>;
+          const hit = [...ctx.appState.blockedWords].find((word) => input.content.includes(word));
+          if (hit) {
+            return {
+              verdict: 'block',
+              hits: [{ label: 'other', providerLabel: 'dict', keywords: [hit] }]
+            };
+          }
+          return { verdict: 'pass', hits: [] };
+        }
+      }
+    });
+
+    await runtime.waitUntilReady();
+
+    const response = await runtime.invokePlugin<
+      Record<string, unknown>,
+      void,
+      never,
+      PluginStreamMessageType
+    >('check', {
+      input: { content: 'contains forbidden word' },
+      systemVar: {
+        app: { id: 'app-1', name: 'App' },
+        chat: { chatId: 'chat-1', usageId: 'chat-usage-1' },
+        invokeToken: 'should-be-stripped',
+        teamId: 'team-1',
+        time: new Date().toISOString(),
+        usageId: 'usage-1'
+      }
+    });
+
+    const messages: PluginStreamMessageType[] = [];
+    await response.output?.stream.consume((chunk) => {
+      messages.push(chunk as PluginStreamMessageType);
+    });
+
+    expect(startupCount).toBe(1);
+    expect(ModerationResultSchema.parse(messages[0]?.data)).toMatchObject({
+      verdict: 'block',
+      keywords: ['forbidden'],
+      provider: 'dict-provider'
+    });
+    expect(capturedSystemVar).not.toHaveProperty('invokeToken');
+    expect(capturedSystemVar).not.toHaveProperty('teamId');
+    expect(capturedSystemVar).toMatchObject({
+      app: { id: 'app-1', name: 'App' },
+      chat: { chatId: 'chat-1', usageId: 'chat-usage-1' },
+      usageId: 'usage-1'
+    });
+
+    const shutdownRes = await runtime.hostChannel.request(PluginChannelHostMethod.shutdown, {
+      reason: 'test-end'
+    });
+    expect(shutdownRes.result).toEqual({ accepted: true });
+    expect(shutdownLog).toEqual([1]);
   });
 });

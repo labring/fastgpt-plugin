@@ -14,6 +14,8 @@ export type LocalPoolPluginItemType = {
   service: PluginService;
   meta: PluginType;
   mutex: Mutex;
+  teamId?: string;
+  baseRuntimeId?: string;
 };
 
 const LocalPoolPluginConfigBaseSchema = z.object({
@@ -39,6 +41,7 @@ export const LocalPoolGlobalServiceConfigSchema = z
     maxRequestsPerPod: z.number().nonnegative(),
     maxOldSpaceSizeMb: z.number().positive().optional(),
     terminationGracePeriod: z.number().nonnegative().optional(),
+    startupTimeoutMs: z.number().positive().optional(),
     maxQueueSize: z.number().positive(),
     queueTimeout: z.number().nonnegative(),
     startupRetryBaseDelay: z.number().positive(),
@@ -147,4 +150,5 @@ export interface PluginServiceCallbacks {
   onPodLog?: (event: { podId: string; stream: 'stdout' | 'stderr'; message: string }) => void;
   onPodCrashed?: () => void;
   onPodStartup?: (payload: { outcome: 'success' | 'failure' | 'timeout' }) => void;
+  onIdleEmpty?: () => void;
 }
