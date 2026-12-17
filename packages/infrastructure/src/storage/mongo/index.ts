@@ -85,7 +85,7 @@ export class MongoClient {
         // sync index
         if (env.SYNC_INDEX && env.NODE_ENV !== 'test') {
           try {
-            await model.syncIndexes({ background: true });
+            await model.syncIndexes();
           } catch (error: any) {
             this._logger.error(`Create index error: ${JSON.stringify(error, null, 2)}`, { error });
           }

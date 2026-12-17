@@ -672,7 +672,7 @@ export class PluginRepo implements PluginRepoPort {
         const pending = await installationModel.findOneAndUpdate(
           { source, ...pluginId, status: restore ? { $in: ['pending', 'disabled'] } : 'pending' },
           { $set: { status: 'active', updatedAt: new Date() }, $unset: { expiredAt: 1 } },
-          { session, new: false }
+          { session, returnDocument: 'before' }
         ).lean();
         if (!pending) return undefined;
         const plugin = await pluginModel.findOne(pluginId, undefined, { session }).lean();
