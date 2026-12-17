@@ -1285,7 +1285,7 @@ describe('PluginRepo.confirmPlugin', () => {
     expect(installationModel.findOneAndUpdate).toHaveBeenCalledWith(
       { source: 'team-a', ...plugin(), status: restore ? { $in: ['pending', 'disabled'] } : 'pending' },
       { $set: { status: 'active', updatedAt: expect.any(Date) }, $unset: { expiredAt: 1 } },
-      { session, new: false }
+      { session, returnDocument: 'before' }
     );
     expect(pluginModel.updateMany).toHaveBeenCalledWith(
       { $or: [oldId] },

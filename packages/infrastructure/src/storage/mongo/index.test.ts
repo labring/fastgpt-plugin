@@ -1,6 +1,7 @@
-import type { ClientSession } from 'mongoose';
+import { type ClientSession, Mongoose, Schema } from 'mongoose';
 import { describe, expect, it, vi } from 'vitest';
 
+import { defineModel } from './models/utils';
 import { MongoClient } from './index';
 
 const createMockSession = (overrides?: {
@@ -145,5 +146,42 @@ describe('MongoClient.sessionRun', () => {
         })
       })
     );
+  });
+});
+
+type MongooseSchemaWithHooks = {
+  s: {
+    hooks: {
+      execPre: (name: string, ctx: unknown, args: unknown[]) => Promise<void>;
+      execPost: (name: string, ctx: unknown, args: unknown[]) => Promise<void>;
+    };
+  };
+};
+
+describe('defineModel middleware', () => {
+  it('executes pre and post timing hooks without throwing in Mongoose 9', async () => {
+    const mongooseInstance = new Mongoose();
+    const { name, schema } = defineModel('test_timing', new Schema({ label: String }));
+    const model = mongooseInstance.model(name, schema);
+    // Mongoose exposes the Kareem hook registry on the untyped internal `schema.s.hooks`.
+    const schemaInternal = model.schema as unknown as MongooseSchemaWithHooks;
+    const { hooks } = schemaInternal.s;
+
+    const doc = new model({ label: 'a' });
+    await hooks.execPre('save', doc, [{ validateBeforeSave: false }]);
+    expect(typeof Reflect.get(doc, '_startTime')).toBe('number');
+    await hooks.execPost('save', doc, [doc]);
+
+    const queries = [
+      ['findOne', model.findOne()],
+      ['updateMany', model.updateMany({}, {})],
+      ['deleteMany', model.deleteMany({})]
+    ] as const;
+
+    for (const [op, query] of queries) {
+      await hooks.execPre(op, query, []);
+      expect(typeof Reflect.get(query, '_startTime')).toBe('number');
+      await hooks.execPost(op, query, [null]);
+    }
   });
 });
