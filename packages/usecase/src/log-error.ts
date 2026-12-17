@@ -1,4 +1,8 @@
-import { isExpectedClientErrorChain, serializeError } from '@domain/value-objects/error.vo';
+import {
+  isExpectedClientErrorChain,
+  normalizeToError,
+  serializeError
+} from '@domain/value-objects/error.vo';
 import type { ResultFailure } from '@domain/value-objects/result.vo';
 import type { UsecaseLogger } from '@usecase/logger.port';
 import { redactForLog } from '@shared/utils/redact';
@@ -44,9 +48,14 @@ export function logUsecaseNestedError(
   failure: unknown,
   context: Record<string, unknown> = {}
 ): void {
+  const redactedContext = redactForLog(context) as Record<string, unknown>;
+  const error = isResultFailure(failure)
+    ? toUsecaseErrorLog(failure)
+    : redactForLog(serializeError(normalizeToError(failure), { includeStack: true }));
+
   logWithExpectedSeverity(logger, message, failure, {
-    ...context,
-    error: isResultFailure(failure) ? toUsecaseErrorLog(failure) : failure
+    ...redactedContext,
+    error
   });
 }
 

@@ -14,6 +14,7 @@ import type { I18nStringType } from '@domain/value-objects/i18n-string.vo';
 import type { ModerationResultType } from '@domain/value-objects/moderation.vo';
 import type { PluginUniqueIdType } from '@domain/value-objects/plugin.vo';
 import { failureResult, successResult } from '@domain/value-objects/result.vo';
+import { logUsecaseNestedError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 import { makeModelListUC } from './model/model-list.uc';
@@ -2380,12 +2381,13 @@ describe('makePluginRegisterActiveUC', () => {
       }
       throw new Error('register threw');
     });
+    const appLogger = logger();
     const deps = {
       pluginRepo: basePluginRepo({
         listActive: vi.fn().mockResolvedValue(successResult(activePlugins))
       }),
       pluginRuntimeManager: baseRuntimeManager({ register }),
-      logger: logger(),
+      logger: appLogger,
       registerConcurrency: 2
     };
 
@@ -2399,6 +2401,17 @@ describe('makePluginRegisterActiveUC', () => {
         expect.objectContaining({ uniqueId: expect.objectContaining({ pluginId: 'failed-throw' }) })
       ])
     });
+    expect(appLogger.error).toHaveBeenCalledWith(
+      'Plugin Register Active One Error',
+      expect.objectContaining({
+        uniqueId: expect.objectContaining({ pluginId: 'failed-throw' }),
+        error: expect.objectContaining({
+          name: 'Error',
+          message: 'register threw',
+          stack: expect.any(String)
+        })
+      })
+    );
     expect(register).toHaveBeenCalledTimes(activePlugins.length);
   });
 
@@ -2574,7 +2587,11 @@ describe('makePluginDeleteUC', () => {
       source: input.source,
       version: uniqueId.version,
       etag: uniqueId.etag,
-      error: unregisterError
+      error: expect.objectContaining({
+        name: 'Error',
+        message: 'runtime cache missed',
+        stack: expect.any(String)
+      })
     });
   });
 
@@ -2814,5 +2831,53 @@ describe('plugin replacement helpers', () => {
     expect(err).toBeNull();
     expect(result).toEqual({});
     expect(deps.pluginRuntimeManager.unregister).not.toHaveBeenCalled();
+  });
+});
+
+describe('logUsecaseNestedError', () => {
+  it('serializes thrown errors and redacts sensitive fields in context and error data', () => {
+    const appLogger = logger();
+    const thrown = createError(TEST_NOT_FOUND_ERROR_CODE, {
+      data: {
+        apiKey: 'secret-api-key',
+        pluginId: 'plugin-a'
+      }
+    });
+
+    logUsecaseNestedError(appLogger, 'Nested Expected Error', thrown, {
+      dbPassword: 'secret-db-password',
+      pluginId: 'plugin-a'
+    });
+
+    expect(appLogger.warn).toHaveBeenCalledWith('Nested Expected Error', {
+      dbPassword: '[redacted]',
+      pluginId: 'plugin-a',
+      error: expect.objectContaining({
+        name: 'RegisteredError',
+        code: TEST_NOT_FOUND_ERROR_CODE,
+        stack: expect.any(String),
+        data: {
+          apiKey: '[redacted]',
+          pluginId: 'plugin-a'
+        }
+      })
+    });
+    expect(appLogger.error).not.toHaveBeenCalled();
+
+    const unexpected = new Error('boom');
+    logUsecaseNestedError(appLogger, 'Nested Unexpected Error', unexpected, {
+      connectionString: 'postgres://user:pass@localhost/db',
+      pluginId: 'plugin-a'
+    });
+
+    expect(appLogger.error).toHaveBeenCalledWith('Nested Unexpected Error', {
+      connectionString: '[redacted]',
+      pluginId: 'plugin-a',
+      error: expect.objectContaining({
+        name: 'Error',
+        message: 'boom',
+        stack: expect.any(String)
+      })
+    });
   });
 });
