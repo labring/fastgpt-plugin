@@ -382,11 +382,14 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
       let streamTransferred = false;
       const finish = () => { this.requests.delete(cancellation); cancellation.abort(); };
       try {
+        const invokeSignal = arg.options?.signal
+          ? AbortSignal.any([arg.options.signal, cancellation.signal])
+          : cancellation.signal;
         const result = await this.ingress.invoke<R, S>({
           tenantId: deployment.tenantId, workerId: deployment.workerId, pluginId: arg.uniqueId.pluginId,
           eventName: arg.eventName, payload: arg.payload, returnStream: arg.returnStream,
           invocationId: arg.options!.invocationId, invokeToken: token,
-          timeoutMs: arg.options!.timeout, signal: cancellation.signal, onStreamComplete: finish
+          timeoutMs: arg.options!.timeout, signal: invokeSignal, onStreamComplete: finish
         });
         if (result[1]) {
           this.circuitBreaker.recordFailure(result[1]);

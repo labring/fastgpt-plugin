@@ -107,12 +107,10 @@ describe.skipIf(!enabled)('Live cluster and MongoDB end-to-end acceptance', () =
       });
 
       const resolver = new PluginPKFFileResolver({
-        localFileStorageRepo: fileStorage as any,
         pluginRepo: repo
       });
 
       const uploadUC = makePluginUploadUC({
-        localFileStorageRepo: fileStorage as any,
         pluginPKGFileResolver: resolver,
         pluginRepo: repo,
         logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} }

@@ -1,11 +1,18 @@
+import type OpenAI from 'openai';
+
 import type {
-  InvokePort,
+  InvokeChatCompletionInputType,
+  InvokeChatCompletionOutputType,
+  InvokeDatasetSearchInputType,
+  InvokeDatasetSearchOutputType,
   InvokeUploadFileInputType,
   InvokeUploadFileOutputType,
   InvokeUserInfoOutputType,
   InvokeWecomCorpTokenOutputType
 } from '@domain/ports/invoke.port';
 import { failureResult, type Result } from '@domain/value-objects/result.vo';
+
+import type { ToolDatasetInvokeClient, ToolInvokeClient } from './invoke.client';
 
 export type HttpInvokeClientOptions = {
   gatewayUrl: string;
@@ -18,8 +25,14 @@ export type HttpInvokeClientOptions = {
 };
 
 /** Request-scoped client. The gateway returns the domain Result tuple as JSON. */
-export class HttpInvokeClient implements InvokePort {
-  constructor(private readonly options: HttpInvokeClientOptions) {}
+export class HttpInvokeClient implements ToolInvokeClient {
+  readonly dataset: ToolDatasetInvokeClient;
+
+  constructor(private readonly options: HttpInvokeClientOptions) {
+    this.dataset = {
+      search: (input: InvokeDatasetSearchInputType) => this.searchDataset(input)
+    };
+  }
 
   userInfo(): Promise<Result<InvokeUserInfoOutputType>> {
     return this.request('userInfo');
@@ -40,6 +53,28 @@ export class HttpInvokeClient implements InvokePort {
       ? new Uint8Array(file)
       : byteStream(file);
     return this.request('uploadFile', body, headers);
+  }
+
+  async chatCompletion(
+    _input: InvokeChatCompletionInputType
+  ): Promise<Result<InvokeChatCompletionOutputType>> {
+    return failureResult({
+      en: 'chatCompletion reverse invocation is not supported in Worker runtime yet',
+      'zh-CN': 'Worker 运行时暂不支持反向调用模型对话'
+    });
+  }
+
+  createModelClient(): OpenAI {
+    throw new Error('createModelClient() is not supported in Worker runtime yet');
+  }
+
+  private async searchDataset(
+    _input: InvokeDatasetSearchInputType
+  ): Promise<Result<InvokeDatasetSearchOutputType>> {
+    return failureResult({
+      en: 'dataset.search reverse invocation is not supported in Worker runtime yet',
+      'zh-CN': 'Worker 运行时暂不支持反向调用知识库检索'
+    });
   }
 
   private async request<T>(method: string, body?: BodyInit, extraHeaders?: Headers): Promise<Result<T>> {

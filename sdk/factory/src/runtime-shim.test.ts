@@ -130,13 +130,13 @@ describe('Worker runtime shim', () => {
       await Promise.resolve();
       return Response.json([{ ...userInfo, username: new Headers(init?.headers).get('Authorization') }, null]);
     });
-    const clients: HttpInvokeClient[] = [];
+    const clients: Array<Pick<HttpInvokeClient, 'userInfo'>> = [];
     const tool = defineTool({
       manifest,
       handler: createToolHandler({
         inputSchema: z.object({}), outputSchema: z.object({ username: z.string() }),
         handler: async (_, ctx) => {
-          clients.push(ctx.invoke as HttpInvokeClient);
+          clients.push(ctx.invoke);
           const [user, error] = await ctx.invoke.userInfo();
           if (error) throw error.error;
           return { username: user.username };

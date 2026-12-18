@@ -1232,7 +1232,7 @@ export class PluginRepo implements PluginRepoPort {
         (plugin) => !pendingPluginObjectIds.has(String(plugin._id))
       );
       const removablePluginIds: PluginUniqueIdType[] = [];
-      const removablePluginObjectIds: unknown[] = [];
+      const removablePluginObjectIds: (typeof disabledPlugins)[number]['_id'][] = [];
 
       for (const removable of removablePlugins) {
         const uniqueId = PluginUniqueIdSchema.parse(removable);

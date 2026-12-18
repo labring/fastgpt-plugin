@@ -67,7 +67,8 @@ export function createWorkerRuntime(
           systemVar: payload.systemVar as Parameters<typeof handler.handler>[1]['systemVar'],
           secrets,
           invoke,
-          streamResponse
+          streamResponse,
+          signal
         });
         signal.throwIfAborted();
         return handler.outputSchema.parseAsync(result);

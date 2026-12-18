@@ -65,6 +65,9 @@ const delegatingRuntimeMetricsRecorder: RuntimeMetricsRecorder = {
   },
   recordPodStartup(attributes) {
     runtimeMetricsRecorder.recordPodStartup(attributes);
+  },
+  recordFallback(attributes) {
+    runtimeMetricsRecorder.recordFallback(attributes);
   }
 };
 

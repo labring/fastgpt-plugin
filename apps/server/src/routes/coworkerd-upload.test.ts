@@ -33,25 +33,11 @@ describe('CLI package to upload and confirmed Worker execution', () => {
       await symlink(join(process.cwd(), 'sdk/factory'), join(source, 'node_modules/@fastgpt-plugin/sdk-factory'), 'dir');
       await new PackCommand().run({ entry: source, dist: './dist', output: directory });
       const pkg = await readFile(join(directory, 'getTime.pkg'));
-      const objects = new Map<string, Buffer>();
       const asFile = (key: string, bytes: Buffer, fileName = key) => new FileObject({
         metaData: { fileKey: key, fileName, contentType: 'application/javascript', size: bytes.length, etag: key, createTime: new Date() },
         getBuffer: async () => successResult(bytes),
         getReadStream: async () => successResult(Readable.from([bytes]))
       });
-      let counter = 0;
-      const local = {
-        save: vi.fn(async (input) => {
-          const chunks: Buffer[] = [];
-          if (Buffer.isBuffer(input.file)) chunks.push(input.file);
-          else for await (const chunk of input.file) chunks.push(Buffer.from(chunk));
-          const key = input.fileKey ?? String(++counter);
-          const bytes = Buffer.concat(chunks);
-          objects.set(key, bytes);
-          return successResult(asFile(key, bytes, input.fileName));
-        }),
-        delete: vi.fn(async (key: string) => { objects.delete(key); return successResult(true); })
-      };
       const compile = vi.fn(compileWorker);
       const builder = createWorkerArtifactBuilder({ invokeGatewayUrl: gatewayUrl, compile });
       let artifact: Buffer | undefined;
@@ -73,8 +59,8 @@ describe('CLI package to upload and confirmed Worker execution', () => {
         disableUnreferencedPlugins: async () => successResult({ plugins: [] })
       } satisfies Partial<PluginRepoPort>;
       const pluginRepo = repo as unknown as PluginRepoPort;
-      const resolver = new PluginPKFFileResolver({ localFileStorageRepo: local as never, pluginRepo });
-      const [uploaded, error] = await makePluginUploadUC({ localFileStorageRepo: local as never, pluginPKGFileResolver: resolver, pluginRepo, logger })({ files: [{ fileName: 'getTime.pkg', file: Readable.from([pkg]) }] });
+      const resolver = new PluginPKFFileResolver({ pluginRepo });
+      const [uploaded, error] = await makePluginUploadUC({ pluginPKGFileResolver: resolver, pluginRepo, logger })({ files: [{ fileName: 'getTime.pkg', file: Readable.from([pkg]) }] });
       expect(error).toBeNull();
       expect(uploaded?.failed).toBeUndefined();
       expect(uploaded?.plugins).toHaveLength(1);
@@ -144,12 +130,11 @@ describe('CLI package to upload and confirmed Worker execution', () => {
       await new PackCommand().run({ entry: source, dist: './dist', output: directory });
       const badPkg = await readFile(join(directory, 'getTime.pkg'));
       artifact = undefined;
-      const [rejected, rejectionError] = await makePluginUploadUC({ localFileStorageRepo: local as never, pluginPKGFileResolver: resolver, pluginRepo, logger })({ files: [{ fileName: 'node.pkg', file: Readable.from([badPkg]) }] });
+      const [rejected, rejectionError] = await makePluginUploadUC({ pluginPKGFileResolver: resolver, pluginRepo, logger })({ files: [{ fileName: 'node.pkg', file: Readable.from([badPkg]) }] });
       expect(rejectionError).toBeNull();
       expect(rejected?.plugins).toEqual([]);
       expect(rejected?.failed?.[0].reason.en).toContain('node:fs/promises');
       expect(artifact).toBeUndefined();
-      expect(objects.size).toBe(0);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
