@@ -2,8 +2,11 @@ import type { CoworkerdWorkerLimitsType } from '@domain/entities/plugin-coworker
 import type { I18nStringType } from '@domain/value-objects/i18n-string.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 
+import { isCoworkerdNotFoundError } from './error-handler';
 import type {
   CoworkerdApiErrorResponse,
+  CoworkerdChangePosition,
+  CoworkerdDeploymentStatusResponse,
   CoworkerdMutationResponse,
   CoworkerdRoute,
   CoworkerdStatusResponse,
@@ -16,6 +19,8 @@ import type {
 
 export type {
   CoworkerdApiErrorResponse,
+  CoworkerdChangePosition,
+  CoworkerdDeploymentStatusResponse,
   CoworkerdMutationResponse,
   CoworkerdRoute,
   CoworkerdStatusResponse,
@@ -77,6 +82,24 @@ export class CoworkerdApiClient {
     });
   }
 
+  async getDeploymentStatus(
+    tenantId: string,
+    change: CoworkerdChangePosition
+  ): Promise<Result<CoworkerdDeploymentStatusResponse>> {
+    const params = new URLSearchParams({
+      writer: change.writer,
+      sequence: change.sequence
+    });
+    return this.request<CoworkerdDeploymentStatusResponse>({
+      path: `/v1/tenants/${encodeURIComponent(tenantId)}/deployment?${params.toString()}`,
+      method: 'GET',
+      failureReason: {
+        en: `Failed to get deployment status for tenant ${tenantId}`,
+        'zh-CN': `获取租户 ${tenantId} 的部署状态失败`
+      }
+    });
+  }
+
   async ensureTenant(
     tenantId: string,
     options?: CoworkerdTenantCreateOptions
@@ -86,12 +109,9 @@ export class CoworkerdApiClient {
       return successResult(tenant);
     }
 
-    const isNotFound =
-      tenantErr?.code === 'NOT_FOUND' ||
-      (tenantErr?.data as { status?: number } | undefined)?.status === 404;
-
-    if (isNotFound) {
-      const payload: Record<string, unknown> = { name: tenantId };
+    if (isCoworkerdNotFoundError(tenantErr)) {
+      const payload: Record<string, unknown> = { id: tenantId };
+      if (options?.note) payload.note = options.note;
       if (options?.outbound) payload.outbound = options.outbound;
       if (options?.egress) payload.egress = options.egress;
 
@@ -113,7 +133,15 @@ export class CoworkerdApiClient {
           createErr.code === 'CONFLICT' ||
           (createErr.data as { status?: number } | undefined)?.status === 409;
         if (isConflict) {
-          return successResult(undefined);
+          // In v0.7.0+, 409 CONFLICT can mean either concurrent creation or a permanently deleted tenant ID.
+          // Re-read to confirm an active tenant exists before treating 409 as idempotent success.
+          const [refetched, refetchErr] = await this.getTenant(tenantId);
+          if (!refetchErr && refetched) {
+            const status = refetched.tenant?.status ?? refetched.state;
+            if (status !== 'deleting') {
+              return successResult(refetched);
+            }
+          }
         }
         return failureResult(createErr);
       }
@@ -171,6 +199,7 @@ export class CoworkerdApiClient {
     return successResult(
       data ?? {
         versionId: arg.versionId,
+        activated: Boolean(arg.activate),
         active: Boolean(arg.activate)
       }
     );
@@ -343,7 +372,9 @@ export class CoworkerdApiClient {
           status: response.status,
           code: errorData.code,
           reason: errorData.reason,
-          ...(errorData.category ? { category: errorData.category } : {})
+          ...(errorData.category ? { category: errorData.category } : {}),
+          ...(errorData.tenantId ? { tenantId: errorData.tenantId } : {}),
+          ...(errorData.attemptedRevision ? { attemptedRevision: errorData.attemptedRevision } : {})
         }
       });
     }
@@ -379,7 +410,11 @@ export class CoworkerdApiClient {
         return {
           code: json.code ?? `HTTP_${response.status}`,
           reason: json.reason ?? response.statusText,
-          ...(typeof json.category === 'string' && json.category ? { category: json.category } : {})
+          ...(typeof json.category === 'string' && json.category ? { category: json.category } : {}),
+          ...(typeof json.tenantId === 'string' && json.tenantId ? { tenantId: json.tenantId } : {}),
+          ...(typeof json.attemptedRevision === 'string' && json.attemptedRevision
+            ? { attemptedRevision: json.attemptedRevision }
+            : {})
         };
       } catch {
         // Fall back below

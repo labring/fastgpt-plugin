@@ -6,6 +6,26 @@ export type CoworkerdApiErrorResponse = {
   code: string;
   reason: string;
   category?: string;
+  tenantId?: string;
+  attemptedRevision?: string;
+};
+
+/**
+ * Coworkerd v0.7+ per-tenant publication receipt.
+ * Both writer (16 lowercase hex chars) and sequence (positive uint64 decimal string)
+ * must be preserved as strings and passed verbatim to GET /v1/tenants/{id}/deployment.
+ */
+export type CoworkerdChangePosition = {
+  writer: string;
+  sequence: string;
+};
+
+export type CoworkerdDeploymentStatusResponse = {
+  confirmed: number;
+  unconfirmed: number;
+  complete: boolean;
+  confirmedNodes?: string[];
+  unconfirmedNodes?: string[];
 };
 
 export type CoworkerdStatusResponse = {
@@ -18,14 +38,21 @@ export type CoworkerdStatusResponse = {
     scope?: string;
     tenant?: string;
   };
-  storage?: { tenantsRevision?: string };
+  storage?: {
+    tenantsRevision?: string | null;
+    credentialsRevision?: string | null;
+  };
   nodes?: {
     nodeId: string;
     state?: string;
     reachable?: boolean;
     summaryAgeMs?: number | null;
+    problem?: string;
     drain?: { draining?: boolean };
-    storage?: { appliedTenantsRevision?: string };
+    storage?: { appliedTenantsRevision?: string | null };
+    deployment?: {
+      progress?: Record<string, unknown>;
+    };
   }[];
   [key: string]: unknown;
 };
@@ -41,6 +68,7 @@ export type CoworkerdTenantEgressPolicy = {
 };
 
 export type CoworkerdTenantCreateOptions = {
+  note?: string;
   outbound?: CoworkerdTenantOutboundPolicy;
   egress?: CoworkerdTenantEgressPolicy;
 };
@@ -54,6 +82,7 @@ export type CoworkerdTenantUpdateInput = {
 };
 
 export type CoworkerdTenantResponse = {
+  id?: string;
   name?: string;
   state?: string;
   quotas?: Record<string, unknown>;
@@ -61,8 +90,11 @@ export type CoworkerdTenantResponse = {
   outbound?: CoworkerdTenantOutboundPolicy | { attached?: boolean } | null;
   egress?: CoworkerdTenantEgressPolicy;
   revision?: string;
+  change?: CoworkerdChangePosition | null;
   tenant?: {
-    name: string;
+    id?: string;
+    name?: string;
+    note?: string;
     status?: string;
     quotas?: Record<string, unknown>;
     defaultLimits?: Partial<CoworkerdWorkerLimitsType>;
@@ -75,13 +107,17 @@ export type CoworkerdTenantResponse = {
 
 export type CoworkerdMutationResponse = {
   revision?: string;
+  change?: CoworkerdChangePosition | null;
+  unchanged?: boolean;
   [key: string]: unknown;
 };
 
 export type CoworkerdVersionUploadResponse = {
   versionId: string;
-  active: boolean;
+  activated?: boolean;
+  active?: boolean;
   revision?: string;
+  change?: CoworkerdChangePosition | null;
   record?: {
     revision?: string;
     trial?: {

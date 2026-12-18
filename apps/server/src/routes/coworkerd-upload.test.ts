@@ -76,15 +76,27 @@ describe('CLI package to upload and confirmed Worker execution', () => {
       let worker: { fetch(request: Request): Promise<Response> } | undefined;
       const managementFetch = vi.fn<typeof fetch>(async (url, init) => {
         const path = new URL(String(url)).pathname;
-        if (path === '/v1/status') return Response.json({ storage: { tenantsRevision: '1' }, nodes: [{ reachable: true, storage: { appliedTenantsRevision: '1' } }] });
+        if (path === '/v1/tenants/system/deployment') {
+          return Response.json({
+            confirmed: 1,
+            unconfirmed: 0,
+            complete: true,
+            confirmedNodes: ['node-0'],
+            unconfirmedNodes: []
+          });
+        }
         if (path.includes('/versions/')) {
           expect(init?.body).toBeInstanceOf(Buffer);
           const file = join(directory, 'worker.mjs');
           await writeFile(file, uploadedCode);
           worker = (await runInThisContext(`import(${JSON.stringify(pathToFileURL(file).href)})`, { importModuleDynamically: constants.USE_MAIN_CONTEXT_DEFAULT_LOADER })).default;
-          return Response.json({ active: true });
+          return Response.json({
+            activated: true,
+            revision: '1',
+            change: { writer: '0123456789abcdef', sequence: '1' }
+          });
         }
-        return Response.json({ name: 'system' });
+        return Response.json({ tenant: { id: 'system', name: 'system', status: 'active' } });
       });
       const config = { tenantId: 'system', limits: { cpuMs: 200, memoryMiB: 128 } };
       const driver = new CoworkerdPluginRuntimeDriver({

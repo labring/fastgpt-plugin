@@ -13,8 +13,8 @@ import { getRuntimeMetrics, type RuntimeMetricsRecorder } from '@infrastructure/
 import type { PluginRuntimeConfigRepo } from '../../plugin-runtime-config.repo';
 
 import { CircuitBreaker, type CircuitBreakerOptions, type CircuitBreakerState } from './circuit-breaker';
-import { CoworkerdApiClient } from './coworkerd-api.client';
-import { mapCoworkerdApiError, mapErrorToFailureKind } from './error-handler';
+import { CoworkerdApiClient, type CoworkerdChangePosition } from './coworkerd-api.client';
+import { isCoworkerdNotFoundError, mapCoworkerdApiError, mapErrorToFailureKind } from './error-handler';
 import { HealthChecker } from './health-checker';
 import { CoworkerdIngressInvoker } from './ingress-invoker';
 
@@ -217,7 +217,15 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
           this.circuitBreaker.recordFailure(tenantError);
           return failureResult(mapCoworkerdApiError(tenantError));
         }
-        const [uploadResult, uploadError] = await this.api.uploadVersion({ tenantId: config.tenantId, workerId, versionId, bundle: bundle.bundle, activate: true });
+        let uploadAttempt = await this.api.uploadVersion({ tenantId: config.tenantId, workerId, versionId, bundle: bundle.bundle, activate: true });
+        if (uploadAttempt[1]?.code === 'TRIAL_UNAVAILABLE' && !this.destroyed) {
+          // Coworkerd v0.7.0 can answer 503 TRIAL_UNAVAILABLE once when a periodic catalog recheck
+          // or fresh tenant-creation notice crosses trial load. Nothing was written; retry once.
+          await delay(Math.min(this.deps.propagationPollMs ?? 250, 250), undefined, { signal: this.shutdownSignal.signal });
+          if (this.destroyed) return this.closed();
+          uploadAttempt = await this.api.uploadVersion({ tenantId: config.tenantId, workerId, versionId, bundle: bundle.bundle, activate: true });
+        }
+        const [uploadResult, uploadError] = uploadAttempt;
         if (uploadError) {
           this.circuitBreaker.recordFailure(uploadError);
           return failureResult(mapCoworkerdApiError(uploadError));
@@ -225,8 +233,7 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
         this.circuitBreaker.recordSuccess();
         // upload?activate=true is atomic, trial-loads with workers[].limits and installs the manifest route.
         // Repeating it with identical bytes is safe across host replicas.
-        const targetRevision = extractRevision(uploadResult?.record?.revision ?? uploadResult?.revision);
-        const [, propagationError] = await this.waitForPropagation(targetRevision);
+        const [, propagationError] = await this.waitForPropagation(config.tenantId, uploadResult.change);
         if (propagationError) return failureResult(propagationError);
         if (this.destroyed) return this.closed();
         this.deployments.set(key, { uniqueId: { ...uniqueId }, tenantId: config.tenantId, workerId, versionId, contentHash: bundle.contentHash, limits: { ...config.limits } });
@@ -237,7 +244,7 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
           return failureResult(mapCoworkerdApiError(limitsError));
         }
         this.circuitBreaker.recordSuccess();
-        const [, propagationError] = await this.waitForPropagation(extractRevision(limitsResult?.revision));
+        const [, propagationError] = await this.waitForPropagation(existing.tenantId, limitsResult?.change);
         if (propagationError) return failureResult(propagationError);
         existing.limits = { ...config.limits };
       }
@@ -245,26 +252,35 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
     } catch (error) { return this.failed(error); }
   }
 
-  /** Poll metadata only. Never execute a plugin as a readiness probe. */
-  private async waitForPropagation(expectedRevision?: string): Promise<Result> {
-    const [initial, error] = await this.api.getStatus();
-    if (error) return failureResult(error);
-    const revision = expectedRevision ?? extractRevision(initial.storage?.tenantsRevision);
-    if (!revision) return this.failed(new Error('Missing coworkerd desired-state revision'));
-    const target = BigInt(revision);
+  /** Poll per-tenant deployment confirmation only. Never execute a plugin as a readiness probe. */
+  private async waitForPropagation(
+    tenantId: string,
+    change: CoworkerdChangePosition | null | undefined
+  ): Promise<Result> {
+    if (change === null) {
+      return successResult({});
+    }
+    if (!isValidChangePosition(change)) {
+      return this.failed(new Error('Missing or invalid coworkerd deployment change receipt'));
+    }
     const deadline = Date.now() + (this.deps.propagationTimeoutMs ?? 15_000);
-    let status = initial;
     while (true) {
-      const serving = (status.nodes as Array<{ drain?: { draining?: boolean }; state?: string; storage?: { appliedTenantsRevision?: string }; reachable?: boolean }> | undefined)?.filter((node) => !node.drain?.draining && node.state !== 'draining') ?? [];
-      if (serving.length > 0 && serving.every((node) => {
-        const applied = node.storage?.appliedTenantsRevision;
-        return node.reachable === true && applied && /^\d+$/.test(applied) && BigInt(applied) >= target;
-      })) return successResult({});
-      if (Date.now() >= deadline) return this.failed(new Error('Coworkerd routing propagation timed out; deployment may be active remotely'));
+      const [status, error] = await this.api.getDeploymentStatus(tenantId, change);
+      if (error) return failureResult(mapCoworkerdApiError(error));
+      if (status.complete === true && status.confirmed > 0 && status.unconfirmed === 0) {
+        return successResult({});
+      }
+      if (Date.now() >= deadline) {
+        const unconfirmedDetail = status.unconfirmedNodes?.length
+          ? `; unconfirmedNodes=${status.unconfirmedNodes.join(',')}`
+          : '';
+        return this.failed(
+          new Error(
+            `Coworkerd routing propagation timed out (confirmed=${status.confirmed}, unconfirmed=${status.unconfirmed}${unconfirmedDetail}); deployment may be active remotely`
+          )
+        );
+      }
       await delay(Math.min(this.deps.propagationPollMs ?? 250, deadline - Date.now()), undefined, { signal: this.shutdownSignal.signal });
-      const [next, nextError] = await this.api.getStatus();
-      if (nextError) return failureResult(nextError);
-      status = next;
     }
   }
 
@@ -279,14 +295,23 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
       if ([...this.requests.values()].includes(key)) return this.failed(new Error('Cannot unregister a deployment with active requests'));
       try {
         const [workerResult, error] = await this.api.deleteWorker(deployment.tenantId, deployment.workerId);
-        if (error && !(error.code === 'NOT_FOUND' || (error.data as { status?: number })?.status === 404)) return failureResult(error);
+        const workerNotFound = Boolean(error && isCoworkerdNotFoundError(error));
+        if (error && !workerNotFound) return failureResult(error);
         // Coworkerd Worker removal retains immutable versions. Delete this inactive version too so
         // repeated register/unregister cycles do not consume the tenant's versionsPerWorker quota.
         const [versionResult, versionError] = await this.api.deleteVersion(deployment.tenantId, deployment.workerId, deployment.versionId);
-        if (versionError && !(versionError.code === 'NOT_FOUND' || (versionError.data as { status?: number })?.status === 404)) return failureResult(versionError);
-        const targetRevision = extractRevision(versionResult?.revision) ?? extractRevision(workerResult?.revision);
-        const [, propagationError] = await this.waitForPropagation(targetRevision);
-        if (propagationError) return failureResult(propagationError);
+        const versionNotFound = Boolean(versionError && isCoworkerdNotFoundError(versionError));
+        if (versionError && !versionNotFound) return failureResult(versionError);
+        if (!workerNotFound || !versionNotFound) {
+          const latestChange =
+            versionResult?.change !== undefined && versionResult.change !== null
+              ? versionResult.change
+              : workerResult?.change !== undefined
+                ? workerResult.change
+                : versionResult?.change;
+          const [, propagationError] = await this.waitForPropagation(deployment.tenantId, latestChange);
+          if (propagationError) return failureResult(propagationError);
+        }
         this.deployments.delete(key);
         return successResult({});
       } catch (error) { return this.failed(error); }
@@ -301,7 +326,7 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
     const deployment = cached ?? { uniqueId: { ...uniqueId }, tenantId: config.tenantId, ...this.physicalIdentity(uniqueId, config.tenantId), contentHash: '', limits: config.limits };
     const [remote, error] = await this.api.getWorker(deployment.tenantId, deployment.workerId);
     if (error) {
-      if (error.code === 'NOT_FOUND' || (error.data as { status?: number } | undefined)?.status === 404) {
+      if (isCoworkerdNotFoundError(error)) {
         return successResult({ registered: false, inFlight: 0 });
       }
       return failureResult(error);
@@ -443,6 +468,16 @@ function sameLimits(a: CoworkerdPluginConfigType['limits'], b: CoworkerdPluginCo
   return a.cpuMs === b.cpuMs && a.memoryMiB === b.memoryMiB;
 }
 
-function extractRevision(value: unknown): string | undefined {
-  return typeof value === 'string' && /^\d+$/.test(value) ? value : undefined;
+const UINT64_MAX = 18446744073709551615n;
+
+function isValidChangePosition(value: unknown): value is CoworkerdChangePosition {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<CoworkerdChangePosition>;
+  if (typeof candidate.writer !== 'string' || !/^[0-9a-f]{16}$/.test(candidate.writer)) {
+    return false;
+  }
+  if (typeof candidate.sequence !== 'string' || !/^[1-9][0-9]{0,19}$/.test(candidate.sequence)) {
+    return false;
+  }
+  return BigInt(candidate.sequence) <= UINT64_MAX;
 }

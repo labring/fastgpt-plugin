@@ -28,7 +28,7 @@ import type {
 } from '../local-pool/types';
 
 import type { CoworkerdRuntimeStatus } from './coworkerd-runtime.driver';
-import { isClusterTransportFailure } from './error-handler';
+import { isClusterTransportFailure, isCoworkerdNotFoundCode } from './error-handler';
 import type { HealthCheckResult } from './health-checker';
 
 export type StaticFallbackReason = Extract<
@@ -676,7 +676,10 @@ function isCircuitBreakerOpenCandidate(candidate: ErrorCandidate): boolean {
 }
 
 function isNotFoundFailure(failure: ResultFailure): boolean {
-  if (failure.code === ErrorCode.pluginRuntimePluginNotFound || failure.code === 'NOT_FOUND') {
+  if (
+    failure.code === ErrorCode.pluginRuntimePluginNotFound ||
+    isCoworkerdNotFoundCode(failure.code)
+  ) {
     return true;
   }
   const status = extractStatus(failure.data);

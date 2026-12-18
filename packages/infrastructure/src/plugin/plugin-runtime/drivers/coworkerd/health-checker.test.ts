@@ -11,8 +11,8 @@ describe('Coworkerd HealthChecker', () => {
     const cb = new CircuitBreaker({ failureThreshold: 2 });
     const api = {
       getStatus: vi.fn(async () => successResult<CoworkerdStatusResponse>({
-        storage: { tenantsRevision: '1' },
-        nodes: [{ nodeId: 'n1', reachable: true, state: 'active' }]
+        storage: { tenantsRevision: null, credentialsRevision: null },
+        nodes: [{ nodeId: 'n1', reachable: true, state: 'active', storage: { appliedTenantsRevision: null } }]
       }))
     };
 
@@ -28,8 +28,8 @@ describe('Coworkerd HealthChecker', () => {
     const cb = new CircuitBreaker({ failureThreshold: 1 });
     const api = {
       getStatus: vi.fn(async () => successResult<CoworkerdStatusResponse>({
-        storage: { tenantsRevision: '1' },
-        nodes: [{ nodeId: 'n1', reachable: false, state: 'draining' }]
+        storage: { tenantsRevision: null, credentialsRevision: null },
+        nodes: [{ nodeId: 'n1', reachable: false, state: 'draining', storage: { appliedTenantsRevision: null } }]
       }))
     };
 
@@ -62,7 +62,7 @@ describe('Coworkerd HealthChecker', () => {
     const cb = new CircuitBreaker({ failureThreshold: 1 });
     const api = {
       getStatus: vi.fn(async () => successResult<CoworkerdStatusResponse>({
-        storage: { tenantsRevision: '1' },
+        storage: { tenantsRevision: null, credentialsRevision: null },
         nodes: []
       }))
     };

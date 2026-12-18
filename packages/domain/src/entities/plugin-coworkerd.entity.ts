@@ -6,8 +6,14 @@ export const CoworkerdWorkerLimitsSchema = z.object({
 });
 export type CoworkerdWorkerLimitsType = z.infer<typeof CoworkerdWorkerLimitsSchema>;
 
+const COWORKERD_TENANT_ID_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const RESERVED_COWORKERD_TENANT_IDS = new Set(['default', 'routes', 'generation']);
+
 export const CoworkerdPluginConfigSchema = z.object({
-  tenantId: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).refine((id) => !['routes', 'generation'].includes(id)),
+  tenantId: z
+    .string()
+    .regex(COWORKERD_TENANT_ID_REGEX)
+    .refine((id) => !RESERVED_COWORKERD_TENANT_IDS.has(id)),
   limits: CoworkerdWorkerLimitsSchema
 }).strict();
 export type CoworkerdPluginConfigType = z.infer<typeof CoworkerdPluginConfigSchema>;

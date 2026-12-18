@@ -12,8 +12,9 @@ describe('CoworkerdApiClient', () => {
       status: 200,
       headers: new Headers({ 'content-type': 'application/json' }),
       json: async () => ({
-        apiserver: { version: '0.5.2' },
-        caller: { scope: 'admin' }
+        apiserver: { version: '0.7.0' },
+        caller: { scope: 'admin' },
+        storage: { tenantsRevision: null, credentialsRevision: null }
       })
     });
 
@@ -21,7 +22,7 @@ describe('CoworkerdApiClient', () => {
     const [status, err] = await client.getStatus();
 
     expect(err).toBeNull();
-    expect(status?.apiserver?.version).toBe('0.5.2');
+    expect(status?.apiserver?.version).toBe('0.7.0');
     expect(mockFetch).toHaveBeenCalledWith(
       'http://apiserver.local:8940/v1/status',
       expect.objectContaining({
@@ -47,58 +48,98 @@ describe('CoworkerdApiClient', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('ensureTenant creates tenant when getTenant returns 404', async () => {
+  it('ensureTenant creates tenant with canonical v0.7 id when getTenant returns 404 TENANT_NOT_FOUND', async () => {
     const mockFetch = vi
       .fn()
       .mockResolvedValueOnce({
         ok: false,
         status: 404,
         headers: new Headers({ 'content-type': 'application/json' }),
-        json: async () => ({ code: 'NOT_FOUND', reason: 'tenant not found' })
+        json: async () => ({ code: 'TENANT_NOT_FOUND', reason: 'there is no tenant team-new' })
       })
       .mockResolvedValueOnce({
         ok: true,
-        status: 201,
+        status: 200,
         headers: new Headers({ 'content-type': 'application/json' }),
-        json: async () => ({ name: 'team-new', state: 'active' })
+        json: async () => ({
+          tenant: { id: 'team-new', name: 'team-new', status: 'active' },
+          revision: '1',
+          change: { writer: '0123456789abcdef', sequence: '1' }
+        })
       });
 
     const client = new CoworkerdApiClient({ apiServerUrl, managementToken, fetch: mockFetch as never });
-    const [result, err] = await client.ensureTenant('team-new');
+    const [result, err] = await client.ensureTenant('team-new', { note: 'team workspace' });
 
     expect(err).toBeNull();
-    expect(result).toEqual({ name: 'team-new', state: 'active' });
+    expect(result?.tenant?.id).toBe('team-new');
     expect(mockFetch).toHaveBeenCalledTimes(2);
     expect(mockFetch).toHaveBeenLastCalledWith(
       'http://apiserver.local:8940/v1/tenants',
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ name: 'team-new' })
+        body: JSON.stringify({ id: 'team-new', note: 'team workspace' })
       })
     );
   });
 
-  it('ensureTenant treats 409 conflict during create as success (concurrent creation)', async () => {
-    const mockFetch = vi
+  it('ensureTenant re-reads on 409 conflict: succeeds for concurrent creation, fails for permanently deleted tenant ID', async () => {
+    const concurrentFetch = vi
       .fn()
       .mockResolvedValueOnce({
         ok: false,
         status: 404,
         headers: new Headers({ 'content-type': 'application/json' }),
-        json: async () => ({ code: 'NOT_FOUND', reason: 'tenant not found' })
+        json: async () => ({ code: 'TENANT_NOT_FOUND', reason: 'there is no tenant team-concurrent' })
       })
       .mockResolvedValueOnce({
         ok: false,
         status: 409,
         headers: new Headers({ 'content-type': 'application/json' }),
         json: async () => ({ code: 'CONFLICT', reason: 'tenant already exists' })
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ tenant: { id: 'team-concurrent', name: 'team-concurrent', status: 'active' } })
       });
 
-    const client = new CoworkerdApiClient({ apiServerUrl, managementToken, fetch: mockFetch as never });
-    const [result, err] = await client.ensureTenant('team-concurrent');
+    const concurrentClient = new CoworkerdApiClient({ apiServerUrl, managementToken, fetch: concurrentFetch as never });
+    const [result, err] = await concurrentClient.ensureTenant('team-concurrent');
 
     expect(err).toBeNull();
-    expect(result).toBeUndefined();
+    expect(result?.tenant?.status).toBe('active');
+    expect(concurrentFetch).toHaveBeenCalledTimes(3);
+
+    // Permanently deleted tenant ID: GET still returns 404 TENANT_NOT_FOUND after 409 CONFLICT
+    const deletedFetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ code: 'TENANT_NOT_FOUND', reason: 'there is no tenant team-deleted' })
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 409,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ code: 'CONFLICT', reason: 'tenant id permanently deleted' })
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ code: 'TENANT_NOT_FOUND', reason: 'there is no tenant team-deleted' })
+      });
+
+    const deletedClient = new CoworkerdApiClient({ apiServerUrl, managementToken, fetch: deletedFetch as never });
+    const [, deletedErr] = await deletedClient.ensureTenant('team-deleted');
+
+    expect(deletedErr).not.toBeNull();
+    expect(deletedErr?.code).toBe('CONFLICT');
+    expect(deletedErr?.message).toContain('permanently deleted');
   });
 
   it('ensureTenant propagates errors other than 404 or 409', async () => {
@@ -301,11 +342,42 @@ describe('CoworkerdApiClient', () => {
     expect(err?.message).toBe('ECONNREFUSED');
   });
 
-  it('supports v0.6.4 tenant outbound policy on ensureTenant and updateTenant', async () => {
+  it('getDeploymentStatus queries per-tenant deployment endpoint preserving exact uint64 sequence', async () => {
+    const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        confirmed: 2,
+        unconfirmed: 0,
+        complete: true,
+        confirmedNodes: ['node-0', 'node-1'],
+        unconfirmedNodes: []
+      })
+    );
+
+    const client = new CoworkerdApiClient({ apiServerUrl, managementToken, fetch: mockFetch });
+    const [status, err] = await client.getDeploymentStatus('system', {
+      writer: '0123456789abcdef',
+      sequence: '9007199254740993'
+    });
+
+    expect(err).toBeNull();
+    expect(status).toEqual({
+      confirmed: 2,
+      unconfirmed: 0,
+      complete: true,
+      confirmedNodes: ['node-0', 'node-1'],
+      unconfirmedNodes: []
+    });
+    expect(mockFetch).toHaveBeenCalledWith(
+      `${apiServerUrl}/v1/tenants/system/deployment?writer=0123456789abcdef&sequence=9007199254740993`,
+      expect.objectContaining({ method: 'GET', redirect: 'error' })
+    );
+  });
+
+  it('supports tenant outbound policy on ensureTenant and updateTenant', async () => {
     const mockFetch = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ code: 'NOT_FOUND', reason: 'missing' }, { status: 404 }))
-      .mockResolvedValueOnce(Response.json({ tenant: { name: 't1', outbound: { worker: 'platform/policy' } } }, { status: 201 }))
-      .mockResolvedValueOnce(Response.json({ tenant: { name: 't1', outbound: null, egress: { privateNetwork: true } } }, { status: 200 }));
+      .mockResolvedValueOnce(Response.json({ code: 'TENANT_NOT_FOUND', reason: 'missing' }, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ tenant: { id: 't1', name: 't1', outbound: { worker: 'platform/policy' } } }, { status: 200 }))
+      .mockResolvedValueOnce(Response.json({ tenant: { id: 't1', name: 't1', outbound: null, egress: { privateNetwork: true } } }, { status: 200 }));
 
     const client = new CoworkerdApiClient({ apiServerUrl, managementToken, fetch: mockFetch });
     const [created, createErr] = await client.ensureTenant('t1', {
@@ -315,7 +387,7 @@ describe('CoworkerdApiClient', () => {
     expect(createErr).toBeNull();
     expect(created?.tenant?.outbound).toEqual({ worker: 'platform/policy' });
     expect(JSON.parse(String(mockFetch.mock.calls[1][1]?.body))).toEqual({
-      name: 't1',
+      id: 't1',
       outbound: { worker: 'platform/policy', entrypoint: 'Policy', params: { allowedHosts: ['plugin.internal'] } },
       egress: { privateNetwork: false }
     });
@@ -334,7 +406,7 @@ describe('CoworkerdApiClient', () => {
     });
   });
 
-  it('preserves LOAD_FAILED category and mutation response revisions', async () => {
+  it('preserves LOAD_FAILED category, DEPLOYMENT_OUTCOME_UNKNOWN metadata, and mutation change receipts', async () => {
     const mockFetch = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(
         Response.json(
@@ -342,7 +414,26 @@ describe('CoworkerdApiClient', () => {
           { status: 503 }
         )
       )
-      .mockResolvedValueOnce(Response.json({ revision: '42' }, { status: 200 }));
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            code: 'DEPLOYMENT_OUTCOME_UNKNOWN',
+            reason: 'read the tenant before retrying',
+            tenantId: 't1',
+            attemptedRevision: '43'
+          },
+          { status: 503 }
+        )
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            revision: '42',
+            change: { writer: '0123456789abcdef', sequence: '42' }
+          },
+          { status: 200 }
+        )
+      );
 
     const client = new CoworkerdApiClient({ apiServerUrl, managementToken, fetch: mockFetch });
     const [, uploadErr] = await client.uploadVersion({
@@ -355,8 +446,17 @@ describe('CoworkerdApiClient', () => {
     expect(uploadErr?.code).toBe('LOAD_FAILED');
     expect((uploadErr?.data as { category?: string })?.category).toBe('package-unavailable');
 
+    const [, outcomeErr] = await client.setWorkerLimits('t1', 'w1', { cpuMs: 500, memoryMiB: 256 });
+    expect(outcomeErr?.code).toBe('DEPLOYMENT_OUTCOME_UNKNOWN');
+    expect(outcomeErr?.data).toMatchObject({
+      status: 503,
+      tenantId: 't1',
+      attemptedRevision: '43'
+    });
+
     const [limitsRes, limitsErr] = await client.setWorkerLimits('t1', 'w1', { cpuMs: 500, memoryMiB: 256 });
     expect(limitsErr).toBeNull();
     expect(limitsRes?.revision).toBe('42');
+    expect(limitsRes?.change).toEqual({ writer: '0123456789abcdef', sequence: '42' });
   });
 });

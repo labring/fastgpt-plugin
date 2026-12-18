@@ -13,27 +13,63 @@ const id = { pluginId: 'Get_Time', version: '1.0.0', etag: 'etag-1' };
 const defaults: CoworkerdPluginConfigType = { tenantId: 'system', limits: { cpuMs: 200, memoryMiB: 128 } };
 const gatewayUrl = 'https://plugin.internal/internal/plugin-invoke/v1';
 
+const WRITER_ID = '0123456789abcdef';
+
 function fixture(overrides: Partial<CoworkerdRuntimeDeps> = {}) {
   let config = structuredClone(defaults);
   let revision = 1;
-  const calls: { path: string; method?: string; body: unknown }[] = [];
+  let sequence = 0n;
+  const nextChange = () => {
+    sequence += 1n;
+    return { writer: WRITER_ID, sequence: sequence.toString() };
+  };
+  const calls: { path: string; search: string; method?: string; body: unknown }[] = [];
   const managementFetch = vi.fn<typeof fetch>(async (url, init) => {
-    const path = new URL(String(url)).pathname;
-    calls.push({ path, method: init?.method, body: init?.body });
+    const parsedUrl = new URL(String(url));
+    const path = parsedUrl.pathname;
+    calls.push({ path, search: parsedUrl.search, method: init?.method, body: init?.body });
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer management-only');
-    if (path === '/v1/status') return Response.json({ storage: { tenantsRevision: String(revision) }, nodes: [{ nodeId: 'node-1', reachable: true, storage: { appliedTenantsRevision: String(revision) } }] });
-    if (init?.method === 'GET' && path.endsWith('/system')) return Response.json({ tenant: { name: 'system', defaultLimits: defaults.limits } });
+    if (path === '/v1/status') {
+      return Response.json({
+        storage: { tenantsRevision: null, credentialsRevision: null },
+        nodes: [{ nodeId: 'node-1', reachable: true, storage: { appliedTenantsRevision: null } }]
+      });
+    }
+    if (init?.method === 'GET' && path.endsWith('/deployment')) {
+      return Response.json({
+        confirmed: 1,
+        unconfirmed: 0,
+        complete: true,
+        confirmedNodes: ['node-1'],
+        unconfirmedNodes: []
+      });
+    }
+    if (init?.method === 'GET' && path.endsWith('/system')) {
+      return Response.json({ tenant: { id: 'system', name: 'system', status: 'active', defaultLimits: defaults.limits } });
+    }
     if (init?.method === 'PATCH' && path.endsWith('/system')) {
       revision++;
-      return Response.json({ tenant: { name: 'system', defaultLimits: defaults.limits } });
+      return Response.json({
+        tenant: { id: 'system', name: 'system', status: 'active', defaultLimits: defaults.limits },
+        revision: String(revision),
+        change: nextChange()
+      });
     }
     if (init?.method === 'GET' && path.includes('/workers/')) {
       const workerId = path.split('/').at(-1)!;
       return Response.json({ workerId: `system/${workerId}`, activeVersion: `v-${workerId.slice(3)}`, valid: true, versions: [] });
     }
     revision++;
-    if (path.includes('/versions/')) return Response.json({ active: true });
-    return new Response(null, { status: 204 });
+    const change = nextChange();
+    if (path.includes('/versions/') && init?.method === 'PUT') {
+      return Response.json({
+        activated: true,
+        revision: String(revision),
+        change,
+        record: { revision: String(revision) }
+      });
+    }
+    return Response.json({ revision: String(revision), change });
   });
   const ingressFetch = vi.fn<typeof fetch>(async (_url, init) => new Headers(init?.headers).get('Accept') === 'application/x-ndjson'
     ? new Response('{"event":"chunk","data":{"ok":true}}\n{"event":"end"}\n', { headers: { 'Content-Type': 'application/x-ndjson' } })
@@ -69,7 +105,7 @@ function fixture(overrides: Partial<CoworkerdRuntimeDeps> = {}) {
 }
 
 describe('CoworkerdPluginRuntimeDriver', () => {
-  it('publishes an activating trial-load archive, applies limits and waits for node revisions', async () => {
+  it('publishes an activating trial-load archive, applies limits and waits for per-tenant deployment confirmation', async () => {
     const f = fixture();
     expect((await f.driver.register(id))[1]).toBeNull();
     expect(f.build).toHaveBeenCalledWith(expect.objectContaining({
@@ -83,8 +119,9 @@ describe('CoworkerdPluginRuntimeDriver', () => {
     expect(f.calls.map((c) => [c.method, c.path])).toEqual([
       ['GET', '/v1/tenants/system'],
       ['PUT', `/v1/tenants/system/workers/${buildOptions.workerId}/versions/${buildOptions.versionId}`],
-      ['GET', '/v1/status']
+      ['GET', '/v1/tenants/system/deployment']
     ]);
+    expect(f.calls[2].search).toBe(`?writer=${WRITER_ID}&sequence=1`);
     expect(String(f.managementFetch.mock.calls[1][0])).toContain('?activate=true');
     expect(f.ingressFetch).not.toHaveBeenCalled();
     expect(f.issueToken).not.toHaveBeenCalled();
@@ -215,30 +252,52 @@ describe('CoworkerdPluginRuntimeDriver', () => {
     expect(f.ingressFetch).not.toHaveBeenCalled();
   });
 
-  it('waits for all serving nodes, ignores draining nodes and does not invoke readiness probes', async () => {
+  it('waits until per-tenant deployment reports complete with confirmed > 0 and preserves uint64 sequence digits', async () => {
     let reads = 0;
+    const largeSequence = '9007199254740993';
     const f = fixture();
     const fallback = f.managementFetch.getMockImplementation()!;
     f.managementFetch.mockImplementation(async (url, init) => {
-      if (new URL(String(url)).pathname !== '/v1/status') return fallback(url, init);
-      return Response.json({ storage: { tenantsRevision: '9007199254740994' }, nodes: [
-        { nodeId: 'n1', reachable: true, storage: { appliedTenantsRevision: ++reads > 1 ? '9007199254740994' : '9007199254740993' } },
-        { nodeId: 'n2', reachable: true, drain: { draining: true }, storage: { appliedTenantsRevision: '0' } }
-      ] });
+      const parsed = new URL(String(url));
+      if (parsed.pathname.includes('/versions/') && init?.method === 'PUT') {
+        return Response.json({
+          activated: true,
+          revision: '10',
+          change: { writer: WRITER_ID, sequence: largeSequence }
+        });
+      }
+      if (parsed.pathname === '/v1/tenants/system/deployment') {
+        expect(parsed.searchParams.get('writer')).toBe(WRITER_ID);
+        expect(parsed.searchParams.get('sequence')).toBe(largeSequence);
+        reads++;
+        if (reads === 1) {
+          // Unknown membership (both counts zero) must not be treated as complete
+          return Response.json({ confirmed: 0, unconfirmed: 0, complete: false, confirmedNodes: [], unconfirmedNodes: [] });
+        }
+        if (reads === 2) {
+          return Response.json({ confirmed: 1, unconfirmed: 1, complete: false, confirmedNodes: ['n1'], unconfirmedNodes: ['n2'] });
+        }
+        return Response.json({ confirmed: 2, unconfirmed: 0, complete: true, confirmedNodes: ['n1', 'n2'], unconfirmedNodes: [] });
+      }
+      return fallback(url, init);
     });
     expect((await f.driver.register(id))[1]).toBeNull();
-    expect(reads).toBe(2);
+    expect(reads).toBe(3);
     expect(f.ingressFetch).not.toHaveBeenCalled();
   });
 
-  it('reports propagation timeout without marking the deployment ready or deleting possibly active code', async () => {
+  it('reports propagation timeout with unconfirmed nodes without marking the deployment ready or deleting possibly active code', async () => {
     const f = fixture();
     const fallback = f.managementFetch.getMockImplementation()!;
-    f.managementFetch.mockImplementation(async (url, init) => String(url).endsWith('/v1/status')
-      ? Response.json({ storage: { tenantsRevision: '3' }, nodes: [{ nodeId: 'n', reachable: false }] })
-      : fallback(url, init));
+    f.managementFetch.mockImplementation(async (url, init) =>
+      new URL(String(url)).pathname === '/v1/tenants/system/deployment'
+        ? Response.json({ confirmed: 0, unconfirmed: 1, complete: false, confirmedNodes: [], unconfirmedNodes: ['node-1'] })
+        : fallback(url, init)
+    );
     const [, error] = await f.driver.register(id);
-    expect((error?.error.cause as Error)?.message).toContain('propagation timed out');
+    const causeMsg = (error?.error.cause as Error)?.message ?? '';
+    expect(causeMsg).toContain('Coworkerd routing propagation timed out');
+    expect(causeMsg).toContain('unconfirmedNodes=node-1');
     // The API server can report the new desired state before all nodes apply it;
     // register returned a propagation timeout, so callers must not treat it as ready.
     expect((await f.driver.status(id))[0]?.registered).toBe(true);
@@ -267,8 +326,8 @@ describe('CoworkerdPluginRuntimeDriver', () => {
     expect(status[0]).toMatchObject({ registered: true, deployment: { tenantId: 'system', workerId: expect.stringMatching(/^fg-/), versionId: expect.stringMatching(/^v-/) }, remote: { valid: true } });
     const absent = fixture();
     absent.managementFetch.mockImplementation(async (url) => String(url).includes('/workers/')
-      ? Response.json({ code: 'NOT_FOUND', reason: 'not deployed' }, { status: 404 })
-      : Response.json({ name: 'system' }));
+      ? Response.json({ code: 'WORKER_NOT_FOUND', reason: 'no deployed Worker' }, { status: 404 })
+      : Response.json({ tenant: { id: 'system', name: 'system', status: 'active' } }));
     expect((await absent.driver.status(id))[0]).toEqual({ registered: false, inFlight: 0 });
   });
 
@@ -278,7 +337,24 @@ describe('CoworkerdPluginRuntimeDriver', () => {
     expect(f.calls.filter((c) => c.method === 'DELETE')).toHaveLength(2);
     expect(f.calls.find((c) => c.method === 'DELETE')?.path).toMatch(/\/workers\/fg-/);
     expect(f.calls.find((c) => c.method === 'DELETE' && c.path.includes('/versions/'))?.path).toMatch(/\/versions\/v-/);
+    expect(f.calls.at(-1)).toMatchObject({ method: 'GET', path: '/v1/tenants/system/deployment', search: `?writer=${WRITER_ID}&sequence=2` });
     expect(f.build).not.toHaveBeenCalled();
+
+    // When both worker and version are already 404 (WORKER_NOT_FOUND / VERSION_NOT_FOUND), unregister succeeds without polling /deployment
+    const alreadyGone = fixture();
+    const fallback = alreadyGone.managementFetch.getMockImplementation()!;
+    alreadyGone.managementFetch.mockImplementation(async (url, init) => {
+      if (init?.method === 'DELETE') {
+        const path = new URL(String(url)).pathname;
+        return Response.json(
+          { code: path.includes('/versions/') ? 'VERSION_NOT_FOUND' : 'WORKER_NOT_FOUND', reason: 'missing' },
+          { status: 404 }
+        );
+      }
+      return fallback(url, init);
+    });
+    expect((await alreadyGone.driver.unregister(id))[1]).toBeNull();
+    expect(alreadyGone.calls.some((c) => c.path.endsWith('/deployment'))).toBe(false);
   });
 
   it('shuts down without deleting remote deployments and rejects new work', async () => {
@@ -331,31 +407,63 @@ describe('CoworkerdPluginRuntimeDriver', () => {
     expect(f.calls.map((c) => [c.method, c.path])).toEqual([
       ['GET', '/v1/tenants/system'],
       ['PUT', `/v1/tenants/system/workers/${buildOptions.workerId}/versions/${buildOptions.versionId}`],
-      ['GET', '/v1/status']
+      ['GET', '/v1/tenants/system/deployment']
     ]);
   });
 
-  it('waits for upload response record.revision even when /v1/status storage.tenantsRevision lags behind', async () => {
-    let statusReads = 0;
-    const f = fixture();
-    const fallback = f.managementFetch.getMockImplementation()!;
-    f.managementFetch.mockImplementation(async (url, init) => {
-      const path = new URL(String(url)).pathname;
-      if (path.includes('/versions/') && init?.method === 'PUT') {
-        return Response.json({ versionId: 'v1', active: true, record: { revision: '10' } });
-      }
-      if (path === '/v1/status') {
-        statusReads++;
-        return Response.json({
-          storage: { tenantsRevision: '8' },
-          nodes: [{ nodeId: 'node-1', reachable: true, summaryAgeMs: 120, storage: { appliedTenantsRevision: statusReads > 1 ? '10' : '9' } }]
-        });
+  it('skips deployment polling when change is null and fails when change receipt is missing', async () => {
+    const unchanged = fixture();
+    const fallback = unchanged.managementFetch.getMockImplementation()!;
+    unchanged.managementFetch.mockImplementation(async (url, init) => {
+      if (new URL(String(url)).pathname.includes('/versions/') && init?.method === 'PUT') {
+        return Response.json({ activated: true, revision: '4', change: null });
       }
       return fallback(url, init);
     });
+    expect((await unchanged.driver.register(id))[1]).toBeNull();
+    expect(unchanged.calls.some((c) => c.path.endsWith('/deployment'))).toBe(false);
 
-    expect((await f.driver.register(id))[1]).toBeNull();
-    expect(statusReads).toBe(2);
+    const missingReceipt = fixture();
+    const fallback2 = missingReceipt.managementFetch.getMockImplementation()!;
+    missingReceipt.managementFetch.mockImplementation(async (url, init) => {
+      if (new URL(String(url)).pathname.includes('/versions/') && init?.method === 'PUT') {
+        return Response.json({ activated: true, revision: '4' });
+      }
+      return fallback2(url, init);
+    });
+    const [, missingErr] = await missingReceipt.driver.register(id);
+    expect((missingErr?.error.cause as Error)?.message).toContain('deployment change receipt');
+  });
+
+  it('retries uploadVersion once on transient 503 TRIAL_UNAVAILABLE and fails if retry also returns TRIAL_UNAVAILABLE', async () => {
+    let putAttempts = 0;
+    const recovering = fixture();
+    const fallback = recovering.managementFetch.getMockImplementation()!;
+    recovering.managementFetch.mockImplementation(async (url, init) => {
+      if (new URL(String(url)).pathname.includes('/versions/') && init?.method === 'PUT') {
+        putAttempts++;
+        if (putAttempts === 1) {
+          return Response.json({ code: 'TRIAL_UNAVAILABLE', reason: 'catalog recheck crossed trial' }, { status: 503 });
+        }
+      }
+      return fallback(url, init);
+    });
+    expect((await recovering.driver.register(id))[1]).toBeNull();
+    expect(putAttempts).toBe(2);
+
+    let failedPutAttempts = 0;
+    const persistent = fixture();
+    const fallback2 = persistent.managementFetch.getMockImplementation()!;
+    persistent.managementFetch.mockImplementation(async (url, init) => {
+      if (new URL(String(url)).pathname.includes('/versions/') && init?.method === 'PUT') {
+        failedPutAttempts++;
+        return Response.json({ code: 'TRIAL_UNAVAILABLE', reason: 'no node available' }, { status: 503 });
+      }
+      return fallback2(url, init);
+    });
+    const [, err] = await persistent.driver.register(id);
+    expect(failedPutAttempts).toBe(2);
+    expect(err?.code).toBe(ErrorCode.pluginRuntimeClusterUnavailable);
   });
 
   it('maps setWorkerLimits 503 DEPLOYMENT_OUTCOME_UNKNOWN to cluster unavailable and records breaker failure', async () => {

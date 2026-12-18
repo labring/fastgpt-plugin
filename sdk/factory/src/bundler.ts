@@ -99,11 +99,18 @@ function resolveNodeCompatBuiltin(id: string): string | undefined {
 
 const require = createRequire(import.meta.url);
 
-export async function buildWorkerBundle(options: WorkerBuildOptions): Promise<WorkerBuildResult> {
+const COWORKERD_TENANT_ID_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const COWORKERD_IDENTIFIER_REGEX = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const RESERVED_TENANT_IDS = new Set(['default', 'routes', 'generation']);
+
+function validatePackageMetadata(options: Pick<WorkerPackageOptions, 'tenantId' | 'workerId' | 'versionId' | 'compatibilityDate'>): void {
+  if (!COWORKERD_TENANT_ID_REGEX.test(options.tenantId) || RESERVED_TENANT_IDS.has(options.tenantId)) {
+    throw new Error('Invalid tenantId: expected 1-63 lowercase letters, digits or hyphens without leading/trailing hyphen and not reserved');
+  }
   for (const [label, value] of Object.entries({
-    tenantId: options.tenantId, workerId: options.workerId, versionId: options.versionId
+    workerId: options.workerId, versionId: options.versionId
   })) {
-    if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(value)) {
+    if (!COWORKERD_IDENTIFIER_REGEX.test(value)) {
       throw new Error(`Invalid ${label}: expected 1-63 lowercase letters, digits or hyphens`);
     }
   }
@@ -112,6 +119,10 @@ export async function buildWorkerBundle(options: WorkerBuildOptions): Promise<Wo
       !Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 10) !== options.compatibilityDate) {
     throw new Error('Invalid compatibilityDate: expected a real YYYY-MM-DD date');
   }
+}
+
+export async function buildWorkerBundle(options: WorkerBuildOptions): Promise<WorkerBuildResult> {
+  validatePackageMetadata(options);
   return packageWorkerBundle({ ...options, code: await compileWorker(options) });
 }
 
@@ -196,18 +207,7 @@ export async function compileWorker(options: WorkerCompileOptions): Promise<stri
 
 /** Wrap an already compiled module in deployment-specific coworkerd metadata. */
 export async function packageWorkerBundle(options: WorkerPackageOptions): Promise<WorkerBuildResult> {
-  for (const [label, value] of Object.entries({
-    tenantId: options.tenantId, workerId: options.workerId, versionId: options.versionId
-  })) {
-    if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(value)) {
-      throw new Error(`Invalid ${label}: expected 1-63 lowercase letters, digits or hyphens`);
-    }
-  }
-  const date = new Date(`${options.compatibilityDate}T00:00:00Z`);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(options.compatibilityDate) ||
-      !Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 10) !== options.compatibilityDate) {
-    throw new Error('Invalid compatibilityDate: expected a real YYYY-MM-DD date');
-  }
+  validatePackageMetadata(options);
   if (options.limits !== undefined) {
     if (!options.activate) {
       throw new Error('Worker limits can only be set on an activating upload');

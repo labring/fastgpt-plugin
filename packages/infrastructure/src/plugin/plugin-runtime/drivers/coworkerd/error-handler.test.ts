@@ -111,11 +111,16 @@ describe('Coworkerd error handler', () => {
     expect(mapErrorToFailureKind(mapped)).toBe('trial_load_failed');
   });
 
-  it('treats v0.6.3 node capacity and unknown outcome 503s as cluster unavailable rather than quota violations', async () => {
+  it('treats node capacity, catalog admission, and unknown outcome 503s as cluster unavailable rather than quota violations', async () => {
     for (const payload of [
       { code: 'PROCESS_MEMORY_PRESSURE', reason: 'process memory pressure' },
       { code: 'NODE_CPU_SATURATED', reason: 'node cpu saturated' },
-      { code: 'DEPLOYMENT_OUTCOME_UNKNOWN', reason: 'manifest outcome unknown' }
+      { code: 'DEPLOYMENT_OUTCOME_UNKNOWN', reason: 'manifest outcome unknown' },
+      { code: 'MISS_LIMIT', reason: 'cold tenant lookup rate limit reached' },
+      { code: 'CACHE_FULL', reason: 'node catalog cache is full' },
+      { code: 'DELETION_INCOMPLETE', reason: 'tenant deletion paused by storage' },
+      { code: 'RESULT_UNCERTAIN', reason: 'downstream outcome uncertain' },
+      { code: 'DO_SHARD_WAITING', reason: 'durable object shard waiting' }
     ]) {
       const response = new Response(JSON.stringify(payload), {
         status: 503,
@@ -129,20 +134,45 @@ describe('Coworkerd error handler', () => {
     }
   });
 
-  it('does not misclassify 422 QUOTA_EXCEEDED as pluginRuntimeTrialLoadFailed', async () => {
-    const response = new Response(JSON.stringify({ code: 'QUOTA_EXCEEDED', reason: 'maxWorkerCpuMs exceeded' }), {
-      status: 422,
-      headers: { 'Content-Type': 'application/json' }
-    });
-    const httpErr = await mapCoworkerdHttpError(response);
-    expect(httpErr.code).toBe(ErrorCode.pluginInvokeFailed);
+  it('maps v0.7.0 resource not-found codes to pluginRuntimePluginNotFound', async () => {
+    for (const code of ['TENANT_NOT_FOUND', 'WORKER_NOT_FOUND', 'VERSION_NOT_FOUND']) {
+      const httpErr = await mapCoworkerdHttpError(
+        new Response(JSON.stringify({ code, reason: 'missing' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      );
+      expect(httpErr.code).toBe(ErrorCode.pluginRuntimePluginNotFound);
+      expect(isClusterTransportFailure(httpErr, 404)).toBe(false);
 
-    const apiErr = mapCoworkerdApiError({
-      code: 'QUOTA_EXCEEDED',
-      message: 'maxWorkerCpuMs exceeded',
-      data: { status: 422 }
-    });
-    expect(apiErr.code).toBe(ErrorCode.operationFailed);
+      const apiErr = mapCoworkerdApiError({ code, message: 'missing', data: { status: 404, code } });
+      expect(apiErr.code).toBe(ErrorCode.pluginRuntimePluginNotFound);
+    }
+  });
+
+  it('does not misclassify 422 QUOTA_EXCEEDED / DEPLOYMENT_REFUSED or 413 PACKAGE_TOO_LARGE / MANIFEST_TOO_LARGE as trial_load_failed or cluster unavailable', async () => {
+    for (const [status, code] of [
+      [422, 'QUOTA_EXCEEDED'],
+      [422, 'DEPLOYMENT_REFUSED'],
+      [413, 'PACKAGE_TOO_LARGE'],
+      [413, 'MANIFEST_TOO_LARGE']
+    ] as const) {
+      const response = new Response(JSON.stringify({ code, reason: `${code} limit exceeded` }), {
+        status,
+        headers: { 'Content-Type': 'application/json' }
+      });
+      const httpErr = await mapCoworkerdHttpError(response);
+      expect(httpErr.code).toBe(ErrorCode.pluginInvokeFailed);
+      expect(isClusterTransportFailure(httpErr, status)).toBe(false);
+
+      const apiErr = mapCoworkerdApiError({
+        code,
+        message: `${code} limit exceeded`,
+        data: { status }
+      });
+      expect(apiErr.code).toBe(ErrorCode.operationFailed);
+      expect(isClusterTransportFailure(apiErr, status)).toBe(false);
+    }
   });
 
   it('treats LOAD_FAILED with category package-unavailable as transient cluster unavailable rather than trial_load_failed', async () => {

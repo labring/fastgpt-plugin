@@ -155,6 +155,8 @@ describe('buildWorkerBundle', () => {
 
   it('validates package identifiers and compatibility date before building', async () => {
     const options = await fixture();
+    await expect(buildWorkerBundle({ ...options, tenantId: 'default' })).rejects.toThrow('Invalid tenantId');
+    await expect(buildWorkerBundle({ ...options, tenantId: 'team-' })).rejects.toThrow('Invalid tenantId');
     await expect(buildWorkerBundle({ ...options, workerId: '../escape' })).rejects.toThrow('Invalid workerId');
     await expect(buildWorkerBundle({ ...options, compatibilityDate: '2026-02-30' })).rejects.toThrow('Invalid compatibilityDate');
     await expect(buildWorkerBundle({ ...options, invokeGatewayUrl: 'file:///tmp/gateway' })).rejects.toThrow('HTTP(S)');

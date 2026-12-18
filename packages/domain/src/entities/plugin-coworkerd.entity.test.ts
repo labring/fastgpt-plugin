@@ -45,7 +45,9 @@ describe('CoworkerdConfigSchema', () => {
 
   it('validates tenant identity and infrastructure-only plugin configuration', () => {
     expect(CoworkerdPluginConfigSchema.parse({ tenantId: 'project-1', limits: {} })).toEqual({ tenantId: 'project-1', limits: { cpuMs: 30_000, memoryMiB: 128 } });
-    for (const tenantId of ['routes', 'generation', '../x', '', 'Tenant']) {
+    expect(CoworkerdPluginConfigSchema.parse({ tenantId: 'a', limits: {} }).tenantId).toBe('a');
+    expect(CoworkerdPluginConfigSchema.parse({ tenantId: 'a'.repeat(63), limits: {} }).tenantId).toBe('a'.repeat(63));
+    for (const tenantId of ['default', 'routes', 'generation', 'project-', '-project', 'a'.repeat(64), '../x', '', 'Tenant']) {
       expect(CoworkerdPluginConfigSchema.safeParse({ tenantId, limits: {} }).success).toBe(false);
     }
     expect(CoworkerdPluginConfigSchema.safeParse({ tenantId: 'system', limits: {}, invokeToken: 'secret' }).success).toBe(false);

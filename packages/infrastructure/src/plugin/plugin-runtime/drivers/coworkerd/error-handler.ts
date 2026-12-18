@@ -10,6 +10,16 @@ export type CoworkerdErrorPayload = {
   [key: string]: unknown;
 };
 
+const COWORKERD_NOT_FOUND_ERROR_CODES: Record<string, true> = {
+  NOT_FOUND: true,
+  TENANT_NOT_FOUND: true,
+  WORKER_NOT_FOUND: true,
+  VERSION_NOT_FOUND: true,
+  SECRET_NOT_FOUND: true,
+  NODE_NOT_FOUND: true,
+  ROUTE_NOT_FOUND: true
+};
+
 const TRANSIENT_CLUSTER_ERROR_CODES: Record<string, true> = {
   DEPLOYMENT_OUTCOME_UNKNOWN: true,
   STORAGE_UNAVAILABLE: true,
@@ -22,8 +32,36 @@ const TRANSIENT_CLUSTER_ERROR_CODES: Record<string, true> = {
   PROCESS_UNAVAILABLE: true,
   QUARANTINE_UNAVAILABLE: true,
   PLACEMENT_EXHAUSTED: true,
-  PEER_UNAVAILABLE: true
+  PEER_UNAVAILABLE: true,
+  // Coworkerd v0.7.0+ per-tenant catalog admission, storage & DO transient codes
+  MISS_LIMIT: true,
+  CACHE_FULL: true,
+  DELETION_INCOMPLETE: true,
+  SECRET_UNAVAILABLE: true,
+  ASSET_UNAVAILABLE: true,
+  RESULT_UNCERTAIN: true,
+  WEBSOCKET_NODE_CAPACITY: true,
+  DO_SHARD_WAITING: true,
+  DO_VERSION_DRAINING: true,
+  DO_UNAVAILABLE: true,
+  DO_OWNER_EXPIRED: true,
+  DO_OWNER_DRAINING: true,
+  DO_RECOVERING: true
 };
+
+export function isCoworkerdNotFoundCode(code?: string): boolean {
+  return typeof code === 'string' && COWORKERD_NOT_FOUND_ERROR_CODES[code.toUpperCase()] === true;
+}
+
+export function isCoworkerdNotFoundError(error: unknown): boolean {
+  if (!isRecord(error)) return false;
+  if (error.code === ErrorCode.pluginRuntimePluginNotFound) return true;
+  if (typeof error.code === 'string' && isCoworkerdNotFoundCode(error.code)) return true;
+  const data = isRecord(error.data) ? error.data : undefined;
+  if (typeof data?.status === 'number' && data.status === 404) return true;
+  if (typeof data?.code === 'string' && isCoworkerdNotFoundCode(data.code)) return true;
+  return false;
+}
 
 export function isPackageUnavailableLoadFailure(code?: string, category?: string): boolean {
   return code?.toUpperCase() === 'LOAD_FAILED' && category?.toLowerCase() === 'package-unavailable';
@@ -96,8 +134,8 @@ export async function mapCoworkerdHttpError(response: Response): Promise<Registe
     });
   }
 
-  // 4. 404 Route / Worker Not Found
-  if (status === 404 || normalizedCode === 'ROUTE_NOT_FOUND') {
+  // 4. 404 Route / Tenant / Worker / Version Not Found
+  if (status === 404 || isCoworkerdNotFoundCode(normalizedCode)) {
     return createError(ErrorCode.pluginRuntimePluginNotFound, {
       message: `Coworkerd worker route not found: ${reason}`,
       data: { status, code, reason }
@@ -161,7 +199,7 @@ export function mapCoworkerdApiError(error: unknown): RegisteredError {
       });
     }
 
-    if (code === 'NOT_FOUND' || status === 404) {
+    if (isCoworkerdNotFoundCode(code) || status === 404) {
       return createError(ErrorCode.pluginRuntimePluginNotFound, {
         message: `Coworkerd resource not found: ${message}`,
         data: error
