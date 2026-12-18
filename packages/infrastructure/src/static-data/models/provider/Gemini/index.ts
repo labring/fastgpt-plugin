@@ -50,6 +50,21 @@ const models: ProviderConfigType = {
     },
     {
       type: ModelTypeEnum.llm,
+      model: 'gemini-helium',
+      maxContext: 1048576,
+      maxTokens: 65536,
+      quoteMaxToken: 983040,
+      vision: true,
+      audio: true,
+      video: true,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+      toolChoice: true,
+      responseFormatList: ['text', 'json_object', 'json_schema']
+    },
+    {
+      type: ModelTypeEnum.llm,
       model: 'gemini-4-hydrogen',
       maxContext: 1048576,
       maxTokens: 65536,
