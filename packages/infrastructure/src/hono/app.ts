@@ -23,7 +23,18 @@ app.use(
 );
 app.use('*', requestId());
 app.use('*', loggerHonoMiddleware);
-app.use('/api/*', bearerHonoAuthMiddleware);
+// Routes that authenticate via their own scoped credential in the request body
+// rather than the internal service-to-service AUTH_TOKEN.
+const PUBLIC_API_ROUTES = new Set(['POST /api/plugin/debug-sessions/connection-key:exchange']);
+
+app.use('/api/*', async (c, next) => {
+  if (PUBLIC_API_ROUTES.has(`${c.req.method} ${c.req.path}`)) {
+    await next();
+    return;
+  }
+
+  return bearerHonoAuthMiddleware(c, next);
+});
 // #endregion
 
 // #region ============= route =================

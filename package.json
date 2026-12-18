@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
+    "test:cases": "node .agents/skills/fastgpt-plugin-integration-test-runner/scripts/execute.mjs",
     "prepare": "node scripts/prepare-husky.mjs",
     "postinstall": "pnpm build:sdk-factory",
     "lint": "eslint --fix",

@@ -38,6 +38,21 @@ pnpm typecheck
 pnpm lint
 ```
 
+### Integration Test Cases (Manual Only, Excluded from CI)
+
+Integration test cases live under `.agents/test/` and are authored/executed with the repo skills (`fastgpt-plugin-integration-test-case` and `fastgpt-plugin-integration-test-runner`):
+
+```bash
+# Validate the case catalog
+node .agents/skills/fastgpt-plugin-integration-test-case/scripts/catalog.mjs validate
+
+# Start the local read-only case reader (http://127.0.0.1:4317/)
+node .agents/skills/fastgpt-plugin-integration-test-case/scripts/catalog.mjs serve
+
+# Run automated scripts for an initialized temporary report
+pnpm test:cases --report /path/to/report.html
+```
+
 ## Repository Structure
 
 This repository is a pnpm workspace monorepo.
