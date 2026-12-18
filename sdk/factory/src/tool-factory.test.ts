@@ -14,6 +14,7 @@ import {
 import {
   createToolHandler,
   defineTool,
+  defineToolSet,
   type InputSchemaMetaType,
   type OutputSchemaMetaType,
   type SecretSchemaMetaType,
@@ -837,6 +838,189 @@ describe('ToolFactory schema metadata', () => {
       title: 'API Key',
       isSecret: true
     });
+  });
+});
+
+describe('ToolFactory lifecycle hooks and systemVar sanitization', () => {
+  const previousRuntimeMode = process.env.RUNTIME_MODE;
+
+  afterEach(() => {
+    setCurrentLocalDebugRuntime(undefined);
+    if (previousRuntimeMode === undefined) {
+      delete process.env.RUNTIME_MODE;
+    } else {
+      process.env.RUNTIME_MODE = previousRuntimeMode;
+    }
+  });
+
+  it('injects strongly typed Readonly appState into defineTool and runs shutdown on host.shutdown', async () => {
+    const runtime = createLocalDebugRuntime();
+    setCurrentLocalDebugRuntime(runtime);
+    process.env.RUNTIME_MODE = 'dev';
+
+    let startupCount = 0;
+    const shutdownSeen: string[] = [];
+    let capturedSystemVar: Record<string, unknown> | undefined;
+
+    defineTool({
+      manifest: {
+        pluginId: 'lifecycle-tool',
+        name: { en: 'Lifecycle Tool', 'zh-CN': '生命周期工具' },
+        description: { en: 'Lifecycle Tool', 'zh-CN': '生命周期工具' },
+        version: '0.0.1',
+        versionDescription: { en: 'Test', 'zh-CN': '测试' },
+        tags: ['tools']
+      },
+      startup: async () => {
+        startupCount += 1;
+        return {
+          prefix: 'warm',
+          version: 2
+        };
+      },
+      shutdown: async (appState) => {
+        const prefix: string = appState.prefix;
+        shutdownSeen.push(`${prefix}:${appState.version}`);
+      },
+      handler: {
+        inputSchema: z.object({ text: z.string() }),
+        outputSchema: z.object({ value: z.string() }),
+        handler: async (input, ctx) => {
+          const prefix: string = ctx.appState.prefix;
+          capturedSystemVar = ctx.systemVar as unknown as Record<string, unknown>;
+          return {
+            value: `${prefix}:${ctx.appState.version}:${input.text}`
+          };
+        }
+      }
+    });
+
+    await runtime.waitUntilReady();
+
+    for (const text of ['one', 'two']) {
+      const response = await runtime.invokePlugin<
+        { input: Record<string, unknown>; systemVar: Record<string, unknown> },
+        void,
+        never,
+        PluginStreamMessageType
+      >('run', {
+        input: { text },
+        systemVar: {
+          app: { id: 'app-1', name: 'App' },
+          chat: { chatId: 'chat-1', usageId: 'chat-usage-1' },
+          invokeToken: 'secret-token',
+          teamId: 'team-1',
+          time: '2026-01-01T00:00:00.000Z',
+          usageId: 'root-usage-1'
+        }
+      });
+
+      const messages: PluginStreamMessageType[] = [];
+      await response.output!.stream.consume((chunk) => {
+        messages.push(chunk);
+      });
+
+      expect(messages).toEqual([
+        {
+          type: 'response',
+          data: { value: `warm:2:${text}` }
+        }
+      ]);
+    }
+
+    expect(startupCount).toBe(1);
+    expect(capturedSystemVar).toEqual({
+      app: { id: 'app-1', name: 'App' },
+      chat: { chatId: 'chat-1', usageId: 'chat-usage-1' },
+      time: '2026-01-01T00:00:00.000Z',
+      usageId: 'root-usage-1'
+    });
+    expect(capturedSystemVar).not.toHaveProperty('invokeToken');
+    expect(capturedSystemVar).not.toHaveProperty('teamId');
+
+    const shutdownRes = await runtime.hostChannel.request(PluginChannelHostMethod.shutdown, {
+      reason: 'test-end'
+    });
+    expect(shutdownRes.result).toEqual({ accepted: true });
+    expect(shutdownSeen).toEqual(['warm:2']);
+  });
+
+  it('shares a single startup appState across defineToolSet children', async () => {
+    const runtime = createLocalDebugRuntime();
+    setCurrentLocalDebugRuntime(runtime);
+    process.env.RUNTIME_MODE = 'dev';
+
+    let startupCount = 0;
+
+    defineToolSet({
+      manifest: {
+        pluginId: 'lifecycle-toolset',
+        name: { en: 'Lifecycle ToolSet', 'zh-CN': '生命周期工具集' },
+        description: { en: 'Lifecycle ToolSet', 'zh-CN': '生命周期工具集' },
+        version: '0.0.1',
+        versionDescription: { en: 'Test', 'zh-CN': '测试' },
+        tags: ['tools']
+      },
+      startup: async () => {
+        startupCount += 1;
+        return { sharedKey: 'toolset-state' };
+      },
+      children: (createHandler) => [
+        {
+          id: 'alpha',
+          name: { en: 'Alpha', 'zh-CN': 'Alpha' },
+          description: { en: 'Alpha', 'zh-CN': 'Alpha' },
+          handler: createHandler({
+            inputSchema: z.object({}),
+            outputSchema: z.object({ key: z.string() }),
+            handler: async (_input, ctx) => ({
+              key: `alpha:${ctx.appState.sharedKey}`
+            })
+          })
+        },
+        {
+          id: 'beta',
+          name: { en: 'Beta', 'zh-CN': 'Beta' },
+          description: { en: 'Beta', 'zh-CN': 'Beta' },
+          handler: createHandler({
+            inputSchema: z.object({}),
+            outputSchema: z.object({ key: z.string() }),
+            handler: async (_input, ctx) => ({
+              key: `beta:${ctx.appState.sharedKey}`
+            })
+          })
+        }
+      ]
+    });
+
+    await runtime.waitUntilReady();
+
+    for (const childId of ['alpha', 'beta']) {
+      const response = await runtime.invokePlugin<
+        { input: Record<string, unknown>; systemVar: Record<string, unknown>; childId: string },
+        void,
+        never,
+        PluginStreamMessageType
+      >('run', {
+        childId,
+        input: {},
+        systemVar: {}
+      });
+
+      const messages: PluginStreamMessageType[] = [];
+      await response.output!.stream.consume((chunk) => {
+        messages.push(chunk);
+      });
+
+      expect(messages).toEqual([
+        {
+          type: 'response',
+          data: { key: `${childId}:toolset-state` }
+        }
+      ]);
+    }
+
+    expect(startupCount).toBe(1);
   });
 });
 

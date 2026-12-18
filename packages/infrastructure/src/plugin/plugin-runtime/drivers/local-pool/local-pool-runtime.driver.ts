@@ -19,6 +19,10 @@ import type { I18nStringType } from '@domain/value-objects/i18n-string.vo';
 import type { PluginUniqueIdType } from '@domain/value-objects/plugin.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import type { StreamData } from '@domain/value-objects/stream.vo';
+import {
+  type SystemVarType,
+  toPluginRuntimeSystemVar
+} from '@domain/value-objects/system-var.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 import type { RedisClient } from '@infrastructure/redis/redis-client';
 import { isAbortError } from '@shared/utils/abort';
@@ -69,8 +73,13 @@ export class LocalPoolPluginRuntimeManager
   private readonly managerConfig: LocalPoolGlobalConfigType;
   /** 插件状态缓存 */
   private readonly plugins = new Map<string, LocalPoolPluginItemType>();
-  /** key: pluginId, value: 这个 pluginId 对印的所有 id */
+  /** key: pluginId, value: 这个 pluginId 对应的所有 runtimeId（包含共享池与租户分池） */
   private readonly pluginIdMap = new Map<string, string[]>();
+  /** 并发租户池懒创建去重表，避免同租户首个并发请求重复建池 */
+  private readonly pendingTenantRegistrations = new Map<
+    string,
+    Promise<LocalPoolPluginItemType | undefined>
+  >();
   /** 注册中的插件预留的 minPods，避免并发注册同时通过全局配额检查 */
   private pendingPodReservations = 0;
   private versionKeyStore: VersionKeyStore;
@@ -123,9 +132,10 @@ export class LocalPoolPluginRuntimeManager
     return successResult(this.getGlobalMetricsSnapshot());
   }
 
-  /** uniqueId 转为一个字符串，可以直接从 map 中拿到 */
-  private getRuntimeId({ etag, pluginId, version }: PluginUniqueIdType) {
-    return `localPool@${pluginId}@${version}@${etag}`;
+  /** uniqueId（及可选 teamId）转为 runtimeId 字符串，后缀拼接 teamId 保持指标属性解析位次不变 */
+  private getRuntimeId({ etag, pluginId, version }: PluginUniqueIdType, teamId?: string) {
+    const baseId = `localPool@${pluginId}@${version}@${etag}`;
+    return teamId ? `${baseId}@${teamId}` : baseId;
   }
 
   private getConfigVersionKey(pluginId: string) {
@@ -133,22 +143,25 @@ export class LocalPoolPluginRuntimeManager
   }
 
   /**
-   * 获得一个插件实例，检查该插件的 VersionKey，如果已经过期，则需要立即触发更新
+   * 获得一个插件实例，检查该插件的 VersionKey，如果已经过期，则需要立即触发更新。
+   * 当传入 teamId 时（非 system 来源插件），在校验基础插件版本后懒创建/复用租户隔离池。
    */
-  private async getPlugin(uniqueId: PluginUniqueIdType) {
-    const runtimeId = this.getRuntimeId(uniqueId);
+  private async getPlugin(uniqueId: PluginUniqueIdType, teamId?: string) {
+    const baseRuntimeId = this.getRuntimeId(uniqueId);
     const configVersionKey = this.getConfigVersionKey(uniqueId.pluginId);
     const [runtimeVersionExpired, configVersionExpired] = await Promise.all([
-      this.versionKeyStore.isVersionKeyExpired(runtimeId),
+      this.versionKeyStore.isVersionKeyExpired(baseRuntimeId),
       this.versionKeyStore.isVersionKeyExpired(configVersionKey)
     ]);
 
     if (runtimeVersionExpired || configVersionExpired) {
       // 缓存过期，获取新数据
 
-      // 1. 获取旧 service, 停机
-      if (this.plugins.has(runtimeId)) {
+      // 1. 获取旧 service（含该版本关联的租户池）, 停机
+      if (this.plugins.has(baseRuntimeId)) {
         await this.unregister(uniqueId);
+      } else {
+        await this.destroyTenantPoolsForBaseRuntime(uniqueId.pluginId, baseRuntimeId);
       }
 
       const [, registerErr] = await this.register(uniqueId, {
@@ -159,14 +172,197 @@ export class LocalPoolPluginRuntimeManager
       }
 
       await Promise.all([
-        this.versionKeyStore.syncVersionKey(runtimeId),
+        this.versionKeyStore.syncVersionKey(baseRuntimeId),
         this.versionKeyStore.syncVersionKey(configVersionKey)
       ]);
     }
-    // 缓存 key 命中，未过期
-    // 或该插件不存在
 
-    return this.plugins.get(runtimeId);
+    const basePlugin = this.plugins.get(baseRuntimeId);
+    if (!basePlugin) {
+      return undefined;
+    }
+
+    if (!teamId) {
+      return basePlugin;
+    }
+
+    return this.getOrCreateTenantPlugin(uniqueId, basePlugin, teamId);
+  }
+
+  private async getOrCreateTenantPlugin(
+    uniqueId: PluginUniqueIdType,
+    basePlugin: LocalPoolPluginItemType,
+    teamId: string
+  ): Promise<LocalPoolPluginItemType | undefined> {
+    const baseRuntimeId = this.getRuntimeId(uniqueId);
+    const tenantRuntimeId = this.getRuntimeId(uniqueId, teamId);
+    const existing = this.plugins.get(tenantRuntimeId);
+    if (existing) {
+      return existing;
+    }
+
+    const inflight = this.pendingTenantRegistrations.get(tenantRuntimeId);
+    if (inflight) {
+      return inflight;
+    }
+
+    const createPromise = (async (): Promise<LocalPoolPluginItemType | undefined> => {
+      const doubleChecked = this.plugins.get(tenantRuntimeId);
+      if (doubleChecked) {
+        return doubleChecked;
+      }
+      if (this.destroyed) {
+        return undefined;
+      }
+
+      const tenantPluginConfig: LocalPoolPluginConfigType = {
+        ...basePlugin.config,
+        minPods: 0
+      };
+      const svcConfig = this.toServiceConfig(tenantPluginConfig);
+      const service = new PluginService(
+        tenantRuntimeId,
+        basePlugin.filePath,
+        svcConfig,
+        {
+          ...this.createServiceCallbacks(tenantRuntimeId),
+          onIdleEmpty: () => {
+            this.evictIdleTenantPool(uniqueId.pluginId, tenantRuntimeId, service);
+          }
+        },
+        basePlugin.meta.permission ?? []
+      );
+
+      try {
+        await service.initialize();
+      } catch (error) {
+        this.logger.error('Failed to initialize tenant plugin runtime', {
+          pluginId: tenantRuntimeId,
+          error
+        });
+        await service.destroy().catch(() => {});
+        return undefined;
+      }
+
+      if (this.destroyed || !this.plugins.has(baseRuntimeId)) {
+        await service.destroy().catch(() => {});
+        return undefined;
+      }
+
+      const item: LocalPoolPluginItemType = {
+        config: tenantPluginConfig,
+        filePath: basePlugin.filePath,
+        service,
+        meta: basePlugin.meta,
+        mutex: new Mutex(),
+        teamId,
+        baseRuntimeId
+      };
+      this.plugins.set(tenantRuntimeId, item);
+      this.addPluginRuntimeId(uniqueId.pluginId, tenantRuntimeId);
+      return item;
+    })();
+
+    this.pendingTenantRegistrations.set(tenantRuntimeId, createPromise);
+    try {
+      return await createPromise;
+    } finally {
+      this.pendingTenantRegistrations.delete(tenantRuntimeId);
+    }
+  }
+
+  private evictIdleTenantPool(
+    pluginId: string,
+    tenantRuntimeId: string,
+    service: PluginService
+  ): void {
+    const current = this.plugins.get(tenantRuntimeId);
+    if (!current || current.service !== service) {
+      return;
+    }
+
+    const metrics = service.getMetrics();
+    if (metrics.pods.total > 0 || metrics.pods.pending > 0 || metrics.queueLength > 0) {
+      return;
+    }
+
+    this.plugins.delete(tenantRuntimeId);
+    this.unhealthyErrorRatePlugins.delete(tenantRuntimeId);
+    this.removePluginRuntimeId(pluginId, tenantRuntimeId);
+    void service.destroy().catch((error) => {
+      this.logger.warn('Failed to destroy evicted idle tenant plugin service', {
+        pluginId: tenantRuntimeId,
+        error
+      });
+    });
+  }
+
+  private async destroyTenantPoolsForBaseRuntime(
+    pluginId: string,
+    baseRuntimeId: string
+  ): Promise<void> {
+    const tenantEntries = [...this.plugins.entries()].filter(
+      ([, item]) => item.baseRuntimeId === baseRuntimeId
+    );
+    if (tenantEntries.length === 0) {
+      return;
+    }
+
+    await Promise.all(
+      tenantEntries.map(async ([tenantRuntimeId, item]) => {
+        this.plugins.delete(tenantRuntimeId);
+        this.unhealthyErrorRatePlugins.delete(tenantRuntimeId);
+        this.removePluginRuntimeId(pluginId, tenantRuntimeId);
+        await item.service.destroy();
+      })
+    );
+  }
+
+  private createServiceCallbacks(id: string) {
+    return {
+      onPodCreated: () => {
+        const totalPods = this.getTotalPodsIncludingReservations();
+        if (totalPods > this.managerConfig.maxTotalPods) {
+          this.logger.warn('Plugin runtime exceeded global pod quota', {
+            current: totalPods,
+            max: this.managerConfig.maxTotalPods,
+            pluginId: id
+          });
+        }
+      },
+      onPodStartup: ({ outcome }: { outcome: 'success' | 'failure' | 'timeout' }) => {
+        getRuntimeMetrics().recordPodStartup({
+          ...toRuntimeMetricAttributes(id),
+          outcome
+        });
+      },
+      onRequestCompleted: ({ duration }: { requestId: string; duration: number }) => {
+        this.logger.debug(`Plugin request completed`, { pluginId: id, duration });
+      },
+      onRequestFailed: ({ error }: { requestId: string; error: unknown }) => {
+        if (isAbortError(error)) {
+          this.logger.debug(`Plugin request aborted`, { pluginId: id });
+          return;
+        }
+        this.logger.error(`Plugin request failed`, { pluginId: id, error });
+      },
+      onPodLog: ({
+        podId,
+        stream,
+        message
+      }: {
+        podId: string;
+        stream: 'stdout' | 'stderr';
+        message: string;
+      }) => {
+        const prefix = `[plugin:${id}][pod:${podId.slice(0, 8)}]`;
+        this.logger.debug(`${prefix} ${message}`, {
+          pluginId: id,
+          podId,
+          stream
+        });
+      }
+    };
   }
 
   // ========================================
@@ -310,57 +506,7 @@ export class LocalPoolPluginRuntimeManager
         id,
         info.entryFilePath,
         svcConfig,
-        {
-          onPodCreated: () => {
-            const totalPods = this.getTotalPodsIncludingReservations();
-            if (totalPods > this.managerConfig.maxTotalPods) {
-              this.logger.warn('Plugin runtime exceeded global pod quota', {
-                current: totalPods,
-                max: this.managerConfig.maxTotalPods,
-                pluginId: id
-              });
-            }
-          },
-          onPodStartup: ({ outcome }: { outcome: 'success' | 'failure' | 'timeout' }) => {
-            getRuntimeMetrics().recordPodStartup({
-              ...toRuntimeMetricAttributes(id),
-              outcome
-            });
-          },
-          onRequestCompleted: ({ duration }: { requestId: string; duration: number }) => {
-            this.logger.debug(`Plugin request completed`, { pluginId: id, duration });
-            // this.globalMetrics.globalTotalRequests++;
-            // this.globalMetrics.globalResponseTimes.push(duration);
-            // if (this.globalMetrics.globalResponseTimes.length > 2000) {
-            //   this.globalMetrics.globalResponseTimes.shift();
-            // }
-          },
-          onRequestFailed: ({ error }: { requestId: string; error: unknown }) => {
-            if (isAbortError(error)) {
-              this.logger.debug(`Plugin request aborted`, { pluginId: id });
-              return;
-            }
-            this.logger.error(`Plugin request failed`, { pluginId: id, error });
-            // this.globalMetrics.globalTotalRequests++;
-            // this.globalMetrics.globalErrors++;
-          },
-          onPodLog: ({
-            podId,
-            stream,
-            message
-          }: {
-            podId: string;
-            stream: 'stdout' | 'stderr';
-            message: string;
-          }) => {
-            const prefix = `[plugin:${id}][pod:${podId.slice(0, 8)}]`;
-            this.logger.debug(`${prefix} ${message}`, {
-              pluginId: id,
-              podId,
-              stream
-            });
-          }
-        },
+        this.createServiceCallbacks(id),
         info.info.permission ?? []
       );
 
@@ -427,6 +573,7 @@ export class LocalPoolPluginRuntimeManager
     this.plugins.delete(id);
     this.unhealthyErrorRatePlugins.delete(id);
     this.removePluginRuntimeId(uniqueId.pluginId, id);
+    await this.destroyTenantPoolsForBaseRuntime(uniqueId.pluginId, id);
     return successResult({});
   }
 
@@ -451,15 +598,31 @@ export class LocalPoolPluginRuntimeManager
     if (this.destroyed)
       return failureResult(createError(ErrorCode.pluginRuntimeManagerDestroyed));
 
-    const plugin = await this.getPlugin(uniqueId);
+    const source = options?.source ?? 'system';
+    const isTenantIsolated = source !== 'system';
+    const teamId = options?.teamId?.trim() || undefined;
+
+    if (isTenantIsolated && !teamId) {
+      return failureResult(
+        createError(ErrorCode.pluginRuntimeTenantRequired, {
+          data: {
+            pluginId: uniqueId.pluginId,
+            source
+          }
+        })
+      );
+    }
+
+    const plugin = await this.getPlugin(uniqueId, isTenantIsolated ? teamId : undefined);
     if (!plugin) return failureResult(createError(ErrorCode.pluginRuntimePluginNotFound));
 
     // 判断插件是否能调用这个方法
     if (isPluginEventSupported(plugin.meta.type, eventName)) {
       try {
+        const sanitizedPayload = sanitizeLocalPoolPayload(payload);
         const result = await plugin.service.invoke<P, R, S>({
           eventName,
-          payload,
+          payload: sanitizedPayload,
           returnStream,
           options
         });
@@ -557,8 +720,9 @@ export class LocalPoolPluginRuntimeManager
         }
         try {
           await item.mutex.acquire();
-          item.config = pluginConfig;
-          await item.service.updateConfig(this.toServiceConfig(pluginConfig));
+          const effectiveConfig = item.teamId ? { ...pluginConfig, minPods: 0 } : pluginConfig;
+          item.config = effectiveConfig;
+          await item.service.updateConfig(this.toServiceConfig(effectiveConfig));
           updatedLocalRuntime = true;
         } finally {
           item.mutex.release();
@@ -738,6 +902,23 @@ function formatEventNameEn(method?: string): string {
 
 function formatEventNameZh(method?: string): string {
   return method ? `，事件：${method}` : '';
+}
+
+function sanitizeLocalPoolPayload<P>(payload: P): P {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return payload;
+  }
+
+  const record = payload as Record<string, unknown>;
+  const systemVar = record.systemVar;
+  if (!systemVar || typeof systemVar !== 'object' || Array.isArray(systemVar)) {
+    return payload;
+  }
+
+  return {
+    ...record,
+    systemVar: toPluginRuntimeSystemVar(systemVar as SystemVarType)
+  } as P;
 }
 
 function toRuntimeMetricAttributes(runtimeId: string) {

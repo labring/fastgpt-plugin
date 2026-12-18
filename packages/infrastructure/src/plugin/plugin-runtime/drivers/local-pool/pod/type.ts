@@ -40,6 +40,8 @@ export interface PluginPodOptions {
   maxOldSpaceSizeMb?: number;
   /** SIGTERM 后等待 SIGKILL 的时间，单位毫秒 */
   terminationGracePeriod?: number;
+  /** 等待插件发出 ready 信号的超时时间，单位毫秒 */
+  startupTimeoutMs?: number;
   /** 最大并发请求数（默认 1，I/O 密集型工具可调高） */
   maxConcurrentRequests: number;
   /** 插件声明的宿主调用权限 */

@@ -17,6 +17,7 @@ const resetEnv = () => {
   delete process.env.POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB;
   delete process.env.POOL_SERVICE_POD_ALLOW_NET;
   delete process.env.POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD;
+  delete process.env.POOL_SERVICE_POD_STARTUP_TIMEOUT;
   delete process.env.PLUGIN_REGISTER_CONCURRENCY;
 };
 
@@ -202,6 +203,25 @@ describe('env AUTH_TOKEN', () => {
     expect(env.POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB).toBe(512);
     expect(env.POOL_SERVICE_POD_ALLOW_NET).toBe(false);
     expect(env.POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD).toBe(5_000);
+    expect(env.POOL_SERVICE_POD_STARTUP_TIMEOUT).toBe(10_000);
+  });
+
+  it('allows configuring local-pool pod startup timeout', async () => {
+    process.env.POOL_SERVICE_POD_STARTUP_TIMEOUT = '25000';
+
+    const { env } = await import('./index');
+
+    expect(env.POOL_SERVICE_POD_STARTUP_TIMEOUT).toBe(25_000);
+  });
+
+  it('rejects a non-positive local-pool pod startup timeout', async () => {
+    process.env.POOL_SERVICE_POD_STARTUP_TIMEOUT = '0';
+
+    const { env } = await import('./index');
+
+    expect(() => env.POOL_SERVICE_POD_STARTUP_TIMEOUT).toThrow(
+      'POOL_SERVICE_POD_STARTUP_TIMEOUT'
+    );
   });
 
   it('allows enabling local-pool network access explicitly', async () => {

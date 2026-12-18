@@ -13,6 +13,7 @@ import {
   ToolManifestSchema,
   type ToolManifestType
 } from '@domain/value-objects/plugin/plugin-manifest.vo';
+
 import { findReadmeFiles, resolveReadmeFilePath } from '../helpers/readme-files';
 
 const SDK_FACTORY_PACKAGE = '@fastgpt-plugin/sdk-factory';
@@ -161,20 +162,36 @@ export async function buildPluginPackage(options: PluginBuildOptions): Promise<P
   }
 }
 
+const PLUGIN_BUILD_GUARD_GLOBAL_KEY = '__FASTGPT_PLUGIN_BUILD_MODE__';
+
 async function loadPackablePlugin(indexJsPath: string): Promise<PackablePluginExport> {
   await assertPathExists(indexJsPath, `找不到编译产物 index.js：${indexJsPath}`);
 
-  const moduleUrl = `${pathToFileURL(indexJsPath).href}?t=${Date.now()}`;
-  const mod = await import(moduleUrl);
-  const plugin = mod.default;
+  const store = globalThis as typeof globalThis & {
+    [PLUGIN_BUILD_GUARD_GLOBAL_KEY]?: boolean;
+  };
+  const previousBuildGuard = store[PLUGIN_BUILD_GUARD_GLOBAL_KEY];
+  store[PLUGIN_BUILD_GUARD_GLOBAL_KEY] = true;
 
-  if (!isPackablePluginExport(plugin)) {
-    throw new Error(
-      'index.ts 的 default export 必须是 defineTool()/defineToolSet()/defineModeration() 返回的 factory-sdk 实例；若为旧版本 SDK 构建的产物，请升级 @fastgpt-plugin/sdk-factory 到 2.x'
-    );
+  try {
+    const moduleUrl = `${pathToFileURL(indexJsPath).href}?t=${Date.now()}`;
+    const mod = await import(moduleUrl);
+    const plugin = mod.default;
+
+    if (!isPackablePluginExport(plugin)) {
+      throw new Error(
+        'index.ts 的 default export 必须是 defineTool()/defineToolSet()/defineModeration() 返回的 factory-sdk 实例；若为旧版本 SDK 构建的产物，请升级 @fastgpt-plugin/sdk-factory 到 2.x'
+      );
+    }
+
+    return plugin;
+  } finally {
+    if (previousBuildGuard === undefined) {
+      delete store[PLUGIN_BUILD_GUARD_GLOBAL_KEY];
+    } else {
+      store[PLUGIN_BUILD_GUARD_GLOBAL_KEY] = previousBuildGuard;
+    }
   }
-
-  return plugin;
 }
 
 async function createBuildPlan(entryDir: string, plugin: PackablePluginExport): Promise<BuildPlan> {

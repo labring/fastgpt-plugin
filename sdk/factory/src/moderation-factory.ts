@@ -10,13 +10,23 @@ import {
 } from '@domain/value-objects/moderation.vo';
 import type { PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
-import type { SystemVarType } from '@domain/value-objects/system-var.vo';
-import { PluginChannelHostMethod } from '@infrastructure/plugin/plugin-runtime/ports/channel';
+import type { PluginRuntimeSystemVarType } from '@domain/value-objects/system-var.vo';
+import {
+  type PluginChannelHandlerResult,
+  type PluginChannelHostMethod,
+  type PluginChannelRequestContext
+} from '@infrastructure/plugin/plugin-runtime/ports/channel';
 import { getErrText } from '@shared/utils/err';
 
 import { InvokeClient } from './invoke.client';
 import type { UserModerationManifestType } from './manifest.type';
-import { PluginFactory } from './plugin-factory';
+import {
+  type PluginAppStateField,
+  PluginFactory,
+  type PluginLifecycleHooks,
+  type PluginShutdownFn,
+  type PluginStartupFn
+} from './plugin-factory';
 
 /**
  * 适配器返回的结果：`provider` 与 `keywords` 由 factory 权威填充，适配器不提供，
@@ -35,15 +45,21 @@ type ModerationSecretValue<TSecret extends ModerationSecretSchema> = TSecret ext
   ? z.output<NoInfer<TSecret>>
   : Record<string, unknown>;
 
-export type ModerationProviderContext<TSecret extends ModerationSecretSchema = undefined> = {
+export type ModerationProviderContext<
+  TSecret extends ModerationSecretSchema = undefined,
+  TStartup = undefined
+> = {
   secrets: ModerationSecretValue<TSecret>;
-  systemVar: SystemVarType;
+  systemVar: PluginRuntimeSystemVarType;
   invoke: InvokePort;
   /** 构造标准 error 档结果（provider 无法判定时由适配器主动调用） */
   moderationError: (message: string) => ModerationProviderResultType;
-};
+} & PluginAppStateField<TStartup>;
 
-export type ModerationProvider<TSecret extends ModerationSecretSchema = undefined> = {
+export type ModerationProvider<
+  TSecret extends ModerationSecretSchema = undefined,
+  TStartup = undefined
+> = {
   /** provider 标识，写入 manifest.meta.provider */
   name: string;
   /** provider 文档地址 */
@@ -54,11 +70,11 @@ export type ModerationProvider<TSecret extends ModerationSecretSchema = undefine
    */
   check: (
     input: ModerationCheckInputType,
-    ctx: ModerationProviderContext<TSecret>
+    ctx: ModerationProviderContext<TSecret, TStartup>
   ) => Promise<ModerationProviderResultType>;
 };
 
-export class ModerationFactory extends PluginFactory {
+export class ModerationFactory<TStartup = undefined> extends PluginFactory<TStartup> {
   /**
    * 作者是否声明过 secretSchema。与 getSecretSchema() 的返回值语义不同：后者在缺省时要返回
    * z.object({}) 供构建期生成 JSON Schema，而用它去 safeParse 会把整份配置 strip 成 {}。
@@ -67,19 +83,21 @@ export class ModerationFactory extends PluginFactory {
 
   private constructor(
     private userModerationManifest: UserModerationManifestType,
-    private provider: ModerationProvider<any>
+    private provider: ModerationProvider<any, any>,
+    lifecycle: PluginLifecycleHooks<TStartup> = {}
   ) {
-    super();
+    super(lifecycle);
+  }
 
-    if (this.mode)
-      this.getChannel().setRequestHandler(async (msg) => {
-        if (msg.method === PluginChannelHostMethod.request && msg.params.eventName === 'check') {
-          return this.getChannel().createReply(undefined, {
-            output: this.handleCheck(msg.params.payload, msg.traceId)
-          });
-        }
-        return;
+  protected override handleHostRequest(
+    msg: PluginChannelRequestContext<'client', typeof PluginChannelHostMethod.request>
+  ): PluginChannelHandlerResult {
+    if (msg.params.eventName === 'check') {
+      return this.getChannel().createReply(undefined, {
+        output: this.handleCheck(msg.params.payload, msg.traceId)
       });
+    }
+    return;
   }
 
   /** 声明 secretSchema：顶层键由作者自定，嵌套可被 zod strip 是刻意行为 */
@@ -87,12 +105,13 @@ export class ModerationFactory extends PluginFactory {
     this.secretSchema = schema;
   }
 
-  public static getInstance(
+  public static getInstance<TStartup = undefined>(
     userModerationManifest: UserModerationManifestType,
-    provider: ModerationProvider<any>,
-    secretSchema?: z.ZodObject<any>
-  ): ModerationFactory {
-    const factory = new ModerationFactory(userModerationManifest, provider);
+    provider: ModerationProvider<any, any>,
+    secretSchema?: z.ZodObject<any>,
+    lifecycle?: PluginLifecycleHooks<TStartup>
+  ): ModerationFactory<TStartup> {
+    const factory = new ModerationFactory<TStartup>(userModerationManifest, provider, lifecycle);
     if (secretSchema) {
       factory.setSecretSchema(secretSchema);
     }
@@ -112,7 +131,7 @@ export class ModerationFactory extends PluginFactory {
     return this.userModerationManifest;
   }
 
-  public getProvider(): ModerationProvider<any> {
+  public getProvider(): ModerationProvider<any, any> {
     return this.provider;
   }
 
@@ -153,6 +172,7 @@ export class ModerationFactory extends PluginFactory {
           invoke: new InvokeClient(this.getChannel(), {
             invocationId: traceId
           }),
+          appState: this.getAppState(),
           moderationError: (message) => ({
             verdict: 'error',
             hits: [],
@@ -184,14 +204,24 @@ export class ModerationFactory extends PluginFactory {
   }
 }
 
-export const defineModeration = <TSecretSchema extends ModerationSecretSchema = undefined>({
+export const defineModeration = <
+  TSecretSchema extends ModerationSecretSchema = undefined,
+  TStartup = undefined
+>({
   manifest,
   secretSchema,
+  startup,
+  shutdown,
   provider
 }: {
   manifest: UserModerationManifestType;
   secretSchema?: TSecretSchema;
-  provider: ModerationProvider<TSecretSchema>;
-}): ModerationFactory => {
-  return ModerationFactory.getInstance(manifest, provider, secretSchema);
+  startup?: PluginStartupFn<TStartup>;
+  shutdown?: PluginShutdownFn<NoInfer<TStartup>>;
+  provider: ModerationProvider<TSecretSchema, NoInfer<TStartup>>;
+}): ModerationFactory<TStartup> => {
+  return ModerationFactory.getInstance(manifest, provider, secretSchema, {
+    startup,
+    shutdown
+  });
 };
