@@ -26,7 +26,6 @@ import { URLFileFetcher } from '@infrastructure/utils/url-file-fetcher';
 import { getPluginServerVersion } from './version';
 
 export const mongoClient = MongoClient.getInstance();
-export const serverVersion = getPluginServerVersion();
 export const { privateClients: s3PrivateClients, publicClients: s3PublicClients } =
   createS3Clients();
 
@@ -141,7 +140,9 @@ const deps = {
   pluginDebugConnectionStore,
   gatewayClient,
   gatewayTokenSigner,
-  serverVersion
+  get serverVersion() {
+    return getPluginServerVersion();
+  }
 };
 
 export default deps;
