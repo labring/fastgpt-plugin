@@ -6,6 +6,7 @@ import type { PluginPKGFilePort } from '@domain/ports/plugin/plugin-pkg-file.por
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
 import type { URLFileFetcherPort } from '@domain/ports/url-file-fetcher.port';
+import { createError } from '@domain/value-objects/error.vo';
 import { makePluginConfigGetUC } from '@usecase/plugin/plugin-config-get.uc';
 import { makeResetPluginConfigUC } from '@usecase/plugin/plugin-config-reset.uc';
 import { makeSetPluginConfigUC } from '@usecase/plugin/plugin-config-set.uc';
@@ -17,6 +18,7 @@ import { makePluginPruneDisabledUC } from '@usecase/plugin/plugin-prune-disabled
 import { makePluginTagListUC } from '@usecase/plugin/plugin-tag-list.uc';
 import { makePluginUploadUC } from '@usecase/plugin/plugin-upload.uc';
 import { makePluginVersionsUC } from '@usecase/plugin/plugin-versions.uc';
+import { ErrorCode } from '@infrastructure/errors/error.registry';
 import { createOpenAPIHono, createRoute, R } from '@infrastructure/hono/utils/response';
 import { getLogger, mod } from '@infrastructure/logger';
 
@@ -44,7 +46,18 @@ export const makePluginRoute = (deps: PluginRouteDeps) => {
     const { source, ...uniqueId } = c.req.valid('json');
     const [result, err] = await makePluginConfirmUC(usecaseDeps)({ uniqueIds: [uniqueId], source, restore: true });
     if (err) return R.fail(c, 500, err.error);
-    if (result.failed.length) return R.fail(c, 500, result.failed[0]!.reason);
+    if (result.failed.length) {
+      const reason = result.failed[0]!.reason;
+      // 使用公开可见的 operationFailed 错误码，避免 R.fail(c, 500, reason) 被包装成 internalServerError 导致不兼容原因被脱敏。
+      return R.fail(
+        c,
+        500,
+        createError(ErrorCode.operationFailed, {
+          message: reason.en,
+          reason
+        })
+      );
+    }
     return R.empty(c);
   });
 
