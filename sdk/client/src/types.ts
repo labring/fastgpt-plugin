@@ -1,4 +1,11 @@
 import type {
+  ExternalDatasetDetailDTOType,
+  ExternalDatasetGetParamsDTOType,
+  ExternalDatasetListDatasetsInputDTOType,
+  ExternalDatasetSearchInputDTOType,
+  ExternalDatasetValidateInputDTOType
+} from '@interface-adapter/contracts/dto/external-dataset.dto';
+import type {
   AIProxyChannelItemDTOType,
   ModelListDTOType,
   ModelProviderItemDTOType,
@@ -107,6 +114,26 @@ export type ModerationCheckParamsType = ModerationCheckInputDTOType;
 export type ModerationDetailType = ModerationDetailDTOType;
 export type ModerationGetParamsType = ModerationGetParamsDTOType;
 
+export type ExternalDatasetDetailType = ExternalDatasetDetailDTOType;
+export type ExternalDatasetGetParamsType = ExternalDatasetGetParamsDTOType;
+export type ExternalDatasetSearchParamsType = ExternalDatasetSearchInputDTOType;
+export type ExternalDatasetValidateParamsType = ExternalDatasetValidateInputDTOType;
+export type ExternalDatasetListDatasetsParamsType = ExternalDatasetListDatasetsInputDTOType;
+
+export type {
+  ExternalDatasetEventNameType,
+  ExternalDatasetMetaType,
+  ExternalDatasetType
+} from '@domain/entities/external-dataset.entity';
+export type {
+  ExternalDatasetChunkType,
+  ExternalDatasetListDatasetsInputType,
+  ExternalDatasetListDatasetsResultType,
+  ExternalDatasetRemoteItemType,
+  ExternalDatasetSearchInputType,
+  ExternalDatasetSearchResultType,
+  ExternalDatasetValidateResultType
+} from '@domain/value-objects/external-dataset.vo';
 export type {
   ModerationCheckInputType,
   ModerationHitType,

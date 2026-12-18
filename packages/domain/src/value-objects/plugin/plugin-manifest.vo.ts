@@ -1,5 +1,9 @@
 import z from 'zod';
 
+import {
+  ExternalDatasetEventNameSchema,
+  ExternalDatasetMetaSchema
+} from '../../entities/external-dataset.entity';
 import { ModerationMetaSchema } from '../../entities/moderation.entity';
 import { PluginBaseSchema, PluginTypeEnum } from '../../entities/plugin.entity';
 import { I18nStringSchema } from '../i18n-string.vo';
@@ -52,7 +56,25 @@ export const ModerationManifestSchema = z.object({
 
 export type ModerationManifestType = z.infer<typeof ModerationManifestSchema>;
 
+export const ExternalDatasetManifestSchema = z.object({
+  ...PluginManifestBaseSchema.shape,
+  type: z.literal(PluginTypeEnum.externalDataset),
+  secretSchema: z.any(),
+  inputSchema: z.any(),
+  supportedEvents: z
+    .array(ExternalDatasetEventNameSchema)
+    .min(1)
+    .default(['search'])
+    .refine((events) => events.includes('search'), {
+      message: 'externalDataset manifest must include search event'
+    }),
+  meta: ExternalDatasetMetaSchema.optional()
+});
+
+export type ExternalDatasetManifestType = z.infer<typeof ExternalDatasetManifestSchema>;
+
 export type PluginManifestType =
   | PluginManifestBaseType
   | ToolManifestType
-  | ModerationManifestType;
+  | ModerationManifestType
+  | ExternalDatasetManifestType;
