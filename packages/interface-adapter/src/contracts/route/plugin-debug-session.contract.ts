@@ -55,7 +55,7 @@ export const PluginDebugSessionContract = {
       description: 'Exchange a reusable debug connection key for scoped gateway connection info',
       summary: 'Exchange debug connection key',
       tags,
-      security: authToken
+      security: []
     },
     request: PluginDebugSessionConnectionKeyExchangeRequestDTOSchema,
     response: {
