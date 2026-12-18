@@ -466,16 +466,22 @@ export class PluginService {
     this.callbacks.onRequestCompleted?.({ requestId: request.requestId, duration });
   }
 
+  private recordFailureMetrics(failureKind: RuntimeFailureKind): void {
+    if (failureKind !== 'request_aborted') {
+      this.stats.recordFailed();
+    }
+    getRuntimeMetrics().recordInvocationFailed({
+      ...this.getRuntimeMetricAttributes(),
+      failureKind
+    });
+  }
+
   private recordPreRequestFailure(
     error: unknown,
     invocationId?: string,
     failureKind: RuntimeFailureKind = getRuntimeFailureKind(error)
   ): void {
-    this.stats.recordFailed();
-    getRuntimeMetrics().recordInvocationFailed({
-      ...this.getRuntimeMetricAttributes(),
-      failureKind
-    });
+    this.recordFailureMetrics(failureKind);
     this.cleanupInvokeSession(invocationId);
   }
 
@@ -484,11 +490,7 @@ export class PluginService {
     error: unknown,
     failureKind: RuntimeFailureKind = getRuntimeFailureKind(error)
   ): void {
-    this.stats.recordFailed();
-    getRuntimeMetrics().recordInvocationFailed({
-      ...this.getRuntimeMetricAttributes(),
-      failureKind
-    });
+    this.recordFailureMetrics(failureKind);
     this.callbacks.onRequestFailed?.({ requestId: request.requestId, error, failureKind });
   }
 

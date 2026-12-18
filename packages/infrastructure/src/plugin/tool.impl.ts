@@ -19,6 +19,7 @@ import type { ToolRunInputType } from '@domain/value-objects/tool.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { createPluginInvokeOptions, toPluginInvokeError } from './utils/plugin-invoke';
+import { wrapPluginDetailError, wrapPluginLookupError } from './utils/plugin-lookup-error';
 import { Semver } from './utils/semver';
 
 type JsonObject = Record<string, unknown>;
@@ -182,13 +183,10 @@ export class ToolManager implements ToolManagerPort {
         }
       }
 
-      return failureResult(
-        {
-          en: 'Failed to get tool detail',
-          'zh-CN': '获取工具详情失败'
-        },
-        detailErr
-      );
+      return wrapPluginDetailError(detailErr, {
+        en: 'Failed to get tool detail',
+        'zh-CN': '获取工具详情失败'
+      });
     }
 
     if (tool.type !== 'tool') {
@@ -232,23 +230,13 @@ export class ToolManager implements ToolManagerPort {
     });
 
     if (err) {
-      return failureResult(
-        createError(ErrorCode.pluginRuntimePluginNotFound, {
-          message: 'Failed to get plugin by plugin id',
-          reason: {
-            en: 'Failed to get plugin by plugin id',
-            'zh-CN': '获取插件失败'
-          },
-          cause: err.error,
-          data: {
-            childId,
-            input,
-            pluginId,
-            source: source ?? 'system',
-            ...(version ? { version } : {})
-          }
-        })
-      );
+      return wrapPluginLookupError(err, {
+        childId,
+        input,
+        pluginId,
+        source: source ?? 'system',
+        ...(version ? { version } : {})
+      });
     }
 
     const plugin = res;

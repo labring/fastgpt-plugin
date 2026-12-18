@@ -7,12 +7,14 @@ import type {
   ModerationDetailType,
   ModerationManagerPort
 } from '@domain/ports/plugin/moderation.port';
+import { createError, registerErrors } from '@domain/value-objects/error.vo';
 import type { FileObject } from '@domain/value-objects/file/file-object.vo';
 import type { PkgContentFileObjects } from '@domain/value-objects/file/pkg-file.vo';
 import type { I18nStringType } from '@domain/value-objects/i18n-string.vo';
 import type { ModerationResultType } from '@domain/value-objects/moderation.vo';
 import type { PluginUniqueIdType } from '@domain/value-objects/plugin.vo';
 import { failureResult, successResult } from '@domain/value-objects/result.vo';
+import { logUsecaseNestedError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 import { makeModelListUC } from './model/model-list.uc';
@@ -39,6 +41,18 @@ import { makeRuntimeMetricsUC } from './runtime/runtime-metrics.uc';
 import { makeToolDetailUC } from './tool/tool-detail.uc';
 import { makeToolListUC } from './tool/tool-list.uc';
 import { makeToolRunUC } from './tool/tool-run.uc';
+
+const TEST_NOT_FOUND_ERROR_CODE = 'test.usecase.not_found';
+
+registerErrors([
+  {
+    code: TEST_NOT_FOUND_ERROR_CODE,
+    message: 'Not found in test',
+    reason: { en: 'Not found in test', 'zh-CN': '测试未找到' },
+    httpStatus: 404,
+    severity: 'expected'
+  }
+]);
 
 const uniqueId: PluginUniqueIdType = {
   pluginId: 'plugin-a',
@@ -563,6 +577,97 @@ describe('simple usecases', () => {
           cause: expect.objectContaining({
             message: 'database timeout while reading getTime'
           })
+        })
+      })
+    );
+  });
+
+  it('logs expected 404 plugin-not-found failures as warn instead of error', async () => {
+    const missingErr = createError(TEST_NOT_FOUND_ERROR_CODE, {
+      message: 'Failed to get tool detail',
+      reason: { en: 'Failed to get tool detail', 'zh-CN': '获取工具详情失败' },
+      cause: createError(TEST_NOT_FOUND_ERROR_CODE)
+    });
+    const result = failureResult(missingErr);
+    const usecaseLogger = logger();
+
+    await expect(
+      makeToolDetailUC({
+        toolManager: baseToolManager({
+          detail: vi.fn().mockResolvedValue(result)
+        }),
+        logger: usecaseLogger
+      })({
+        pluginId: 'missingTool',
+        source: 'system'
+      })
+    ).resolves.toEqual(result);
+
+    expect(usecaseLogger.warn).toHaveBeenCalledWith(
+      'Tool Detail Error',
+      expect.objectContaining({
+        code: TEST_NOT_FOUND_ERROR_CODE,
+        input: {
+          pluginId: 'missingTool',
+          source: 'system'
+        }
+      })
+    );
+    expect(usecaseLogger.error).not.toHaveBeenCalled();
+  });
+
+  it('redacts sensitive input fields in Tool Run and Tool Run Aborted debug logs', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const abortedResult = failureResult(reason('aborted'));
+    const usecaseLogger = logger();
+
+    await expect(
+      makeToolRunUC({
+        toolManager: baseToolManager({
+          run: vi.fn().mockResolvedValue(abortedResult)
+        }),
+        logger: usecaseLogger
+      })(
+        {
+          pluginId: 'databaseConnection',
+          input: {
+            host: 'db.example.com',
+            password: 'secret-password',
+            dbPassword: 'compound-secret-password'
+          },
+          systemVar: {
+            app: { id: 'app', name: 'app' },
+            chat: { chatId: 'chat', uid: 'user' },
+            invokeToken: 'invoke-token',
+            time: '2026-01-01T00:00:00Z'
+          }
+        },
+        { signal: controller.signal }
+      )
+    ).resolves.toEqual(abortedResult);
+
+    expect(usecaseLogger.debug).toHaveBeenCalledWith(
+      'Tool Run',
+      expect.objectContaining({
+        input: expect.objectContaining({
+          input: {
+            host: 'db.example.com',
+            password: '[redacted]',
+            dbPassword: '[redacted]'
+          }
+        })
+      })
+    );
+    expect(usecaseLogger.debug).toHaveBeenCalledWith(
+      'Tool Run Aborted',
+      expect.objectContaining({
+        input: expect.objectContaining({
+          input: {
+            host: 'db.example.com',
+            password: '[redacted]',
+            dbPassword: '[redacted]'
+          }
         })
       })
     );
@@ -2157,6 +2262,35 @@ describe('makePluginConfirmUC', () => {
       ]
     });
   });
+
+  it('logs expected 4xx runtime registration failures at warn level instead of error', async () => {
+    const appLogger = logger();
+    const deps = makeDeps({
+      logger: appLogger,
+      pluginRuntimeManager: baseRuntimeManager({
+        register: vi
+          .fn()
+          .mockResolvedValue(failureResult(createError(TEST_NOT_FOUND_ERROR_CODE)))
+      })
+    });
+
+    const [result, err] = await makePluginConfirmUC(deps)({ uniqueIds: [uniqueId] });
+
+    expect(err).toBeNull();
+    expect(result?.failed).toHaveLength(1);
+    expect(appLogger.warn).toHaveBeenCalledWith(
+      'Plugin Confirm Register Runtime Error',
+      expect.objectContaining({
+        uniqueId,
+        error: expect.objectContaining({ code: TEST_NOT_FOUND_ERROR_CODE })
+      })
+    );
+    expect(appLogger.warn).toHaveBeenCalledWith(
+      'Plugin Confirm Error',
+      expect.objectContaining({ uniqueId })
+    );
+    expect(appLogger.error).not.toHaveBeenCalled();
+  });
 });
 
 describe('makePluginRegisterActiveUC', () => {
@@ -2247,12 +2381,13 @@ describe('makePluginRegisterActiveUC', () => {
       }
       throw new Error('register threw');
     });
+    const appLogger = logger();
     const deps = {
       pluginRepo: basePluginRepo({
         listActive: vi.fn().mockResolvedValue(successResult(activePlugins))
       }),
       pluginRuntimeManager: baseRuntimeManager({ register }),
-      logger: logger(),
+      logger: appLogger,
       registerConcurrency: 2
     };
 
@@ -2266,6 +2401,17 @@ describe('makePluginRegisterActiveUC', () => {
         expect.objectContaining({ uniqueId: expect.objectContaining({ pluginId: 'failed-throw' }) })
       ])
     });
+    expect(appLogger.error).toHaveBeenCalledWith(
+      'Plugin Register Active One Error',
+      expect.objectContaining({
+        uniqueId: expect.objectContaining({ pluginId: 'failed-throw' }),
+        error: expect.objectContaining({
+          name: 'Error',
+          message: 'register threw',
+          stack: expect.any(String)
+        })
+      })
+    );
     expect(register).toHaveBeenCalledTimes(activePlugins.length);
   });
 
@@ -2295,6 +2441,34 @@ describe('makePluginRegisterActiveUC', () => {
     expect(result).toBe('ok');
     expect(register).toHaveBeenCalledTimes(2);
     expect(maxActiveRegistrations).toBe(1);
+  });
+
+  it('logs expected 4xx registration failures at warn level instead of error', async () => {
+    const appLogger = logger();
+    const deps = {
+      pluginRepo: basePluginRepo({
+        listActive: vi.fn().mockResolvedValue(successResult([plugin()]))
+      }),
+      pluginRuntimeManager: baseRuntimeManager({
+        register: vi
+          .fn()
+          .mockResolvedValue(failureResult(createError(TEST_NOT_FOUND_ERROR_CODE)))
+      }),
+      logger: appLogger
+    };
+
+    const [result, err] = await makePluginRegisterActiveUC(deps)();
+
+    expect(result).toBeNull();
+    expect(err?.reason.en).toBe('Failed to register active plugin');
+    expect(appLogger.warn).toHaveBeenCalledWith(
+      'Plugin Register Active One Error',
+      expect.objectContaining({
+        uniqueId,
+        error: expect.objectContaining({ code: TEST_NOT_FOUND_ERROR_CODE })
+      })
+    );
+    expect(appLogger.error).not.toHaveBeenCalled();
   });
 });
 
@@ -2413,8 +2587,42 @@ describe('makePluginDeleteUC', () => {
       source: input.source,
       version: uniqueId.version,
       etag: uniqueId.etag,
-      error: unregisterError
+      error: expect.objectContaining({
+        name: 'Error',
+        message: 'runtime cache missed',
+        stack: expect.any(String)
+      })
     });
+  });
+
+  it('logs expected 404 unregister failures as warn instead of error', async () => {
+    const appLogger = logger();
+    const deps = makeDeps({
+      pluginRuntimeManager: baseRuntimeManager({
+        unregister: vi
+          .fn()
+          .mockResolvedValue(failureResult(createError(TEST_NOT_FOUND_ERROR_CODE)))
+      }),
+      logger: appLogger
+    });
+
+    const [result, err] = await makePluginDeleteUC(deps)(input);
+
+    expect(err).toBeNull();
+    expect(result).toEqual({});
+    expect(appLogger.warn).toHaveBeenCalledWith(
+      'Failed to unregister deleted plugin runtime',
+      expect.objectContaining({
+        pluginId: uniqueId.pluginId,
+        source: input.source,
+        version: uniqueId.version,
+        etag: uniqueId.etag,
+        error: expect.objectContaining({
+          code: TEST_NOT_FOUND_ERROR_CODE
+        })
+      })
+    );
+    expect(appLogger.error).not.toHaveBeenCalled();
   });
 
   it('does not unregister non-runnable plugins', async () => {
@@ -2623,5 +2831,53 @@ describe('plugin replacement helpers', () => {
     expect(err).toBeNull();
     expect(result).toEqual({});
     expect(deps.pluginRuntimeManager.unregister).not.toHaveBeenCalled();
+  });
+});
+
+describe('logUsecaseNestedError', () => {
+  it('serializes thrown errors and redacts sensitive fields in context and error data', () => {
+    const appLogger = logger();
+    const thrown = createError(TEST_NOT_FOUND_ERROR_CODE, {
+      data: {
+        apiKey: 'secret-api-key',
+        pluginId: 'plugin-a'
+      }
+    });
+
+    logUsecaseNestedError(appLogger, 'Nested Expected Error', thrown, {
+      dbPassword: 'secret-db-password',
+      pluginId: 'plugin-a'
+    });
+
+    expect(appLogger.warn).toHaveBeenCalledWith('Nested Expected Error', {
+      dbPassword: '[redacted]',
+      pluginId: 'plugin-a',
+      error: expect.objectContaining({
+        name: 'RegisteredError',
+        code: TEST_NOT_FOUND_ERROR_CODE,
+        stack: expect.any(String),
+        data: {
+          apiKey: '[redacted]',
+          pluginId: 'plugin-a'
+        }
+      })
+    });
+    expect(appLogger.error).not.toHaveBeenCalled();
+
+    const unexpected = new Error('boom');
+    logUsecaseNestedError(appLogger, 'Nested Unexpected Error', unexpected, {
+      connectionString: 'postgres://user:pass@localhost/db',
+      pluginId: 'plugin-a'
+    });
+
+    expect(appLogger.error).toHaveBeenCalledWith('Nested Unexpected Error', {
+      connectionString: '[redacted]',
+      pluginId: 'plugin-a',
+      error: expect.objectContaining({
+        name: 'Error',
+        message: 'boom',
+        stack: expect.any(String)
+      })
+    });
   });
 });

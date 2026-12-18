@@ -9,7 +9,7 @@ import z from 'zod';
 
 import type { PluginDebugSessionPort } from '@domain/ports/plugin/plugin-debug-session.port';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
-import { createError } from '@domain/value-objects/error.vo';
+import { createError, isExpectedClientError } from '@domain/value-objects/error.vo';
 import type { PluginDebugSession } from '@domain/value-objects/plugin-debug-session.vo';
 import { HmacConnectionGatewayToken } from '@infrastructure/connection-gateway/token';
 import { serverEnv } from '@infrastructure/env';
@@ -133,7 +133,8 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
       responses: {
         200: jsonResponse(PluginDebugSessionContract.ExchangeConnectionKey.response[200]!),
         400: jsonResponse(PluginDebugSessionContract.ExchangeConnectionKey.response[400]!),
-        404: jsonResponse(PluginDebugSessionContract.ExchangeConnectionKey.response[404]!)
+        404: jsonResponse(PluginDebugSessionContract.ExchangeConnectionKey.response[404]!),
+        500: jsonResponse(PluginDebugSessionContract.ExchangeConnectionKey.response[500]!)
       }
     }),
     async (c) => {
@@ -173,8 +174,13 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
           expiresAt
         });
       } catch (error) {
+        if (isExpectedClientError(error) && error.httpStatus === 404) {
+          logger.warn('Exchange debug channel connection key failed', { error });
+          return R.fail(c, 404, error);
+        }
+
         logger.error('Exchange debug channel connection key failed', { error });
-        return R.fail(c, 404, error instanceof Error ? error : String(error));
+        return R.fail(c, 500, error instanceof Error ? error : String(error));
       }
     }
   );

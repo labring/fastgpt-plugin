@@ -45,7 +45,8 @@ export const loggerHonoMiddleware = createMiddleware<Env>(async (c, next) => {
       elapsed: `${elapsed}ms`
     });
 
-    if (status >= 400) {
+    const shouldWarn4xx = status === 401 || status === 403 || status === 429;
+    if (status >= 500 || shouldWarn4xx) {
       const properties = {
         method,
         path,

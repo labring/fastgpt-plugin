@@ -28,6 +28,7 @@ import {
   ToolListItemSchema,
   type ToolListOutputType
 } from '@domain/ports/plugin/tool.port';
+import { createError } from '@domain/value-objects/error.vo';
 import type { FileObject } from '@domain/value-objects/file/file-object.vo';
 import { type PkgContentFileObjects } from '@domain/value-objects/file/pkg-file.vo';
 import {
@@ -38,6 +39,7 @@ import {
   type UserPluginIdType
 } from '@domain/value-objects/plugin.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
+import { ErrorCode } from '@infrastructure/errors/error.registry';
 import { PluginTagsNameMap } from '@infrastructure/static-data/plugin-tag';
 import type { MongoPluginSchemaType } from '@infrastructure/storage/mongo/models/plugin.model';
 
@@ -558,10 +560,7 @@ export class PluginRepo implements PluginRepoPort {
       }
     }
 
-    return failureResult({
-      en: 'Plugin not found',
-      'zh-CN': '插件未找到'
-    });
+    return failureResult(createError(ErrorCode.pluginRuntimePluginNotFound));
   }
 
   async getPluginsByPluginId(pluginId: string): Promise<Result<PluginType[]>> {

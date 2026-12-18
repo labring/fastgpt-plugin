@@ -8,11 +8,13 @@ import type {
   ExchangePluginDebugSessionConnectionKeyOutput,
   PluginDebugSessionPort
 } from '@domain/ports/plugin/plugin-debug-session.port';
+import { createError } from '@domain/value-objects/error.vo';
 import {
   makePluginDebugSessionSource,
   type PluginDebugSession,
   PluginDebugSessionSchema
 } from '@domain/value-objects/plugin-debug-session.vo';
+import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 const KEY_PREFIX = 'plugin-debug:sessions';
 
@@ -45,20 +47,11 @@ export class InMemoryPluginDebugSessionRepo implements PluginDebugSessionPort {
     _now = Date.now()
   ): Promise<ExchangePluginDebugSessionConnectionKeyOutput> {
     const connectionKeyHash = hashConnectionKey(connectionKey, this.hashSecret);
-    const tmbId = this.connectionKeys.get(connectionKeyHash);
-    if (!tmbId) {
-      throw new Error('Debug connection key not found');
-    }
-
-    const session = this.sessions.get(this.sessionKey({ tmbId }));
-    if (
-      !session ||
-      !session.enabled ||
-      session.status !== 'enabled' ||
-      session.connectionKeyHash !== connectionKeyHash
-    ) {
-      throw new Error('Debug connection key disabled');
-    }
+    const tmbId = requireConnectionKeyOwner(this.connectionKeys.get(connectionKeyHash));
+    const session = assertActiveDebugSession(
+      this.sessions.get(this.sessionKey({ tmbId })),
+      connectionKeyHash
+    );
 
     return { session: await this.ensureConnectionKeyStored(session, connectionKey) };
   }
@@ -176,20 +169,13 @@ export class RedisPluginDebugSessionRepo implements PluginDebugSessionPort {
     _now = Date.now()
   ): Promise<ExchangePluginDebugSessionConnectionKeyOutput> {
     const connectionKeyHash = hashConnectionKey(connectionKey, this.hashSecret);
-    const tmbId = await this.redis.get(this.connectionKeyRedisKey(connectionKeyHash));
-    if (!tmbId) {
-      throw new Error('Debug connection key not found');
-    }
-
-    const session = await this.get({ tmbId: String(tmbId) });
-    if (
-      !session ||
-      !session.enabled ||
-      session.status !== 'enabled' ||
-      session.connectionKeyHash !== connectionKeyHash
-    ) {
-      throw new Error('Debug connection key disabled');
-    }
+    const tmbId = requireConnectionKeyOwner(
+      await this.redis.get(this.connectionKeyRedisKey(connectionKeyHash))
+    );
+    const session = assertActiveDebugSession(
+      await this.get({ tmbId: String(tmbId) }),
+      connectionKeyHash
+    );
 
     return { session: await this.ensureConnectionKeyStored(session, connectionKey) };
   }
@@ -313,6 +299,28 @@ export class RedisPluginDebugSessionRepo implements PluginDebugSessionPort {
 
     await this.redis.del(...keys);
   }
+}
+
+function requireConnectionKeyOwner(tmbId: string | null | undefined): string {
+  if (!tmbId) {
+    throw createError(ErrorCode.pluginDebugConnectionKeyNotFound);
+  }
+  return tmbId;
+}
+
+function assertActiveDebugSession(
+  session: PluginDebugSession | null | undefined,
+  connectionKeyHash: string
+): PluginDebugSession {
+  if (
+    !session ||
+    !session.enabled ||
+    session.status !== 'enabled' ||
+    session.connectionKeyHash !== connectionKeyHash
+  ) {
+    throw createError(ErrorCode.pluginDebugConnectionKeyDisabled);
+  }
+  return session;
 }
 
 function createOpaqueConnectionKey(): string {

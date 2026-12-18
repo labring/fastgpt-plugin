@@ -3,7 +3,11 @@ import { ToolContract } from '@interface-adapter/contracts/route/tool.contract';
 import { type PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
 import { makeToolDetailUC, type ToolDetailUCDeps } from '@usecase/tool/tool-detail.uc';
 import { makeToolListUC, type ToolListUCDeps } from '@usecase/tool/tool-list.uc';
-import { makeToolRunUC, type ToolRunUCDeps } from '@usecase/tool/tool-run.uc';
+import {
+  buildToolInvocationLogData,
+  makeToolRunUC,
+  type ToolRunUCDeps
+} from '@usecase/tool/tool-run.uc';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 import {
   createAbortableByteStream,
@@ -177,13 +181,7 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
             if (message.type === 'error') {
               deps.logger.debug('Tool Returned Error', {
                 message: message.data,
-                data: {
-                  pluginId: body.pluginId,
-                  source: body.source ?? 'system',
-                  ...(body.version ? { version: body.version } : {}),
-                  ...(body.childId ? { childId: body.childId } : {}),
-                  input: body.input
-                }
+                data: buildToolInvocationLogData(body)
               });
             }
             enqueue(encoder.encode(`${JSON.stringify(message)}\n\n`));
@@ -197,13 +195,7 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
           deps.logger.error('Tool Stream Consume Error', {
             code: ErrorCode.pluginInvokeFailed,
             error: streamErr,
-            data: {
-              pluginId: body.pluginId,
-              source: body.source ?? 'system',
-              ...(body.version ? { version: body.version } : {}),
-              ...(body.childId ? { childId: body.childId } : {}),
-              input: body.input
-            }
+            data: buildToolInvocationLogData(body)
           });
           enqueue(encoder.encode(`${JSON.stringify(errorMessage)}\n\n`));
         },

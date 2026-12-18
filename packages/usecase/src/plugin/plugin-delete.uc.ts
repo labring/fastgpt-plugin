@@ -6,8 +6,9 @@ import type {
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
 import { PluginUniqueIdSchema } from '@domain/value-objects/plugin.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import { isResultFailure, toUsecaseErrorLog } from '@usecase/log-error';
+import { logUsecaseNestedError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
+import { unregisterPluginRuntimeBestEffort } from '@usecase/plugin/plugin-runtime';
 
 export type PluginDeleteUCDeps = {
   pluginRepo: PluginRepoPort;
@@ -23,10 +24,7 @@ export const makePluginDeleteUC =
     const [deleteResult, deleteErr] = await pluginRepo.deletePluginInstallation(input);
 
     if (deleteErr) {
-      logger.error('Plugin Delete Installation Error', {
-        input,
-        error: toUsecaseErrorLog(deleteErr)
-      });
+      logUsecaseNestedError(logger, 'Plugin Delete Installation Error', deleteErr, { input });
       return failureResult(
         {
           en: 'Failed to delete plugin',
@@ -39,23 +37,17 @@ export const makePluginDeleteUC =
     for (const { plugin, disabled } of deleteResult.plugins) {
       if (!disabled || !isRunnablePluginType(plugin.type)) continue;
       const uniqueId = PluginUniqueIdSchema.parse(plugin);
-      let unregisterErr;
-
-      try {
-        [, unregisterErr] = await pluginRuntimeManager.unregister(uniqueId);
-      } catch (error) {
-        unregisterErr = error;
-      }
-
-      if (unregisterErr) {
-        logger.error('Failed to unregister deleted plugin runtime', {
-          pluginId: uniqueId.pluginId,
-          source: input.source,
-          version: uniqueId.version,
-          etag: uniqueId.etag,
-          error: isResultFailure(unregisterErr) ? toUsecaseErrorLog(unregisterErr) : unregisterErr
-        });
-      }
+      await unregisterPluginRuntimeBestEffort(
+        {
+          pluginRuntimeManager,
+          logger
+        },
+        {
+          uniqueId,
+          logMessage: 'Failed to unregister deleted plugin runtime',
+          context: { source: input.source }
+        }
+      );
     }
 
     return successResult({});
