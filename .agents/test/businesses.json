@@ -1,0 +1,47 @@
+{
+  "plugin": {
+    "name": "插件管理",
+    "children": {
+      "lifecycle": "上传、安装与卸载",
+      "configuration": "配置与版本切换",
+      "static-data": "模型与工作流预设"
+    }
+  },
+  "execution": {
+    "name": "插件执行",
+    "children": {
+      "tool": "工具调用与流式输出",
+      "moderation": "内容审核执行",
+      "reverse-invoke": "反向调用与权限"
+    }
+  },
+  "runtime": {
+    "name": "运行时与运维",
+    "children": {
+      "local-pool": "本地进程池与热更新",
+      "metrics": "运行时指标与监控"
+    }
+  },
+  "debug": {
+    "name": "远程调试",
+    "children": {
+      "gateway": "Connection Gateway 长连接",
+      "session": "调试会话与路由",
+      "cli": "CLI 调试客户端"
+    }
+  },
+  "cli": {
+    "name": "CLI 工具链",
+    "children": {
+      "scaffolding": "创建与模板",
+      "packaging": "构建、检查与打包"
+    }
+  },
+  "sdk": {
+    "name": "SDK 集成",
+    "children": {
+      "client": "Client SDK 协议与流消费",
+      "factory": "Factory SDK 与网络代理"
+    }
+  }
+}
