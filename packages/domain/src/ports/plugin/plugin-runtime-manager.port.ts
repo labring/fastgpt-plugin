@@ -21,6 +21,11 @@ export type PluginRuntimeInvokeOptions = {
   timeout?: number;
   priority?: number;
   signal?: AbortSignal;
+  /** Host-only callback: the selected remote driver supplies its resolved tenant. Never serialize it. */
+  internalInvoke?: {
+    gatewayUrl: string;
+    issueToken: (tenantId: string) => string;
+  };
   debug?: {
     tmbId?: string;
     userId?: string;

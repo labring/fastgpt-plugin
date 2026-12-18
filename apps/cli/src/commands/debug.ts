@@ -7,20 +7,23 @@ import {
   runRemoteDebugSession
 } from '@fastgpt-plugin/cli/debug/remote-session';
 import {
-  DEFAULT_DEBUG_LOCALE,
+  createDebugSystemVar,
   type DebugPluginSnapshot,
   type DebugToolSnapshot,
+  DEFAULT_DEBUG_LOCALE,
   loadDebugSession,
+  pickTargetTool,
   runDebugPlugin,
   selectDebugText
 } from '@fastgpt-plugin/cli/debug/session';
 import { logger } from '@fastgpt-plugin/cli/helpers';
-import { Option, type Command } from 'commander';
+import { startLocalCoworkerdRunner } from '@fastgpt-plugin/cli/runtime/coworkerd-local-runner';
+import { type Command,Option } from 'commander';
 
+import type { I18nLangType } from '@domain/value-objects/i18n-string.vo';
 import { ModerationResultSchema } from '@domain/value-objects/moderation.vo';
 import type { PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
 import type { SystemVarType } from '@domain/value-objects/system-var.vo';
-import type { I18nLangType } from '@domain/value-objects/i18n-string.vo';
 
 type DebugCommandOptions = RemoteDebugCommandOptions & {
   tool?: string;
@@ -32,6 +35,7 @@ type DebugCommandOptions = RemoteDebugCommandOptions & {
   systemVar?: string;
   systemVarFile?: string;
   lang?: I18nLangType;
+  runtime?: 'node' | 'coworkerd';
 };
 
 export class DebugCommand extends BaseCommand {
@@ -54,6 +58,11 @@ export class DebugCommand extends BaseCommand {
             .choices(['en', 'zh-CN', 'zh-Hant'])
             .default(DEFAULT_DEBUG_LOCALE)
         )
+        .addOption(
+          new Option('--runtime <runtime>', '本地调试运行引擎 / Local debug runtime engine')
+            .choices(['node', 'coworkerd'])
+            .default('node')
+        )
         .option(
           '--connect <keyOrUrl>',
           '兼容入口：FastGPT debug connection key 或 connect link，建议改用 dev 命令'
@@ -75,6 +84,9 @@ export class DebugCommand extends BaseCommand {
     const isMultiEntry = entries.length > 1;
 
     if (options.connect) {
+      if (options.runtime === 'coworkerd') {
+        throw new Error('--runtime coworkerd 仅用于本地调试验证，不支持与 --connect 同时使用。');
+      }
       await runRemoteDebugSession({
         entriesInput,
         options,
@@ -121,6 +133,11 @@ export class DebugCommand extends BaseCommand {
 
     const [session] = sessions;
 
+    if (options.runtime === 'coworkerd') {
+      await this.runInLocalCoworkerd(session, options);
+      return;
+    }
+
     if (!options.run) {
       return;
     }
@@ -157,6 +174,74 @@ export class DebugCommand extends BaseCommand {
     if (result.error) {
       logger.error(result.error);
       process.exit(1);
+    }
+  }
+
+  private async runInLocalCoworkerd(
+    session: Awaited<ReturnType<typeof loadDebugSession>>,
+    options: DebugCommandOptions
+  ): Promise<void> {
+    if (session.snapshot.type !== 'tool') {
+      throw new Error(
+        `Coworkerd 运行时暂仅支持 tool/toolset 插件，当前插件类型为: ${session.snapshot.type}`
+      );
+    }
+
+    logger.info('正在编译并在本地 workerd (Coworkerd) 环境中加载插件...');
+    const runner = await startLocalCoworkerdRunner({
+      entry: session.snapshot.indexPath,
+      bundledInput: false,
+      uploadDir: session.uploadDir
+    });
+
+    try {
+      for (const warning of runner.warnings) {
+        logger.warn(warning);
+      }
+      logger.success(
+        `Coworkerd (workerd) 本地 Trial Load 通过（产物体积: ${(runner.bundleBytes / 1024).toFixed(1)} KiB，加载耗时: ${runner.loadDurationMs}ms）`
+      );
+
+      if (!options.run) {
+        return;
+      }
+
+      const input = await this.readJsonOption(options.input, options.inputFile, 'input');
+      const secrets = await this.readJsonOption(options.secrets, options.secretsFile, 'secrets');
+      const systemVar = (await this.readJsonOption(
+        options.systemVar,
+        options.systemVarFile,
+        'systemVar'
+      )) as Partial<SystemVarType> | undefined;
+
+      const targetTool = pickTargetTool(session.snapshot, options.tool);
+      const mergedSystemVar = createDebugSystemVar(session.snapshot, targetTool.id, systemVar);
+
+      const result = await runner.invoke({
+        pluginId: session.snapshot.pluginId,
+        childId: session.snapshot.isToolSet ? targetTool.id : undefined,
+        input: input ?? {},
+        secrets,
+        systemVar: mergedSystemVar
+      });
+
+      logger.success(
+        `本地 Coworkerd 调试执行完成: ${session.snapshot.isToolSet ? options.tool ?? '' : session.snapshot.pluginId}`.trim()
+      );
+      logger.info(`虚拟时间: ${result.systemVar.time}`);
+
+      this.printStreamMessages(result.streamMessages);
+
+      if (result.response) {
+        logger.info(`返回结果:\n${JSON.stringify(result.response, null, 2)}`);
+      }
+
+      if (result.error) {
+        logger.error(result.error);
+        process.exit(1);
+      }
+    } finally {
+      await runner.close();
     }
   }
 

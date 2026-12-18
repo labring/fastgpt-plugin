@@ -65,6 +65,9 @@ const delegatingRuntimeMetricsRecorder: RuntimeMetricsRecorder = {
   },
   recordPodStartup(attributes) {
     runtimeMetricsRecorder.recordPodStartup(attributes);
+  },
+  recordFallback(attributes) {
+    runtimeMetricsRecorder.recordFallback(attributes);
   }
 };
 
@@ -224,6 +227,7 @@ function unregisterFrom<T>(items: T[], item: T): () => void {
 export type {
   ConnectionGatewayGaugeSource,
   RuntimeFailureKind,
+  RuntimeFallbackReason,
   RuntimeGaugeSource,
   RuntimeMetricAttributes,
   RuntimeMetricsRecorder
