@@ -165,6 +165,7 @@ export async function buildPluginPackage(options: PluginBuildOptions): Promise<P
 }
 
 const PLUGIN_BUILD_GUARD_GLOBAL_KEY = '__FASTGPT_PLUGIN_BUILD_MODE__';
+let loadPackablePluginSeq = 0;
 
 async function loadPackablePlugin(indexJsPath: string): Promise<PackablePluginExport> {
   await assertPathExists(indexJsPath, `找不到编译产物 index.js：${indexJsPath}`);
@@ -176,7 +177,7 @@ async function loadPackablePlugin(indexJsPath: string): Promise<PackablePluginEx
   store[PLUGIN_BUILD_GUARD_GLOBAL_KEY] = true;
 
   try {
-    const moduleUrl = `${pathToFileURL(indexJsPath).href}?t=${Date.now()}`;
+    const moduleUrl = `${pathToFileURL(indexJsPath).href}?t=${Date.now()}-${++loadPackablePluginSeq}`;
     const mod = await import(moduleUrl);
     const plugin = mod.default;
 
