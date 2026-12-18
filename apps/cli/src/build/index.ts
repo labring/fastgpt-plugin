@@ -164,10 +164,12 @@ export async function buildPluginPackage(options: PluginBuildOptions): Promise<P
   }
 }
 
+let loadPackablePluginSeq = 0;
+
 async function loadPackablePlugin(indexJsPath: string): Promise<PackablePluginExport> {
   await assertPathExists(indexJsPath, `找不到编译产物 index.js：${indexJsPath}`);
 
-  const moduleUrl = `${pathToFileURL(indexJsPath).href}?t=${Date.now()}`;
+  const moduleUrl = `${pathToFileURL(indexJsPath).href}?t=${Date.now()}-${++loadPackablePluginSeq}`;
   const mod = await import(moduleUrl);
   const plugin = mod.default;
 
