@@ -410,8 +410,8 @@ describe.skipIf(process.platform === 'win32')('localPool plugin lifecycle E2E', 
         options: { source: 'system' }
       });
       expect(failErr).not.toBeNull();
-      expect(failErr?.reason.en).toMatch(
-        /Pod startup failed \d+ times consecutively; pod creation has been disabled/
+      expect(failErr?.reason.en).toContain(
+        'Pod startup failed 3 times consecutively; pod creation has been disabled'
       );
     } finally {
       await manager.shutdown();

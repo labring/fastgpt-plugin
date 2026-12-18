@@ -26,6 +26,10 @@ export class PodFleet {
     return this.pendingPods;
   }
 
+  get hasConsecutiveStartupFailures(): boolean {
+    return this.consecutivePodStartupFailures > 0;
+  }
+
   get totalIncludingPending(): number {
     return this.pods.size + this.pendingPods;
   }
@@ -335,12 +339,18 @@ export class PodFleet {
     _signal: string | null,
     wasRunning: boolean
   ): void {
-    this.pods.delete(pod.podId);
+    const wasTracked = this.pods.delete(pod.podId);
     this.retiringPods.delete(pod.podId);
 
     if (wasRunning) {
       this.options.onPodCrashed();
       this.options.callbacks.onPodCrashed?.();
+    }
+
+    // 尚未入池（启动阶段失败或已被主动销毁移除）且未处于运行态的退出，
+    // 不再重复触发 ensureMinPods/onPodChanged，避免放大启动重试或并发扩容。
+    if (!wasTracked && !wasRunning) {
+      return;
     }
 
     if (!this.options.isDestroyed()) {
@@ -405,10 +415,12 @@ export class PodFleet {
     }
 
     // 连续失败通常是插件入口或依赖损坏；禁用继续拉起，避免请求无限排队和刷屏重试。
-    this.podStartupDisabledError = new Error(
-      `[${this.options.serviceName}] Pod startup failed ${this.consecutivePodStartupFailures} times consecutively; pod creation has been disabled`
-    );
-    console.error(this.podStartupDisabledError);
+    if (!this.podStartupDisabledError) {
+      this.podStartupDisabledError = new Error(
+        `[${this.options.serviceName}] Pod startup failed ${MAX_CONSECUTIVE_POD_STARTUP_FAILURES} times consecutively; pod creation has been disabled`
+      );
+      console.error(this.podStartupDisabledError);
+    }
   }
 }
 

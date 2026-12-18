@@ -64,6 +64,10 @@ vi.mock('./pod', () => {
       this.status = 'idle';
     }
 
+    emitExit(code: number | null = 1, signal: string | null = null, wasRunning = false): void {
+      this.options.callbacks?.onExit?.({ code, signal, wasRunning });
+    }
+
     async invoke(args: any): Promise<unknown> {
       if (!this.isAvailable()) {
         throw new Error(`Pod not available: ${this.status}`);
@@ -649,6 +653,94 @@ describe('PluginService', () => {
       expect.objectContaining({
         failureKind: 'startup_blocked'
       })
+    );
+  });
+
+  it('caps failing cold-start retries at 3 pods even when maxPods > 3 and failed pods emit async exit', async () => {
+    const service = createService(
+      makeConfig({
+        minPods: 0,
+        maxPods: 5,
+        maxConcurrentRequestsPerPod: 10,
+        queueTimeout: 10_000
+      })
+    );
+
+    const makeFailingStart = (attempt: number) => async () => {
+      const pod = podMock.pods[podMock.pods.length - 1];
+      // 模拟真实子进程：client.fail 拒绝 start() 后，OS 进程紧接着触发 async onExit(wasRunning=false)。
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      setTimeout(() => {
+        pod.emitExit(1, null, false);
+      }, 0);
+      throw new Error(`boom-startup-${attempt}`);
+    };
+
+    for (let i = 1; i <= 5; i++) {
+      podMock.startHandlers.push(makeFailingStart(i));
+    }
+
+    await service.initialize();
+
+    await expect(
+      service.invoke({
+        eventName: 'run',
+        payload: { name: 'cold-start-maxpods-5' },
+        returnStream: false
+      })
+    ).rejects.toThrow(
+      '[test-service] Pod startup failed 3 times consecutively; pod creation has been disabled'
+    );
+
+    // 等待最后一次异步 exit 事件 settle，确保没有额外拉起第 4、5 个 Pod。
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    expect(podMock.pods).toHaveLength(3);
+    expect(service.getMetrics()).toMatchObject({
+      pods: {
+        total: 0,
+        pending: 0
+      },
+      queueLength: 0,
+      totalRequests: 1
+    });
+
+    // 后续调用直接命中已锁定的 3 次熔断错误，不再拉起新 Pod。
+    await expect(
+      service.invoke({
+        eventName: 'run',
+        payload: { name: 'after-circuit-break' },
+        returnStream: false
+      })
+    ).rejects.toThrow(
+      '[test-service] Pod startup failed 3 times consecutively; pod creation has been disabled'
+    );
+    expect(podMock.pods).toHaveLength(3);
+  });
+
+  it('keeps circuit-breaker message pinned to 3 when concurrent minPods warmups all fail', async () => {
+    const service = createService(
+      makeConfig({
+        minPods: 5,
+        maxPods: 5,
+        queueTimeout: 10_000
+      })
+    );
+
+    for (let i = 1; i <= 5; i++) {
+      podMock.startErrors.push(new Error(`warmup failed ${i}`));
+    }
+
+    await service.initialize();
+
+    await expect(
+      service.invoke({
+        eventName: 'run',
+        payload: { name: 'after-warmup-failure' },
+        returnStream: false
+      })
+    ).rejects.toThrow(
+      '[test-service] Pod startup failed 3 times consecutively; pod creation has been disabled'
     );
   });
 
