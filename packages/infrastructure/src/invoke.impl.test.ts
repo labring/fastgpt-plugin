@@ -443,4 +443,48 @@ describe('InvokeManager', () => {
       }
     });
   });
+
+  it('combines deps.signal with per-call AbortSignal on datasetSearch', async () => {
+    let receivedSignal: AbortSignal | undefined;
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      receivedSignal = init?.signal ?? undefined;
+      return new Response(
+        JSON.stringify({
+          code: 200,
+          data: {
+            list: [],
+            meta: {
+              durationMs: 1,
+              searchMode: 'embedding',
+              maxTokens: 0,
+              similarity: 0,
+              usingSimilarityFilter: false,
+              usingReRank: false
+            }
+          }
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const depController = new AbortController();
+    const callController = new AbortController();
+    const manager = new InvokeManager({
+      token: 'invoke-jwt-token',
+      fastgptBaseUrl: 'https://fastgpt.example.com',
+      signal: depController.signal
+    });
+
+    const [, err] = await manager.datasetSearch(
+      { scope: { datasetIds: ['ds-1'] }, query: { text: 'hello' } },
+      { signal: callController.signal }
+    );
+
+    expect(err).toBeNull();
+    expect(receivedSignal).toBeDefined();
+    expect(receivedSignal?.aborted).toBe(false);
+    depController.abort();
+    expect(receivedSignal?.aborted).toBe(true);
+  });
 });

@@ -197,13 +197,15 @@ export class InvokeManager implements InvokePort {
     headers.set('Content-Type', 'application/json');
     headers.set('Authorization', `Bearer ${this.deps.token}`);
 
+    const signal = this.resolveSignal(options?.signal);
+
     let response: Response;
     try {
       response = await fetch(this.buildUrl('/api/invoke/llm/chat/completions'), {
         method: 'POST',
         headers,
         body: serializedBody,
-        ...(options?.signal ? { signal: options.signal } : {})
+        ...(signal ? { signal } : {})
       });
     } catch (error) {
       return failureResult(CHAT_COMPLETION_FAILURE_REASON, error);
@@ -221,7 +223,7 @@ export class InvokeManager implements InvokePort {
       return successResult({
         status: response.status,
         headers: responseHeaders,
-        stream: this.bridgeWebStreamToStreamData(response.body, options?.signal)
+        stream: this.bridgeWebStreamToStreamData(response.body, signal)
       });
     }
 
@@ -443,6 +445,14 @@ export class InvokeManager implements InvokePort {
     );
   }
 
+  private resolveSignal(signal?: AbortSignal | null): AbortSignal | undefined {
+    const depSignal = this.deps.signal;
+    if (depSignal && signal) {
+      return depSignal === signal ? depSignal : AbortSignal.any([depSignal, signal]);
+    }
+    return signal ?? depSignal;
+  }
+
   private async requestFastGPT<T = unknown>({
     path,
     init,
@@ -456,13 +466,14 @@ export class InvokeManager implements InvokePort {
   }): Promise<Result<T>> {
     const headers = new Headers(init?.headers);
     headers.set('Authorization', `Bearer ${this.deps.token}`);
+    const signal = this.resolveSignal(init?.signal);
 
     let response: Response;
     try {
       response = await fetch(this.buildUrl(path), {
         ...init,
         headers,
-        signal: this.deps.signal,
+        ...(signal ? { signal } : {}),
         redirect: 'error'
       });
     } catch (error) {
