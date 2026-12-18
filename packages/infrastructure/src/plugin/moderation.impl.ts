@@ -20,6 +20,7 @@ import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { consumePluginResult } from './utils/consume-plugin-result';
 import { createPluginInvokeOptions, toPluginInvokeError } from './utils/plugin-invoke';
+import { wrapPluginDetailError, wrapPluginLookupError } from './utils/plugin-lookup-error';
 import { Semver } from './utils/semver';
 
 export type ModerationManagerDeps = {
@@ -110,13 +111,10 @@ export class ModerationManager implements ModerationManagerPort {
         }
       }
 
-      return failureResult(
-        {
-          en: 'Failed to get moderation plugin detail',
-          'zh-CN': '获取审查插件详情失败'
-        },
-        detailErr
-      );
+      return wrapPluginDetailError(detailErr, {
+        en: 'Failed to get moderation plugin detail',
+        'zh-CN': '获取审查插件详情失败'
+      });
     }
 
     if (plugin.type !== 'moderation') {
@@ -154,21 +152,11 @@ export class ModerationManager implements ModerationManagerPort {
     });
 
     if (pluginErr) {
-      return failureResult(
-        createError(ErrorCode.pluginRuntimePluginNotFound, {
-          message: 'Failed to get plugin by plugin id',
-          reason: {
-            en: 'Failed to get plugin by plugin id',
-            'zh-CN': '获取插件失败'
-          },
-          cause: pluginErr.error,
-          data: {
-            pluginId,
-            source: normalizedSource,
-            ...(version ? { version } : {})
-          }
-        })
-      );
+      return wrapPluginLookupError(pluginErr, {
+        pluginId,
+        source: normalizedSource,
+        ...(version ? { version } : {})
+      });
     }
 
     if (plugin.type !== 'moderation') {

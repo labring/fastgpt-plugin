@@ -22,6 +22,8 @@ export const ErrorCode = {
   pluginRuntimeEventNotSupported: 'plugin.runtime.event_not_supported',
   pluginRuntimeShutdownFailed: 'plugin.runtime.shutdown_failed',
   pluginRemoteDebugDisabled: 'plugin.remote_debug_disabled',
+  pluginDebugConnectionKeyNotFound: 'plugin.debug.connection_key_not_found',
+  pluginDebugConnectionKeyDisabled: 'plugin.debug.connection_key_disabled',
   pluginInvokeFailed: 'plugin.invoke.failed',
   pluginInvokeTimeout: 'plugin.invoke.timeout',
   pluginInvokeQueueTimeout: 'plugin.invoke.queue_timeout',
@@ -173,6 +175,26 @@ registerErrors([
     },
     httpStatus: 400,
     telemetryKind: 'remote_debug_disabled'
+  },
+  {
+    code: ErrorCode.pluginDebugConnectionKeyNotFound,
+    message: 'Debug connection key not found',
+    reason: {
+      en: 'Debug connection key not found',
+      'zh-CN': '调试连接密钥不存在'
+    },
+    httpStatus: 404,
+    telemetryKind: 'debug_connection_key_not_found'
+  },
+  {
+    code: ErrorCode.pluginDebugConnectionKeyDisabled,
+    message: 'Debug connection key disabled',
+    reason: {
+      en: 'Debug connection key disabled',
+      'zh-CN': '调试连接密钥已禁用'
+    },
+    httpStatus: 404,
+    telemetryKind: 'debug_connection_key_disabled'
   },
   {
     code: ErrorCode.pluginInvokeFailed,

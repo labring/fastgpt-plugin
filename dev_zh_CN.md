@@ -38,6 +38,21 @@ pnpm typecheck
 pnpm lint
 ```
 
+### 集成测试用例（手动运行，不接入 CI）
+
+业务集成测试用例库位于 `.agents/test/`，通过仓库内置 skill（`fastgpt-plugin-integration-test-case` 与 `fastgpt-plugin-integration-test-runner`）按需编写、阅读和执行：
+
+```bash
+# 校验用例库格式
+node .agents/skills/fastgpt-plugin-integration-test-case/scripts/catalog.mjs validate
+
+# 启动本机只读用例阅读器（http://127.0.0.1:4317/）
+node .agents/skills/fastgpt-plugin-integration-test-case/scripts/catalog.mjs serve
+
+# 执行已初始化的临时测试报告中的自动化脚本
+pnpm test:cases --report /实际临时目录/report.html
+```
+
 ## 仓库结构
 
 当前仓库是 pnpm workspace monorepo。

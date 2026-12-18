@@ -105,6 +105,7 @@ class WebSocketGatewayConnection implements ConnectionGatewayTransportConnection
   readonly remoteAddress?: string;
   private buffer = Buffer.alloc(0);
   private closed = false;
+  private closing = false;
 
   constructor(
     private readonly options: {
@@ -117,6 +118,12 @@ class WebSocketGatewayConnection implements ConnectionGatewayTransportConnection
   ) {
     this.remoteAddress = options.socket.remoteAddress;
     options.socket.on('data', (chunk) => this.receive(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+    options.socket.once('end', () => {
+      this.handleClose();
+      if (!options.socket.destroyed) {
+        options.socket.destroy();
+      }
+    });
     options.socket.once('close', () => this.handleClose());
     options.socket.once('error', (error) => {
       options.onError(error);
@@ -124,7 +131,7 @@ class WebSocketGatewayConnection implements ConnectionGatewayTransportConnection
   }
 
   async send(message: ConnectionGatewayWsServerMessage): Promise<void> {
-    if (this.closed) {
+    if (this.closed || this.closing || this.options.socket.writableEnded || this.options.socket.destroyed) {
       return;
     }
 
@@ -141,14 +148,17 @@ class WebSocketGatewayConnection implements ConnectionGatewayTransportConnection
   }
 
   close(reason?: Error): void {
-    if (this.closed) {
+    if (this.closed || this.closing) {
       return;
     }
+    this.closing = true;
 
     if (reason) {
       this.options.onError(reason);
     }
-    this.options.socket.end(encodeCloseFrame());
+    if (!this.options.socket.writableEnded && !this.options.socket.destroyed) {
+      this.options.socket.end(encodeCloseFrame());
+    }
   }
 
   receive(chunk: Buffer): void {
@@ -168,7 +178,12 @@ class WebSocketGatewayConnection implements ConnectionGatewayTransportConnection
         this.buffer = this.buffer.subarray(frame.bytesRead);
 
         if (frame.opcode === 0x8) {
-          this.options.socket.end(encodeCloseFrame());
+          if (!this.closing && !this.options.socket.writableEnded && !this.options.socket.destroyed) {
+            this.closing = true;
+            this.options.socket.end(encodeCloseFrame());
+          } else if (!this.options.socket.destroyed) {
+            this.options.socket.destroy();
+          }
           return;
         }
 

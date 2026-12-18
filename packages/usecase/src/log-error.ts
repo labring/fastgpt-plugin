@@ -1,5 +1,11 @@
-import { serializeError } from '@domain/value-objects/error.vo';
+import {
+  isExpectedClientErrorChain,
+  normalizeToError,
+  serializeError
+} from '@domain/value-objects/error.vo';
 import type { ResultFailure } from '@domain/value-objects/result.vo';
+import type { UsecaseLogger } from '@usecase/logger.port';
+import { redactForLog } from '@shared/utils/redact';
 
 export function toUsecaseErrorLog(
   failure: ResultFailure,
@@ -15,6 +21,56 @@ export function toUsecaseErrorLog(
   }) as Record<string, unknown>;
 }
 
+function logWithExpectedSeverity(
+  logger: UsecaseLogger,
+  message: string,
+  failure: unknown,
+  payload: Record<string, unknown>
+): void {
+  const isExpectedClientFailure = isResultFailure(failure)
+    ? isExpectedClientErrorChain(failure.error, failure.code)
+    : isExpectedClientErrorChain(failure);
+
+  if (isExpectedClientFailure) {
+    logger.warn(message, payload);
+    return;
+  }
+
+  logger.error(message, payload);
+}
+
+/**
+ * Log a failure nested under `context.error` at `warn` for expected 4xx failures and `error` otherwise.
+ */
+export function logUsecaseNestedError(
+  logger: UsecaseLogger,
+  message: string,
+  failure: unknown,
+  context: Record<string, unknown> = {}
+): void {
+  const redactedContext = redactForLog(context) as Record<string, unknown>;
+  const error = isResultFailure(failure)
+    ? toUsecaseErrorLog(failure)
+    : redactForLog(serializeError(normalizeToError(failure), { includeStack: true }));
+
+  logWithExpectedSeverity(logger, message, failure, {
+    ...redactedContext,
+    error
+  });
+}
+
+/**
+ * Log usecase failures at `warn` for expected 4xx client errors and `error` for system failures.
+ */
+export function logUsecaseError(
+  logger: UsecaseLogger,
+  message: string,
+  failure: ResultFailure,
+  context: Record<string, unknown> = {}
+): void {
+  logWithExpectedSeverity(logger, message, failure, toUsecaseErrorLog(failure, context));
+}
+
 export function isResultFailure(value: unknown): value is ResultFailure {
   return Boolean(
     value &&
@@ -22,50 +78,5 @@ export function isResultFailure(value: unknown): value is ResultFailure {
       'reason' in value &&
       'error' in value &&
       (value as { error?: unknown }).error instanceof Error
-  );
-}
-
-function redactForLog(value: unknown, key?: string, depth = 0): unknown {
-  if (key && isSensitiveKey(key)) {
-    return '[redacted]';
-  }
-
-  if (isFileLike(value)) {
-    return '[omitted:file]';
-  }
-
-  if (!value || typeof value !== 'object') {
-    return value;
-  }
-
-  if (depth > 8) {
-    return '[omitted:max-depth]';
-  }
-
-  if (Array.isArray(value)) {
-    return value.map((item) => redactForLog(item, key, depth + 1));
-  }
-
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>).map(([entryKey, entryValue]) => [
-      entryKey,
-      redactForLog(entryValue, entryKey, depth + 1)
-    ])
-  );
-}
-
-function isSensitiveKey(key: string): boolean {
-  return /^(authorization|token|accessToken|refreshToken|apiKey|api_key|secret|secrets|password|privateKey|invokeToken)$/i.test(
-    key
-  );
-}
-
-function isFileLike(value: unknown): boolean {
-  return (
-    (typeof File !== 'undefined' && value instanceof File) ||
-    (typeof Blob !== 'undefined' && value instanceof Blob) ||
-    value instanceof ArrayBuffer ||
-    ArrayBuffer.isView(value) ||
-    (typeof ReadableStream !== 'undefined' && value instanceof ReadableStream)
   );
 }

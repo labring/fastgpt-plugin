@@ -139,6 +139,7 @@ describe('runtime metrics recorder', () => {
                 },
                 rps: 1,
                 errorRate: 0,
+                recentSampleCount: 8,
                 crashCount: 0,
                 totalRequests: 8,
                 minPods: 1,

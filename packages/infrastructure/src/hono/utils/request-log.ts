@@ -1,6 +1,7 @@
 import type { Context } from 'hono';
 
 import { serializeError } from '@domain/value-objects/error.vo';
+import { redactForLog } from '@shared/utils/redact';
 
 const MAX_BODY_CHARS = 64 * 1024;
 const MAX_STRING_CHARS = 4 * 1024;
@@ -61,7 +62,7 @@ export async function buildHttpRequestLogContext(
   return {
     method: c.req.method,
     path: c.req.path,
-    ...(Object.keys(query).length > 0 ? { query: redactForLog(query) } : {}),
+    ...(Object.keys(query).length > 0 ? { query: redactRequestLogValue(query) } : {}),
     headers: {
       ...(c.req.header('content-type') ? { contentType: c.req.header('content-type') } : {}),
       ...(c.req.header('content-length') ? { contentLength: c.req.header('content-length') } : {}),
@@ -158,19 +159,27 @@ async function readBodySnapshot(snapshot: BodySnapshot): Promise<unknown> {
 }
 
 function parseBodyText(text: string, contentType: string): unknown {
+  return redactRequestLogValue(decodeBodyText(text, contentType));
+}
+
+function decodeBodyText(text: string, contentType: string): unknown {
   if (isJson(contentType)) {
     try {
-      return redactForLog(JSON.parse(text));
+      return JSON.parse(text);
     } catch {
-      return redactForLog(text);
+      return text;
     }
   }
 
   if (contentType.toLowerCase().includes('application/x-www-form-urlencoded')) {
-    return redactForLog(toQueryObject(new URLSearchParams(text)));
+    return toQueryObject(new URLSearchParams(text));
   }
 
-  return redactForLog(text);
+  return text;
+}
+
+function redactRequestLogValue(value: unknown): unknown {
+  return redactForLog(value, { maxStringChars: MAX_STRING_CHARS });
 }
 
 function toQueryObject(searchParams: URLSearchParams): Record<string, string | string[]> {
@@ -186,39 +195,6 @@ function toQueryObject(searchParams: URLSearchParams): Record<string, string | s
   }
 
   return result;
-}
-
-function redactForLog(value: unknown, key?: string, depth = 0): unknown {
-  if (key && isSensitiveKey(key)) {
-    return '[redacted]';
-  }
-
-  if (isFileLike(value)) {
-    return '[omitted:file]';
-  }
-
-  if (typeof value === 'string') {
-    return value.length > MAX_STRING_CHARS ? `${value.slice(0, MAX_STRING_CHARS)}...` : value;
-  }
-
-  if (!value || typeof value !== 'object') {
-    return value;
-  }
-
-  if (depth > 8) {
-    return '[omitted:max-depth]';
-  }
-
-  if (Array.isArray(value)) {
-    return value.map((item) => redactForLog(item, key, depth + 1));
-  }
-
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>).map(([entryKey, entryValue]) => [
-      entryKey,
-      redactForLog(entryValue, entryKey, depth + 1)
-    ])
-  );
 }
 
 function methodCanHaveBody(method: string): boolean {
@@ -250,22 +226,6 @@ function parseContentLength(contentLength: string | null): number | undefined {
 
   const parsed = Number(contentLength);
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
-}
-
-function isSensitiveKey(key: string): boolean {
-  return /^(authorization|token|accessToken|refreshToken|apiKey|api_key|secret|secrets|password|privateKey|invokeToken)$/i.test(
-    key
-  );
-}
-
-function isFileLike(value: unknown): boolean {
-  return (
-    (typeof File !== 'undefined' && value instanceof File) ||
-    (typeof Blob !== 'undefined' && value instanceof Blob) ||
-    value instanceof ArrayBuffer ||
-    ArrayBuffer.isView(value) ||
-    (typeof ReadableStream !== 'undefined' && value instanceof ReadableStream)
-  );
 }
 
 async function readBodyText(request: Request): Promise<{ text: string; truncated: boolean }> {

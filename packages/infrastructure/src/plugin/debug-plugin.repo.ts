@@ -144,10 +144,15 @@ export class DebugPluginRepoOverlay implements PluginRepoPort {
       return failureResult(err);
     }
     if (metadata.pluginId !== userPluginId.pluginId) {
-      return failureResult({
-        en: 'Debug plugin not found',
-        'zh-CN': '调试插件不存在'
-      });
+      return failureResult(
+        createError(ErrorCode.pluginRuntimePluginNotFound, {
+          message: 'Debug plugin not found',
+          reason: {
+            en: 'Debug plugin not found',
+            'zh-CN': '调试插件不存在'
+          }
+        })
+      );
     }
 
     return successResult(toPlugin(metadata, userPluginId.source));
@@ -215,7 +220,10 @@ export class DebugPluginRepoOverlay implements PluginRepoPort {
     }
 
     const debugItems = await this.listDebugPlugins(debugSources);
-    return successResult([...fallbackItems, ...debugItems.map(toToolListItem)]);
+    const debugToolItems = debugItems
+      .filter(({ metadata }) => metadata.type === PluginTypeEnum.tool)
+      .map(toToolListItem);
+    return successResult([...fallbackItems, ...debugToolItems]);
   }
 
   listActive(): Promise<Result<PluginType[]>> {
@@ -282,10 +290,15 @@ export class DebugPluginRepoOverlay implements PluginRepoPort {
 
     const metadata = pickDebugMetadata(value, source, pluginId);
     if (!metadata) {
-      return failureResult({
-        en: `Debug plugin metadata not found: ${source}`,
-        'zh-CN': `调试插件元数据不存在: ${source}`
-      });
+      return failureResult(
+        createError(ErrorCode.pluginRuntimePluginNotFound, {
+          message: `Debug plugin metadata not found: ${source}`,
+          reason: {
+            en: `Debug plugin metadata not found: ${source}`,
+            'zh-CN': `调试插件元数据不存在: ${source}`
+          }
+        })
+      );
     }
 
     return successResult(metadata);
@@ -309,8 +322,12 @@ export class DebugPluginRepoOverlay implements PluginRepoPort {
       );
       const text = await response.text();
       if (!response.ok) {
+        const code =
+          response.status === 404
+            ? ErrorCode.connectionGatewaySessionNotFound
+            : ErrorCode.operationFailed;
         return failureResult(
-          createError(ErrorCode.connectionGatewaySessionNotFound, {
+          createError(code, {
             message: `Debug plugin session lookup failed: ${source}`,
             reason: {
               en: `Debug plugin session lookup failed: ${source}`,

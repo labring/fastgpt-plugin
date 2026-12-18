@@ -11,7 +11,7 @@ import type {
   ModerationResultType
 } from '@domain/value-objects/moderation.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import { toUsecaseErrorLog } from '@usecase/log-error';
+import { logUsecaseError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 /** Dependencies */
@@ -28,10 +28,9 @@ export const makeModerationCheckUC =
     logger.debug('Moderation Check', { input: toModerationCheckLogInput(input) });
     const [result, error] = await moderationManager.check(input);
     if (error) {
-      logger.error(
-        'Moderation Check Error',
-        toUsecaseErrorLog(error, { input: toModerationCheckLogInput(input) })
-      );
+      logUsecaseError(logger, 'Moderation Check Error', error, {
+        input: toModerationCheckLogInput(input)
+      });
       return failureResult(error);
     }
 

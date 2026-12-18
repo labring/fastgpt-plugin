@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
 import { successResult } from '@domain/value-objects/result.vo';
+import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { DebugPluginRepoOverlay } from './debug-plugin.repo';
 
@@ -248,6 +249,57 @@ describe('DebugPluginRepoOverlay', () => {
     ]);
   });
 
+  it('filters out non-tool debug plugins in listToolSummaries without throwing', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse(
+        makeGatewayStatus({
+          metadataOverrides: {
+            dbops: { type: 'moderation' }
+          }
+        })
+      )
+    );
+    const repo = createRepo();
+
+    const [tools, err] = await repo.listToolSummaries({
+      sources: ['debug:user:u1']
+    });
+
+    expect(err).toBeNull();
+    expect(tools?.map((tool) => tool.pluginId)).toEqual(['getTime']);
+  });
+
+  it('returns pluginRuntimePluginNotFound when requested debug pluginId is absent', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(makeGatewayStatus()));
+    const repo = createRepo();
+
+    const [, err] = await repo.getPluginByUserPluginId({
+      pluginId: 'missingPlugin',
+      source: 'debug:user:u1'
+    });
+
+    expect(err).toMatchObject({
+      code: ErrorCode.pluginRuntimePluginNotFound
+    });
+  });
+
+  it('returns pluginRuntimePluginNotFound when connected session has no debug metadata', async () => {
+    const statusWithoutDebugMetadata = makeGatewayStatus();
+    delete (statusWithoutDebugMetadata.data.session.metadata as Partial<{ pluginDebug: unknown }>)
+      .pluginDebug;
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(statusWithoutDebugMetadata));
+    const repo = createRepo();
+
+    const [, err] = await repo.getPluginByUserPluginId({
+      pluginId: 'getTime',
+      source: 'debug:user:u1'
+    });
+
+    expect(err).toMatchObject({
+      code: ErrorCode.pluginRuntimePluginNotFound
+    });
+  });
+
   it('keeps gateway lookup diagnostics when session lookup fails', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response('{"error":"missing"}', { status: 404 })
@@ -265,6 +317,27 @@ describe('DebugPluginRepoOverlay', () => {
         source: 'debug:user:u1',
         gatewayBaseUrl: 'http://gateway.local',
         gatewayStatus: 404
+      }
+    });
+  });
+
+  it('classifies gateway 401 auth errors as operationFailed rather than 404 session_not_found', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('{"error":"unauthorized"}', { status: 401 })
+    );
+    const repo = createRepo();
+
+    const [, err] = await repo.getPluginByUserPluginId({
+      pluginId: 'getTime',
+      source: 'debug:user:u1'
+    });
+
+    expect(err).toMatchObject({
+      code: 'common.operation_failed',
+      data: {
+        source: 'debug:user:u1',
+        gatewayBaseUrl: 'http://gateway.local',
+        gatewayStatus: 401
       }
     });
   });
