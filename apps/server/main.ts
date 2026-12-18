@@ -19,16 +19,24 @@ import { makePluginServiceFeatureRoute } from './src/routes/plugin-service-featu
 import { makeRuntimeRoute } from './src/routes/runtime.route';
 import { makeToolRoute } from './src/routes/tool.route';
 import { makeWorkflowRoute } from './src/routes/workflow.route';
+import { getPluginServerVersion } from './src/version';
 
 await configureLogger(); // setup logger
 await configureMetrics(); // setup metrics
 const logger = getLogger(root);
 logger.debug(serverEnv);
+const serverVersion = getPluginServerVersion();
 
 const modelRoute = makeModelRoute(deps);
 const debugSessionRoute = makeDebugSessionRoute(deps);
-const pluginRoute = makePluginRoute(deps);
-const pluginServiceFeatureRoute = makePluginServiceFeatureRoute();
+const pluginRoute = makePluginRoute({
+  ...deps,
+  serverVersion
+});
+const pluginServiceFeatureRoute = makePluginServiceFeatureRoute({
+  remoteDebugEnabled: serverEnv.REMOTE_DEBUG_ENABLED,
+  serverVersion
+});
 const runtimeRoute = makeRuntimeRoute(deps);
 const toolRoute = makeToolRoute({ toolManager: deps.toolManager, logger: getLogger(mod.tool) });
 const moderationRoute = makeModerationRoute({

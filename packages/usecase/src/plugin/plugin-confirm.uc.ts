@@ -14,6 +14,7 @@ import { failureResult, type Result, successResult } from '@domain/value-objects
 import { logUsecaseNestedError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
+import { assertPluginEngineCompatibility } from './plugin-engine-compatibility';
 import {
   disableAndUnregisterReplacedPlugins,
   listReplacedActivePlugins,
@@ -25,6 +26,7 @@ export type PluginConfirmUCDeps = {
   pluginRepo: PluginRepoPort;
   pluginRuntimeManager: PluginRuntimeManagerPort;
   logger: UsecaseLogger;
+  serverVersion?: string;
 };
 
 /** Input Type*/
@@ -75,10 +77,15 @@ export const makePluginConfirmUC =
         );
       }
 
-      // Verify retained files before changing installation state after an uninstall.
-      if (restore) {
-        const [, fileErr] = await deps.pluginRepo.getPluginById(uniqueId);
+      // Confirm / restore 变更数据库状态前先校验插件 engines.pluginServer 兼容性，避免先激活再回滚污染同版本 active 记录。
+      if (restore || deps.serverVersion) {
+        const [existingPlugin, fileErr] = await deps.pluginRepo.getPluginById(uniqueId);
         if (fileErr) return failureResult(fileErr);
+        const [, compatErr] = assertPluginEngineCompatibility({
+          plugin: existingPlugin.info,
+          serverVersion: deps.serverVersion
+        });
+        if (compatErr) return failureResult(compatErr);
       }
 
       // confirmPlugin performs the source-scoped pending lookup atomically with confirmation.

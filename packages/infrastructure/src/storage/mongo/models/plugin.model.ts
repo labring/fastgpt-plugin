@@ -26,6 +26,7 @@ const schema = new Schema({
   versionDescription: { type: Object, required: false },
   repoUrl: { type: String, required: false },
   permission: { type: [String], required: false },
+  engines: { type: Object, required: false },
 
   // 不同类型有不同的数据
   data: { type: Object, required: true },

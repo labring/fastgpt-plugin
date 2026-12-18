@@ -24,6 +24,7 @@ function createRoute(overrides: Partial<PluginRouteDeps> = {}) {
     urlFileFetcher: {} as PluginRouteDeps['urlFileFetcher'],
     pluginPKGFileResolver: {} as PluginRouteDeps['pluginPKGFileResolver'],
     pluginRuntimeManager: {} as PluginRouteDeps['pluginRuntimeManager'],
+    serverVersion: '1.3.2',
     ...overrides
   });
 }

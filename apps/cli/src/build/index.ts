@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -7,12 +8,14 @@ import { build as tsdownBuild } from 'tsdown';
 import z from 'zod';
 
 import type { PluginTypeType } from '@domain/entities/plugin-base.entity';
+import { isValidPluginServerVersionRange } from '@domain/value-objects/plugin/plugin-engines.vo';
 import {
   ModerationManifestSchema,
   type PluginManifestType,
   ToolManifestSchema,
   type ToolManifestType
 } from '@domain/value-objects/plugin/plugin-manifest.vo';
+
 import { findReadmeFiles, resolveReadmeFilePath } from '../helpers/readme-files';
 
 const SDK_FACTORY_PACKAGE = '@fastgpt-plugin/sdk-factory';
@@ -161,10 +164,12 @@ export async function buildPluginPackage(options: PluginBuildOptions): Promise<P
   }
 }
 
+let loadPackablePluginSeq = 0;
+
 async function loadPackablePlugin(indexJsPath: string): Promise<PackablePluginExport> {
   await assertPathExists(indexJsPath, `找不到编译产物 index.js：${indexJsPath}`);
 
-  const moduleUrl = `${pathToFileURL(indexJsPath).href}?t=${Date.now()}`;
+  const moduleUrl = `${pathToFileURL(indexJsPath).href}?t=${Date.now()}-${++loadPackablePluginSeq}`;
   const mod = await import(moduleUrl);
   const plugin = mod.default;
 
@@ -185,21 +190,37 @@ async function createBuildPlan(entryDir: string, plugin: PackablePluginExport): 
 
   const rootLogoName = path.basename(rootLogoPath);
   const logoFiles = new Map<string, string>([[rootLogoName, rootLogoPath]]);
+  const defaultPluginServerEngineRange = await resolveDefaultPluginServerEngineRange(entryDir);
+
+  const buildValidatedManifest = <T extends PluginManifestType>(
+    rawManifest: Record<string, unknown>,
+    schema: z.ZodType<T>
+  ): T => {
+    const manifest = schema.parse(applyDefaultEngines(rawManifest, defaultPluginServerEngineRange));
+    assertValidManifestEngines(manifest);
+    return manifest;
+  };
+
+  const toLogoFileList = () =>
+    [...logoFiles.entries()].map(([fileName, sourcePath]) => ({
+      fileName,
+      sourcePath
+    }));
 
   if (plugin.getPluginType() === 'moderation') {
-    const manifestCandidate = {
-      ...plugin.getUserModerationManifest(),
-      type: 'moderation',
-      icon: rootLogoName,
-      secretSchema: toManifestJsonSchema(z.toJSONSchema(plugin.getSecretSchema()))
-    };
+    const manifest = buildValidatedManifest(
+      {
+        ...plugin.getUserModerationManifest(),
+        type: 'moderation',
+        icon: rootLogoName,
+        secretSchema: toManifestJsonSchema(z.toJSONSchema(plugin.getSecretSchema()))
+      },
+      ModerationManifestSchema
+    );
 
     return {
-      manifest: ModerationManifestSchema.parse(manifestCandidate),
-      logoFiles: [...logoFiles.entries()].map(([fileName, sourcePath]) => ({
-        fileName,
-        sourcePath
-      }))
+      manifest,
+      logoFiles: toLogoFileList()
     };
   }
 
@@ -248,13 +269,61 @@ async function createBuildPlan(entryDir: string, plugin: PackablePluginExport): 
     );
   }
 
+  const manifest = buildValidatedManifest(manifestCandidate, ToolManifestSchema);
+
   return {
-    manifest: ToolManifestSchema.parse(manifestCandidate),
-    logoFiles: [...logoFiles.entries()].map(([fileName, sourcePath]) => ({
-      fileName,
-      sourcePath
-    }))
+    manifest,
+    logoFiles: toLogoFileList()
   };
+}
+
+/** 从插件所在工程依赖的 @fastgpt-plugin/sdk-factory 读取默认服务端兼容范围 */
+async function resolveDefaultPluginServerEngineRange(entryDir: string): Promise<string | undefined> {
+  try {
+    const requireFromEntry = createRequire(path.join(entryDir, 'package.json'));
+    const sdkEntryPath = requireFromEntry.resolve(SDK_FACTORY_PACKAGE);
+    // 运行时按目标插件目录解析其实际安装的 sdk-factory，无法使用静态 import
+    const sdkMod = (await import(pathToFileURL(sdkEntryPath).href)) as {
+      DEFAULT_PLUGIN_SERVER_ENGINE_RANGE?: unknown;
+    };
+    const range = sdkMod.DEFAULT_PLUGIN_SERVER_ENGINE_RANGE;
+    return typeof range === 'string' && range.trim() ? range.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function applyDefaultEngines(
+  rawManifest: Record<string, unknown>,
+  defaultPluginServerEngineRange: string | undefined
+): Record<string, unknown> {
+  if (!defaultPluginServerEngineRange) {
+    return rawManifest;
+  }
+
+  const existingEngines =
+    rawManifest.engines && typeof rawManifest.engines === 'object'
+      ? (rawManifest.engines as Record<string, unknown>)
+      : undefined;
+
+  if (typeof existingEngines?.pluginServer === 'string' && existingEngines.pluginServer.trim()) {
+    return rawManifest;
+  }
+
+  return {
+    ...rawManifest,
+    engines: {
+      ...existingEngines,
+      pluginServer: defaultPluginServerEngineRange
+    }
+  };
+}
+
+function assertValidManifestEngines(manifest: PluginManifestType): void {
+  const range = manifest.engines?.pluginServer;
+  if (range && !isValidPluginServerVersionRange(range)) {
+    throw new Error(`manifest.engines.pluginServer 不是有效的 SemVer 版本范围: ${range}`);
+  }
 }
 
 async function copyLogoFiles(
