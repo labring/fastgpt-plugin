@@ -25,6 +25,7 @@ sources:
   - packages/infrastructure/src/errors/error.registry.ts
   - packages/infrastructure/src/plugin/plugin.repo.ts
   - packages/infrastructure/src/plugin/tool.impl.ts
+  - packages/infrastructure/src/plugin/utils/plugin-invoke.ts
   - packages/infrastructure/src/plugin/utils/plugin-lookup-error.ts
   - packages/infrastructure/src/hono/middleware/logger.ts
   - packages/infrastructure/src/hono/utils/request-log.ts
@@ -41,8 +42,9 @@ routes:
 related:
   - FGP-PLUGIN-LIFECYCLE-001
   - FGP-RUNTIME-LOCAL-POOL-001
+  - FGP-RUNTIME-LOCAL-POOL-002
 automation: []
-baseline: "3250726c91c968cba1f0c447c58984d575506a6c"
+baseline: "af89f33543bc06a19ff11f8b35659ec4df9b0be3"
 ---
 
 # 工具插件详情查询、版本回退、流式执行与取消中断
@@ -55,7 +57,7 @@ baseline: "3250726c91c968cba1f0c447c58984d575506a6c"
 
 - 环境与版本：本地已启动 `apps/server`（`BASE_URL`，默认 `http://127.0.0.1:3000`）及其依赖的 MongoDB、文件存储与 `local-pool` 运行时；确认可读取服务端实时日志输出。核对 `Tool Run` / `Tool Returned Error` / `Tool Run Aborted` 的 `debug` 级别脱敏日志时需设置 `LOG_CONSOLE_LEVEL=debug`（未开启 debug 时，仅能验证 `info`/`warn`/`error` 分级与 4xx 脱敏，debug 脱敏子断言记录阻塞）。
 - 身份与权限：请求携带 `Authorization: Bearer <AUTH_TOKEN>`；另在 `C4` 中构造无头/错误 token 对照验证鉴权拦截。
-- 测试数据：在隔离的 `source`（`test-tool-<run>`）下按 `FGP-PLUGIN-LIFECYCLE-001` 流程预装并确认以下测试插件（使用本轮唯一 `pluginId` 前缀避免冲突）：
+- 测试数据：在隔离的租户 `source`（`team:test-tool-<run>`；非 `system` 插件按 `local-pool` 租户隔离规则需具备 `team:` 前缀或在调用时传入 `systemVar.teamId`）下按 `FGP-PLUGIN-LIFECYCLE-001` 流程预装并确认以下测试插件（使用本轮唯一 `pluginId` 前缀避免冲突）：
   - `getTime` 单工具两个版本：`0.1.1` 与 `0.2.0`（源自 `test/fixtures/tools/getTime`）；
   - `delay` 延迟工具：`1.0.0`（源自 `test/fixtures/tools/delay`，入参 `{ delay: number }`）；
   - `dbops` 工具集：`1.0.0`（源自 `test/fixtures/tool-suites/dbops`，用于校验 `isToolset` 与 `children`）；

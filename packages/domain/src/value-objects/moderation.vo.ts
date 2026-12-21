@@ -1,7 +1,7 @@
 import z from 'zod';
 
 import { PluginSourceSchema } from './plugin.vo';
-import { SystemVarSchema } from './system-var.vo';
+import { PluginRuntimeSystemVarSchema, SystemVarSchema } from './system-var.vo';
 
 /**
  * 内容审查标准结构。
@@ -110,7 +110,7 @@ export type ModerationCheckInputType = z.infer<typeof ModerationCheckInputSchema
 export const ModerationCheckPayloadSchema = z.object({
   input: ModerationCheckInputSchema,
   secrets: z.record(z.string(), z.unknown()).optional(),
-  systemVar: SystemVarSchema
+  systemVar: PluginRuntimeSystemVarSchema
 });
 export type ModerationCheckPayloadType = z.infer<typeof ModerationCheckPayloadSchema>;
 

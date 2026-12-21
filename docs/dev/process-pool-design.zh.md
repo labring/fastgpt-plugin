@@ -33,8 +33,19 @@
 runtime id 格式：
 
 ```text
+# system 来源共享池
 localPool@{pluginId}@{version}@{etag}
+
+# 非 system 来源按租户 teamId 物理分池（后缀拼接，保持指标属性位次不变）
+localPool@{pluginId}@{version}@{etag}@{teamId}
 ```
+
+多租户分池与控制面脱敏规则：
+
+- `source === 'system'`（或未指定）的插件共享全局进程池 `localPool@{pluginId}@{version}@{etag}`。
+- 非 `system` 来源插件强制按 `teamId` 物理分池（`localPool@{pluginId}@{version}@{etag}@{teamId}`），未提供有效 `teamId` 时直接 fail-closed 返回 `plugin.runtime.tenant_required`，绝不回退到共享池。
+- 租户分池按需懒创建且强制 `minPods = 0`；当空闲回收使其 `pods = 0`、`pending = 0` 且队列为空时，自动从 `LocalPoolPluginRuntimeManager` 中回收销毁，避免长尾租户泄漏 `PluginService` 与定时器。
+- 进入 `localPool` 子进程前，控制面会从 `payload.systemVar` 中剥离 `invokeToken` 与 `teamId`（保留 `app`、`chat`、`time`、`usageId`），避免敏感控制面字段透传到插件业务代码。
 
 ### Service
 
@@ -245,7 +256,9 @@ stateDiagram-v2
 
 说明：
 
-- Pod ready 超时时间固定为 10 秒。
+- Pod ready 超时时间由 `POOL_SERVICE_POD_STARTUP_TIMEOUT`（默认 `10000ms`）控制，涵盖插件 `startup()` 钩子执行耗时。
+- 所有继承 `PluginFactory` 的插件（`defineTool` / `defineToolSet` / `defineModeration`）均支持可选的 `startup()` 与 `shutdown(appState)` 生命周期钩子：`startup()` 在每个 Pod 启动时于进程内执行一次并阻塞 `client.ready`，产物以 `Readonly<TStartup>` 注入 `ctx.appState`；若 `startup()` 抛出异常，插件立即上报 `client.fail(reason: 'startup')` 并在 `localPool` 下以非 0 退出码退出，宿主侧立刻终止本次启动并纳入 3 次连续失败熔断。
+- 优雅终止（`SIGTERM`）时，宿主会在 `terminationGracePeriod` 预算内优先向处于 `idle`/`running` 状态的 Pod 发送有界 `host.shutdown` RPC 触发 `shutdown(appState)`，随后发送 `SIGTERM`，超时未退出再升级为 `SIGKILL`。
 - 请求执行超时由 `podTimeout` 控制，也可通过调用级 `options.timeout` 覆盖。
 - 普通请求完成后立即释放 Pod。
 - 流式请求返回 `StreamData` 后，Pod 会在 stream `end/error` 后释放。
@@ -311,7 +324,8 @@ Pod 启动失败分为两类：
 | `idleTimeout` | `POOL_SERVICE_IDLE_TIMEOUT` | `60000` | Pod 空闲回收时间，单位 ms |
 | `maxRequestsPerPod` | `POOL_SERVICE_MAX_REQUESTS_PER_POD` | `100` | 单个 Pod 最大处理请求数，`0` 表示不按次数回收 |
 | `maxOldSpaceSizeMb` | `POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB` | `512` | 单个 Pod 进程的 V8 old space 上限，单位 MB |
-| `terminationGracePeriod` | `POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD` | `5000` | 从 `SIGTERM` 到强制 `SIGKILL` 的等待时间，单位 ms |
+| `terminationGracePeriod` | `POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD` | `5000` | 从优雅关闭（`host.shutdown` + `SIGTERM`）到强制 `SIGKILL` 的总等待时间，单位 ms |
+| `startupTimeoutMs` | `POOL_SERVICE_POD_STARTUP_TIMEOUT` | `10000` | 等待 Pod 完成 `startup()` 并发出 `client.ready` 的超时时间，单位 ms |
 | `maxQueueSize` | `POOL_SERVICE_MAX_QUEUE_SIZE` | `500` | 单个 service 队列长度上限 |
 | `queueTimeout` | `POOL_SERVICE_QUEUE_TIMEOUT` | `60000` | 队列等待超时时间，单位 ms |
 | `startupRetryBaseDelay` | `POOL_SERVICE_STARTUP_RETRY_BASE_DELAY` | `1000` | 启动超时指数退避基础时间，单位 ms |

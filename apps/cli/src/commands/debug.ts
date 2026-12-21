@@ -7,20 +7,20 @@ import {
   runRemoteDebugSession
 } from '@fastgpt-plugin/cli/debug/remote-session';
 import {
-  DEFAULT_DEBUG_LOCALE,
   type DebugPluginSnapshot,
   type DebugToolSnapshot,
+  DEFAULT_DEBUG_LOCALE,
   loadDebugSession,
   runDebugPlugin,
   selectDebugText
 } from '@fastgpt-plugin/cli/debug/session';
 import { logger } from '@fastgpt-plugin/cli/helpers';
-import { Option, type Command } from 'commander';
+import { type Command,Option } from 'commander';
 
+import type { I18nLangType } from '@domain/value-objects/i18n-string.vo';
 import { ModerationResultSchema } from '@domain/value-objects/moderation.vo';
 import type { PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
 import type { SystemVarType } from '@domain/value-objects/system-var.vo';
-import type { I18nLangType } from '@domain/value-objects/i18n-string.vo';
 
 type DebugCommandOptions = RemoteDebugCommandOptions & {
   tool?: string;
@@ -93,70 +93,76 @@ export class DebugCommand extends BaseCommand {
     }
 
     const sessions = [];
-    for (const [index, entryDir] of entries.entries()) {
-      sessions.push(
-        await loadDebugSession({
-          entryDir,
-          uploadDir: this.resolveUploadDir({
+    try {
+      for (const [index, entryDir] of entries.entries()) {
+        sessions.push(
+          await loadDebugSession({
             entryDir,
-            index,
-            total: entries.length,
-            uploadDir: options.uploadDir
+            uploadDir: this.resolveUploadDir({
+              entryDir,
+              index,
+              total: entries.length,
+              uploadDir: options.uploadDir
+            })
           })
-        })
+        );
+      }
+
+      const locale = options.lang ?? DEFAULT_DEBUG_LOCALE;
+      sessions.forEach((session) => {
+        this.printSnapshot(session.snapshot, session.uploadDir, locale);
+      });
+
+      const duplicatePluginIds = findDuplicateValues(
+        sessions.map((session) => session.snapshot.pluginId)
       );
-    }
+      if (duplicatePluginIds.length > 0) {
+        throw new Error(`gateway pluginId 重复: ${duplicatePluginIds.join(', ')}`);
+      }
 
-    const locale = options.lang ?? DEFAULT_DEBUG_LOCALE;
-    sessions.forEach((session) => {
-      this.printSnapshot(session.snapshot, session.uploadDir, locale);
-    });
+      const [session] = sessions;
 
-    const duplicatePluginIds = findDuplicateValues(
-      sessions.map((session) => session.snapshot.pluginId)
-    );
-    if (duplicatePluginIds.length > 0) {
-      throw new Error(`gateway pluginId 重复: ${duplicatePluginIds.join(', ')}`);
-    }
+      if (!options.run) {
+        return;
+      }
 
-    const [session] = sessions;
+      const input = await this.readJsonOption(options.input, options.inputFile, 'input');
+      const secrets = await this.readJsonOption(options.secrets, options.secretsFile, 'secrets');
+      const systemVar = (await this.readJsonOption(
+        options.systemVar,
+        options.systemVarFile,
+        'systemVar'
+      )) as Partial<SystemVarType> | undefined;
 
-    if (!options.run) {
-      return;
-    }
+      const result = await runDebugPlugin({
+        runtime: session.runtime,
+        snapshot: session.snapshot,
+        toolId: options.tool,
+        input: input ?? {},
+        secrets,
+        systemVar
+      });
 
-    const input = await this.readJsonOption(options.input, options.inputFile, 'input');
-    const secrets = await this.readJsonOption(options.secrets, options.secretsFile, 'secrets');
-    const systemVar = (await this.readJsonOption(
-      options.systemVar,
-      options.systemVarFile,
-      'systemVar'
-    )) as Partial<SystemVarType> | undefined;
+      logger.success(
+        `本地调试执行完成: ${session.snapshot.isToolSet ? options.tool ?? '' : session.snapshot.pluginId}`.trim()
+      );
+      logger.info(`虚拟时间: ${result.systemVar.time}`);
 
-    const result = await runDebugPlugin({
-      runtime: session.runtime,
-      snapshot: session.snapshot,
-      toolId: options.tool,
-      input: input ?? {},
-      secrets,
-      systemVar
-    });
+      this.printStreamMessages(result.streamMessages);
+      this.printModerationResult(session.snapshot, result.streamMessages);
 
-    logger.success(
-      `本地调试执行完成: ${session.snapshot.isToolSet ? options.tool ?? '' : session.snapshot.pluginId}`.trim()
-    );
-    logger.info(`虚拟时间: ${result.systemVar.time}`);
+      if (result.response) {
+        logger.info(`返回结果:\n${JSON.stringify(result.response, null, 2)}`);
+      }
 
-    this.printStreamMessages(result.streamMessages);
-    this.printModerationResult(session.snapshot, result.streamMessages);
-
-    if (result.response) {
-      logger.info(`返回结果:\n${JSON.stringify(result.response, null, 2)}`);
-    }
-
-    if (result.error) {
-      logger.error(result.error);
-      process.exit(1);
+      if (result.error) {
+        logger.error(result.error);
+        process.exit(1);
+      }
+    } finally {
+      await Promise.allSettled(
+        sessions.map((session) => session.runtime.shutdown({ reason: 'debug_session_end' }))
+      );
     }
   }
 

@@ -33,8 +33,19 @@ Responsibilities:
 Runtime id format:
 
 ```text
+# Shared pool for system plugins
 localPool@{pluginId}@{version}@{etag}
+
+# Tenant-isolated pool for non-system plugins (suffix keeps metric attribute positions intact)
+localPool@{pluginId}@{version}@{etag}@{teamId}
 ```
+
+Tiered tenant isolation and control-plane sanitization rules:
+
+- `source === 'system'` (or omitted) plugins share the global pool `localPool@{pluginId}@{version}@{etag}`.
+- Non-`system` plugins are physically isolated per `teamId` under `localPool@{pluginId}@{version}@{etag}@{teamId}`. Invocations missing a valid `teamId` fail closed with `plugin.runtime.tenant_required` and never fall back to a shared pool.
+- Tenant pools are created lazily with `minPods = 0` and automatically evicted and destroyed from `LocalPoolPluginRuntimeManager` once idle trimming brings `pods = 0`, `pending = 0`, and queue length to `0`.
+- Before dispatching into `localPool` child processes, control-plane fields (`invokeToken` and `teamId`) are stripped from `payload.systemVar` while preserving `app`, `chat`, `time`, and `usageId`.
 
 ### Service
 
@@ -245,7 +256,9 @@ stateDiagram-v2
 
 Notes:
 
-- Pod ready timeout is fixed at 10 seconds.
+- Pod ready timeout is controlled by `POOL_SERVICE_POD_STARTUP_TIMEOUT` (default `10000ms`), covering plugin `startup()` hook execution.
+- All plugins inheriting from `PluginFactory` (`defineTool` / `defineToolSet` / `defineModeration`) support optional `startup()` and `shutdown(appState)` lifecycle hooks: `startup()` runs once per Pod startup before `client.ready` and injects `Readonly<TStartup>` into `ctx.appState`; if `startup()` throws, the plugin emits `client.fail(reason: 'startup')` and exits non-zero in `localPool`, allowing the host to reject immediately and feed the 3-strike circuit breaker.
+- On graceful termination (`SIGTERM`), the host sends a bounded `host.shutdown` RPC to `idle`/`running` Pods within `terminationGracePeriod` before sending `SIGTERM`, then escalates to `SIGKILL` if the grace period expires.
 - Request execution timeout is controlled by `podTimeout` and can be overridden by invocation-level `options.timeout`.
 - After a normal request completes, the Pod is released immediately.
 - After a streaming request returns `StreamData`, the Pod is released when the stream ends or errors.
@@ -311,7 +324,8 @@ Constraints:
 | `idleTimeout` | `POOL_SERVICE_IDLE_TIMEOUT` | `60000` | Pod idle recycle time in ms |
 | `maxRequestsPerPod` | `POOL_SERVICE_MAX_REQUESTS_PER_POD` | `100` | Maximum requests one Pod can process; `0` disables count-based recycling |
 | `maxOldSpaceSizeMb` | `POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB` | `512` | V8 old-space limit for one Pod process in MB |
-| `terminationGracePeriod` | `POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD` | `5000` | Delay between `SIGTERM` and forced `SIGKILL` in ms |
+| `terminationGracePeriod` | `POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD` | `5000` | Total grace period from graceful shutdown (`host.shutdown` + `SIGTERM`) to forced `SIGKILL` in ms |
+| `startupTimeoutMs` | `POOL_SERVICE_POD_STARTUP_TIMEOUT` | `10000` | Timeout waiting for a Pod to finish `startup()` and emit `client.ready`, in ms |
 | `maxQueueSize` | `POOL_SERVICE_MAX_QUEUE_SIZE` | `500` | Queue length limit for one service |
 | `queueTimeout` | `POOL_SERVICE_QUEUE_TIMEOUT` | `60000` | Queue wait timeout in ms |
 | `startupRetryBaseDelay` | `POOL_SERVICE_STARTUP_RETRY_BASE_DELAY` | `1000` | Startup timeout exponential backoff base time in ms |
