@@ -4,7 +4,7 @@ import z from 'zod';
 import { CoworkerdIngressInvoker } from '@infrastructure/plugin/plugin-runtime/drivers/coworkerd/ingress-invoker';
 
 import { HttpInvokeClient } from './http-invoke.client';
-import { createToolHandler, defineTool, defineToolSet } from './index';
+import { createToolHandler, defineModeration, defineModerationManifest, defineTool, defineToolSet } from './index';
 import { createWorkerRuntime, generateWorkerEntry } from './runtime-shim';
 
 const manifest = {
@@ -325,6 +325,101 @@ describe('Worker runtime shim', () => {
     expect(recovered.status).toBe(200);
     expect(await recovered.json()).toEqual({ ready: true });
     expect(attempts).toBe(2);
+  });
+
+  it('supports moderation check over /check with lifecycle hooks, secret handling, systemVar stripping, and derived keywords', async () => {
+    let startupCalls = 0;
+    const seenSystemVars: Array<Record<string, unknown>> = [];
+    const seenSecrets: Array<Record<string, unknown>> = [];
+    const mod = defineModeration({
+      manifest: defineModerationManifest({
+        pluginId: 'worker-mod',
+        version: '1.0.0',
+        name: { en: 'Worker Mod', 'zh-CN': 'Worker 审查' },
+        description: { en: 'Test moderation', 'zh-CN': '测试审查' },
+        versionDescription: { en: 'Initial', 'zh-CN': '初始' },
+        meta: { provider: 'mock-mod' }
+      }),
+      startup: async () => {
+        startupCalls++;
+        return { blocked: ['bad-word'], count: startupCalls };
+      },
+      provider: {
+        name: 'mock-mod',
+        check: async (input, ctx) => {
+          seenSystemVars.push(ctx.systemVar as unknown as Record<string, unknown>);
+          seenSecrets.push(ctx.secrets);
+          if (input.content === 'provider-error') {
+            return ctx.moderationError('upstream timeout');
+          }
+          const matched = ctx.appState.blocked.filter((w) => input.content.includes(w));
+          if (matched.length > 0) {
+            return {
+              verdict: 'block',
+              hits: [{ label: 'abuse', providerLabel: 'Abuse', keywords: matched }]
+            };
+          }
+          return { verdict: 'pass', hits: [] };
+        }
+      }
+    });
+
+    const runtime = createWorkerRuntime(mod, options);
+    // Rejects /run on a moderation worker
+    expect((await runtime.fetch(request({ content: 'hello' }, false))).status).toBe(404);
+
+    const checkReq = (content: string, stream = true) =>
+      new Request('https://worker/system/worker-mod/check', {
+        method: 'POST',
+        headers: {
+          Accept: stream ? 'application/x-ndjson' : 'application/json',
+          'Content-Type': 'application/json',
+          'x-fastgpt-invoke-token': 'scoped',
+          'x-fastgpt-invocation-id': 'invoke-mod-1'
+        },
+        body: JSON.stringify({
+          payload: {
+            input: { content },
+            secrets: { customKey: 'keep-me' },
+            systemVar: { invokeToken: 'secret', teamId: 't1', time: '2026-12-21T00:00:00.000Z' }
+          }
+        })
+      });
+
+    const blockedText = await (await runtime.fetch(checkReq('contains bad-word', true))).text();
+    const blockedFrames = blockedText.trim().split('\n').map((line) => JSON.parse(line));
+    expect(blockedFrames).toEqual([
+      {
+        event: 'chunk',
+        data: {
+          type: 'response',
+          data: {
+            verdict: 'block',
+            keywords: ['bad-word'],
+            hits: [{ label: 'abuse', providerLabel: 'Abuse', keywords: ['bad-word'] }],
+            provider: 'mock-mod'
+          }
+        }
+      },
+      { event: 'end' }
+    ]);
+
+    const errRes = await runtime.fetch(checkReq('provider-error', false));
+    expect(errRes.status).toBe(200);
+    expect(await errRes.json()).toEqual({
+      verdict: 'error',
+      keywords: [],
+      hits: [],
+      provider: 'mock-mod',
+      errorMessage: 'upstream timeout'
+    });
+
+    expect(startupCalls).toBe(1);
+    expect(seenSecrets).toEqual([{ customKey: 'keep-me' }, { customKey: 'keep-me' }]);
+    for (const sv of seenSystemVars) {
+      expect('invokeToken' in sv).toBe(false);
+      expect('teamId' in sv).toBe(false);
+    }
   });
 
   it('generates a default-exported Worker entry with safely quoted module paths', () => {

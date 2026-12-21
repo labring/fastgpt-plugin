@@ -3,6 +3,7 @@ import type { PluginRuntimeSystemVarType } from '@domain/value-objects/system-va
 import { getErrText } from '@shared/utils/err';
 
 import { HttpInvokeClient } from './http-invoke.client';
+import type { DefinedModerationFactory } from './moderation-definition';
 import type { DefinedToolFactory } from './tool-definition';
 
 export type WorkerRuntimeOptions = {
@@ -11,23 +12,43 @@ export type WorkerRuntimeOptions = {
   fetch?: typeof fetch;
 };
 
-/** Adapts the existing tool factory without loading IPC or Node stream implementations. */
+type WorkerToolPlugin = Pick<DefinedToolFactory, 'getToolHandler' | 'getSecretSchema'> &
+  Partial<Pick<DefinedToolFactory, 'getLifecycle' | 'getPluginType'>>;
+
+type WorkerModerationPlugin = Pick<
+  DefinedModerationFactory,
+  | 'getPluginType'
+  | 'getProvider'
+  | 'getSecretSchema'
+  | 'getCheckInputSchema'
+  | 'getResultSchema'
+> &
+  Partial<Pick<DefinedModerationFactory, 'getLifecycle' | 'hasSecretSchema'>>;
+
+function isModerationPlugin(
+  plugin: WorkerToolPlugin | WorkerModerationPlugin
+): plugin is WorkerModerationPlugin {
+  return plugin.getPluginType?.() === 'moderation';
+}
+
+/** Adapts portable tool or moderation factories without loading IPC or Node stream implementations. */
 export function createWorkerRuntime(
-  tool: Pick<DefinedToolFactory, 'getToolHandler' | 'getSecretSchema'> &
-    Partial<Pick<DefinedToolFactory, 'getLifecycle'>>,
+  plugin: WorkerToolPlugin | WorkerModerationPlugin,
   options: WorkerRuntimeOptions
 ) {
   let appState: unknown = undefined;
   let startupCompleted = false;
   let startupPromise: Promise<unknown> | undefined;
   let shutdownPromise: Promise<void> | undefined;
+  const moderationMode = isModerationPlugin(plugin);
+  const expectedEvent = moderationMode ? 'check' : 'run';
 
   const ensureStarted = async (): Promise<unknown> => {
     if (startupCompleted) {
       return appState;
     }
     if (!startupPromise) {
-      const startup = tool.getLifecycle?.().startup;
+      const startup = plugin.getLifecycle?.().startup;
       startupPromise = Promise.resolve()
         .then(() => (startup ? startup() : undefined))
         .then((state) => {
@@ -49,7 +70,7 @@ export function createWorkerRuntime(
         return shutdownPromise;
       }
       shutdownPromise = (async () => {
-        const shutdown = tool.getLifecycle?.().shutdown;
+        const shutdown = plugin.getLifecycle?.().shutdown;
         if (!startupCompleted || !shutdown) {
           return;
         }
@@ -62,33 +83,37 @@ export function createWorkerRuntime(
       if (request.method !== 'POST') {
         return Response.json({ code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { Allow: 'POST' } });
       }
-      if (!new URL(request.url).pathname.endsWith('/run')) {
+      if (!new URL(request.url).pathname.endsWith(`/${expectedEvent}`)) {
         return Response.json({ code: 'EVENT_NOT_SUPPORTED' }, { status: 404 });
       }
 
       let payload: Record<string, unknown>;
       let identity: { tenantId: string; pluginId: string };
       try {
-        identity = resolveWorkerIdentity(request.url);
+        identity = resolveWorkerIdentity(request.url, expectedEvent);
         const logicalPluginId = request.headers.get('x-fastgpt-plugin-id');
         if (logicalPluginId) identity.pluginId = decodeURIComponent(logicalPluginId);
         const body: unknown = await request.json();
         if (!isRecord(body) || !isRecord(body.payload)) throw new Error('Invalid request payload');
         payload = body.payload;
-        if (payload.childId !== undefined && typeof payload.childId !== 'string') {
+        if (!moderationMode && payload.childId !== undefined && typeof payload.childId !== 'string') {
           throw new Error('Invalid childId');
         }
         if (!isRecord(payload.input) || !isRecord(payload.systemVar)) {
-          throw new Error('Invalid tool input or system variables');
+          throw new Error('Invalid plugin input or system variables');
         }
       } catch {
         return Response.json({ code: 'INVALID_REQUEST' }, { status: 400 });
       }
 
-      const handler = payload.childId === undefined
-        ? tool.getToolHandler()
-        : tool.getToolHandler(payload.childId as string);
-      if (!handler) return Response.json({ code: 'TOOL_NOT_FOUND' }, { status: 404 });
+      const handler = moderationMode
+        ? undefined
+        : payload.childId === undefined
+          ? plugin.getToolHandler()
+          : plugin.getToolHandler(payload.childId as string);
+      if (!moderationMode && !handler) {
+        return Response.json({ code: 'TOOL_NOT_FOUND' }, { status: 404 });
+      }
 
       let resolvedAppState: unknown;
       try {
@@ -118,9 +143,40 @@ export function createWorkerRuntime(
       });
       const run = async (streamResponse: (message: PluginStreamAnswerType) => void) => {
         signal.throwIfAborted();
-        const input = await handler.inputSchema.parseAsync(payload.input);
-        const secrets = await tool.getSecretSchema().parseAsync(payload.secrets ?? {});
-        const result = await handler.handler(input, {
+        if (moderationMode) {
+          const provider = plugin.getProvider();
+          const input = await plugin.getCheckInputSchema().parseAsync(payload.input);
+          const secrets = plugin.hasSecretSchema?.()
+            ? ((await plugin.getSecretSchema().parseAsync(payload.secrets ?? {})) as Record<
+                string,
+                unknown
+              >)
+            : isRecord(payload.secrets)
+              ? payload.secrets
+              : {};
+          const raw = await provider.check(input, {
+            secrets,
+            systemVar: runtimeSystemVar,
+            invoke,
+            appState: resolvedAppState,
+            moderationError: (message) => ({
+              verdict: 'error',
+              hits: [],
+              errorMessage: message
+            })
+          });
+          signal.throwIfAborted();
+          const keywords = [...new Set(raw.hits.flatMap((hit) => hit.keywords ?? []))];
+          return plugin.getResultSchema().parseAsync({
+            ...raw,
+            keywords,
+            provider: provider.name
+          });
+        }
+
+        const input = await handler!.inputSchema.parseAsync(payload.input);
+        const secrets = await plugin.getSecretSchema().parseAsync(payload.secrets ?? {});
+        const result = await handler!.handler(input, {
           systemVar: runtimeSystemVar,
           secrets,
           invoke,
@@ -129,7 +185,7 @@ export function createWorkerRuntime(
           appState: resolvedAppState
         });
         signal.throwIfAborted();
-        return handler.outputSchema.parseAsync(result);
+        return handler!.outputSchema.parseAsync(result);
       };
 
       if (request.headers.get('Accept') !== 'application/x-ndjson') {
@@ -165,9 +221,12 @@ export function createWorkerRuntime(
                 send({ event: 'chunk', data: { type: 'stream', data: message } });
               });
               send({ event: 'chunk', data: { type: 'response', data: result } });
-            } catch {
-              // Preserve the ToolFactory business-error message shape without leaking secrets.
-              send({ event: 'chunk', data: { type: 'error', data: 'Tool execution failed' } });
+            } catch (error) {
+              const message = moderationMode
+                ? getErrText(error, 'Unknown error during moderation')
+                : 'Tool execution failed';
+              // Preserve ToolFactory/ModerationFactory business-error message shapes without leaking tool secrets.
+              send({ event: 'chunk', data: { type: 'error', data: message } });
             } finally {
               request.signal.removeEventListener('abort', onAbort);
               send({ event: 'end' });
@@ -201,12 +260,15 @@ export function generateWorkerEntry(pluginModule: string, options: WorkerRuntime
   ].join('\n');
 }
 
-function resolveWorkerIdentity(requestUrl: string): { tenantId: string; pluginId: string } {
+function resolveWorkerIdentity(
+  requestUrl: string,
+  eventName: 'run' | 'check'
+): { tenantId: string; pluginId: string } {
   const segments = new URL(requestUrl).pathname.split('/').filter(Boolean);
-  const runIndex = segments.lastIndexOf('run');
-  const tenantId = segments[runIndex - 2];
-  const pluginId = segments[runIndex - 1];
-  if (runIndex < 2 || !tenantId || !pluginId) {
+  const eventIndex = segments.lastIndexOf(eventName);
+  const tenantId = segments[eventIndex - 2];
+  const pluginId = segments[eventIndex - 1];
+  if (eventIndex < 2 || !tenantId || !pluginId) {
     throw new Error('Worker request path must include tenant and plugin identity');
   }
   return { tenantId: decodeURIComponent(tenantId), pluginId: decodeURIComponent(pluginId) };

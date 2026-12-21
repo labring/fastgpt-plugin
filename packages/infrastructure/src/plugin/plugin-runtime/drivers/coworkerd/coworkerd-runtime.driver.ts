@@ -433,7 +433,7 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
     this.metrics.recordInvocationStarted(metricAttributes);
     const startTime = Date.now();
 
-    if (arg.eventName !== 'run') {
+    if (arg.eventName !== 'run' && arg.eventName !== 'check') {
       this.metrics.recordInvocationFailed({ ...metricAttributes, failureKind: 'unknown' });
       return failureResult(createError(ErrorCode.pluginRuntimeEventNotSupported));
     }

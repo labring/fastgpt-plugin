@@ -55,6 +55,10 @@ export abstract class PluginFactory<TStartup = undefined> {
   /** 该 factory 声明的插件类型，用于构建产物的 manifest.json 与调试会话 */
   public abstract getPluginType(): PluginTypeType;
 
+  public getLifecycle(): PluginLifecycleHooks<TStartup> {
+    return this.lifecycle;
+  }
+
   protected getChannel() {
     if (!this.channel) {
       throw new Error('Channel is not initialized yet.');

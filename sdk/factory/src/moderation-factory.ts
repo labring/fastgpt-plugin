@@ -1,16 +1,13 @@
 import z from 'zod';
 
 import { PluginTypeEnum, type PluginTypeType } from '@domain/entities/plugin-base.entity';
-import type { InvokePort } from '@domain/ports/invoke.port';
 import {
-  type ModerationCheckInputType,
+  ModerationCheckInputSchema,
   ModerationCheckPayloadSchema,
-  ModerationResultSchema,
-  type ModerationResultType
+  ModerationResultSchema
 } from '@domain/value-objects/moderation.vo';
 import type { PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
-import type { PluginRuntimeSystemVarType } from '@domain/value-objects/system-var.vo';
 import {
   type PluginChannelHandlerResult,
   type PluginChannelHostMethod,
@@ -20,58 +17,24 @@ import { getErrText } from '@shared/utils/err';
 
 import { InvokeClient } from './invoke.client';
 import type { UserModerationManifestType } from './manifest.type';
+import type {
+  ModerationProvider,
+  ModerationProviderContext,
+  ModerationProviderResultType,
+  ModerationSecretSchema
+} from './moderation-definition';
 import {
-  type PluginAppStateField,
   PluginFactory,
   type PluginLifecycleHooks,
   type PluginShutdownFn,
   type PluginStartupFn
 } from './plugin-factory';
 
-/**
- * 适配器返回的结果：`provider` 与 `keywords` 由 factory 权威填充，适配器不提供，
- * 因此这里把它们排除在契约之外（避免适配器被迫填一个会被覆盖的占位值）。
- */
-export type ModerationProviderResultType = Omit<ModerationResultType, 'keywords' | 'provider'>;
-
-/** Author-declared flat secrets schema. Undefined means secrets pass through unchanged. */
-export type ModerationSecretSchema = z.ZodObject<any> | undefined;
-
-/**
- * Derive `ctx.secrets` from the schema output type when declared; otherwise use a raw record.
- * This matches runtime behavior: validate only when declared, and never parse or strip otherwise.
- */
-type ModerationSecretValue<TSecret extends ModerationSecretSchema> = TSecret extends z.ZodTypeAny
-  ? z.output<NoInfer<TSecret>>
-  : Record<string, unknown>;
-
-export type ModerationProviderContext<
-  TSecret extends ModerationSecretSchema = undefined,
-  TStartup = undefined
-> = {
-  secrets: ModerationSecretValue<TSecret>;
-  systemVar: PluginRuntimeSystemVarType;
-  invoke: InvokePort;
-  /** 构造标准 error 档结果（provider 无法判定时由适配器主动调用） */
-  moderationError: (message: string) => ModerationProviderResultType;
-} & PluginAppStateField<TStartup>;
-
-export type ModerationProvider<
-  TSecret extends ModerationSecretSchema = undefined,
-  TStartup = undefined
-> = {
-  /** provider 标识，写入 manifest.meta.provider */
-  name: string;
-  /** provider 文档地址 */
-  docUrl?: string;
-  /**
-   * 同步审查。provider 无法判定时**必须**返回 `verdict: 'error'` 的结果，
-   * 而不是抛异常——抛出的异常会被当作框架级失败（编码 bug 与「provider 不可用」要能区分）。
-   */
-  check: (
-    input: ModerationCheckInputType,
-    ctx: ModerationProviderContext<TSecret, TStartup>
-  ) => Promise<ModerationProviderResultType>;
+export type {
+  ModerationProvider,
+  ModerationProviderContext,
+  ModerationProviderResultType,
+  ModerationSecretSchema
 };
 
 export class ModerationFactory<TStartup = undefined> extends PluginFactory<TStartup> {
@@ -125,6 +88,18 @@ export class ModerationFactory<TStartup = undefined> extends PluginFactory<TStar
   /** 缺省时返回 z.object({})，仅为让构建期 z.toJSONSchema 有输入 */
   public getSecretSchema(): z.ZodType<any> {
     return this.secretSchema ?? z.object({});
+  }
+
+  public hasSecretSchema(): boolean {
+    return this.secretSchema !== undefined;
+  }
+
+  public getCheckInputSchema() {
+    return ModerationCheckInputSchema;
+  }
+
+  public getResultSchema() {
+    return ModerationResultSchema;
   }
 
   public getUserModerationManifest(): UserModerationManifestType {

@@ -179,7 +179,9 @@ export const toolManager = ToolManager.getInstance({
 export const moderationManager = ModerationManager.getInstance({
   pluginRepo,
   pluginRuntimeManager,
-  fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL
+  fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL,
+  internalInvokeTokenService: internalPluginInvokeTokenService,
+  internalInvokeGatewayUrl: serverEnv.INTERNAL_PLUGIN_INVOKE_GATEWAY_URL
 });
 
 export const pluginDebugSessionRepo = new RedisPluginDebugSessionRepo(

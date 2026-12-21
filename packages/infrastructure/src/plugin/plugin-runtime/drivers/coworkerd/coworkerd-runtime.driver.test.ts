@@ -241,6 +241,20 @@ describe('CoworkerdPluginRuntimeDriver', () => {
     }));
   });
 
+  it('allows moderation check eventName through ingress', async () => {
+    const f = fixture();
+    const [result, err] = await f.driver.invoke({
+      uniqueId: id,
+      eventName: 'check',
+      payload: { input: { content: 'hello' }, systemVar: { invokeToken: 'upstream-private' } },
+      returnStream: false,
+      options: f.options
+    });
+    expect(err).toBeNull();
+    expect(result).toBeDefined();
+    expect(String(f.ingressFetch.mock.calls[0]?.[0])).toMatch(/\/check$/);
+  });
+
   it('rejects unsupported events before publishing', async () => {
     const f = fixture();
     expect((await f.driver.invoke({ uniqueId: id, eventName: 'unknown', payload: {}, returnStream: false }))[1]).not.toBeNull();
