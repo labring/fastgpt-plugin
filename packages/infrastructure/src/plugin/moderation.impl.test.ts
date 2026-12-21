@@ -193,6 +193,32 @@ describe('ModerationManager.check', () => {
     });
     expect((err?.data as { input?: Record<string, unknown> })?.input).not.toHaveProperty('content');
   });
+
+  it('forwards source and teamId in invoke options including team:{id} fallback', async () => {
+    invoke.mockResolvedValue(
+      successResult(
+        createStream({
+          type: 'response',
+          data: { verdict: 'pass', keywords: [], hits: [], provider: 'keyword' }
+        })
+      )
+    );
+
+    await createManager().check(
+      checkInput({
+        source: 'team:team-mod-1'
+      })
+    );
+
+    expect(invoke).toHaveBeenCalledWith(
+      expect.objectContaining({
+        options: expect.objectContaining({
+          source: 'team:team-mod-1',
+          teamId: 'team-mod-1'
+        })
+      })
+    );
+  });
 });
 
 describe('ModerationManager.detail', () => {

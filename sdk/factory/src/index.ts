@@ -36,3 +36,4 @@ export type {
   ModerationResultType,
   ModerationVerdictType
 } from '@domain/value-objects/moderation.vo';
+export type { PluginRuntimeSystemVarType } from '@domain/value-objects/system-var.vo';

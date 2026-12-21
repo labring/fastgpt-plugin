@@ -63,6 +63,7 @@ type Deployment = {
 export type CoworkerdRuntimeStatus = {
   registered: boolean;
   deployment?: Deployment;
+  tenantDeployments?: Deployment[];
   remote?: unknown;
   inFlight: number;
   circuitBreaker?: {
@@ -71,6 +72,25 @@ export type CoworkerdRuntimeStatus = {
     isAvailable: boolean;
   };
 };
+
+const COWORKERD_SAFE_TEAM_TENANT_SEGMENT_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,56}[a-z0-9])?$/;
+
+/**
+ * Map a FastGPT teamId to a deterministic, collision-free Coworkerd v0.7+ tenantId.
+ * Always prefixed (`team-` or `teamx-`) so it never collides with `system`, `default`,
+ * or other base tenants.
+ */
+export function resolveCoworkerdTeamTenantId(teamId: string): string {
+  const trimmed = teamId.trim();
+  if (!trimmed) {
+    throw new Error('teamId must be a non-empty string');
+  }
+  if (COWORKERD_SAFE_TEAM_TENANT_SEGMENT_REGEX.test(trimmed)) {
+    return `team-${trimmed}`;
+  }
+  const digest = createHash('sha256').update(trimmed).digest('hex').slice(0, 32);
+  return `teamx-${digest}`;
+}
 
 /** Independent remote driver; process shutdown never deletes shared deployments. */
 export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<CoworkerdPluginConfigType, CoworkerdRuntimeStatus> {
@@ -108,6 +128,10 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
 
   private key(id: PluginUniqueIdType): string {
     return JSON.stringify([id.pluginId, id.version, id.etag]);
+  }
+
+  private deploymentKey(id: PluginUniqueIdType, tenantId: string): string {
+    return JSON.stringify([tenantId, id.pluginId, id.version, id.etag]);
   }
 
   private physicalIdentity(id: PluginUniqueIdType, tenantId: string) {
@@ -175,26 +199,31 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
   }
 
   register(uniqueId: PluginUniqueIdType): Promise<Result> {
+    return this.registerForTenant(uniqueId);
+  }
+
+  private registerForTenant(uniqueId: PluginUniqueIdType, tenantIdOverride?: string): Promise<Result> {
     if (this.destroyed) return Promise.resolve(this.closed());
-    const key = this.key(uniqueId);
-    const pending = this.registrations.get(key);
+    const regKey = tenantIdOverride ? this.deploymentKey(uniqueId, tenantIdOverride) : this.key(uniqueId);
+    const pending = this.registrations.get(regKey);
     if (pending) return pending;
-    const operation = this.locked(uniqueId.pluginId, () => this.deploy(uniqueId));
-    this.registrations.set(key, operation);
+    const operation = this.locked(uniqueId.pluginId, () => this.deploy(uniqueId, tenantIdOverride));
+    this.registrations.set(regKey, operation);
     void operation.then(
-      () => { this.registrations.delete(key); },
-      () => { this.registrations.delete(key); }
+      () => { this.registrations.delete(regKey); },
+      () => { this.registrations.delete(regKey); }
     );
     return operation;
   }
 
-  private async deploy(uniqueId: PluginUniqueIdType): Promise<Result> {
+  private async deploy(uniqueId: PluginUniqueIdType, tenantIdOverride?: string): Promise<Result> {
     if (this.destroyed) return this.closed();
     try {
       if (!uniqueId.pluginId || !uniqueId.version || !uniqueId.etag) throw new Error('Incomplete immutable plugin identity');
-      const key = this.key(uniqueId);
       const [config, configError] = await this.getConfig(uniqueId.pluginId);
       if (configError) return failureResult(configError);
+      const targetTenantId = tenantIdOverride ?? config.tenantId;
+      const key = this.deploymentKey(uniqueId, targetTenantId);
       const existing = this.deployments.get(key);
       if (existing && sameLimits(existing.limits, config.limits)) return successResult({});
       if (!existing) {
@@ -203,27 +232,27 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
         // A dedicated physical Worker per immutable installation prevents active-version aliasing,
         // while versionId is content-addressed to the compiled bundle so runtime/SDK upgrades
         // publish cleanly without hitting Coworkerd's immutable VERSION_EXISTS conflict.
-        const { workerId } = this.physicalIdentity(uniqueId, config.tenantId);
+        const { workerId } = this.physicalIdentity(uniqueId, targetTenantId);
         const versionId = this.versionIdentity(code);
         const bundle = await this.deps.package({
-          code, tenantId: config.tenantId, workerId, versionId,
+          code, tenantId: targetTenantId, workerId, versionId,
           compatibilityDate: this.deps.compatibilityDate,
           limits: config.limits,
           activate: true
         });
         if (this.destroyed) return this.closed();
-        const [, tenantError] = await this.api.ensureTenant(config.tenantId);
+        const [, tenantError] = await this.api.ensureTenant(targetTenantId);
         if (tenantError) {
           this.circuitBreaker.recordFailure(tenantError);
           return failureResult(mapCoworkerdApiError(tenantError));
         }
-        let uploadAttempt = await this.api.uploadVersion({ tenantId: config.tenantId, workerId, versionId, bundle: bundle.bundle, activate: true });
+        let uploadAttempt = await this.api.uploadVersion({ tenantId: targetTenantId, workerId, versionId, bundle: bundle.bundle, activate: true });
         if (uploadAttempt[1]?.code === 'TRIAL_UNAVAILABLE' && !this.destroyed) {
           // Coworkerd v0.7.2 can still answer 503 TRIAL_UNAVAILABLE once right after staging
           // or tenant creation when a node has not installed the revision yet. Nothing was written; retry once.
           await delay(Math.min(this.deps.propagationPollMs ?? 250, 250), undefined, { signal: this.shutdownSignal.signal });
           if (this.destroyed) return this.closed();
-          uploadAttempt = await this.api.uploadVersion({ tenantId: config.tenantId, workerId, versionId, bundle: bundle.bundle, activate: true });
+          uploadAttempt = await this.api.uploadVersion({ tenantId: targetTenantId, workerId, versionId, bundle: bundle.bundle, activate: true });
         }
         const [uploadResult, uploadError] = uploadAttempt;
         if (uploadError) {
@@ -233,10 +262,10 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
         this.circuitBreaker.recordSuccess();
         // upload?activate=true is atomic, trial-loads with workers[].limits and installs the manifest route.
         // Repeating it with identical bytes is safe across host replicas.
-        const [, propagationError] = await this.waitForPropagation(config.tenantId, uploadResult.change);
+        const [, propagationError] = await this.waitForPropagation(targetTenantId, uploadResult.change);
         if (propagationError) return failureResult(propagationError);
         if (this.destroyed) return this.closed();
-        this.deployments.set(key, { uniqueId: { ...uniqueId }, tenantId: config.tenantId, workerId, versionId, contentHash: bundle.contentHash, limits: { ...config.limits } });
+        this.deployments.set(key, { uniqueId: { ...uniqueId }, tenantId: targetTenantId, workerId, versionId, contentHash: bundle.contentHash, limits: { ...config.limits } });
       } else {
         const [limitsResult, limitsError] = await this.api.setWorkerLimits(existing.tenantId, existing.workerId, config.limits);
         if (limitsError) {
@@ -287,47 +316,83 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
   async unregister(uniqueId: PluginUniqueIdType): Promise<Result> {
     return this.locked(uniqueId.pluginId, async () => {
       if (this.destroyed) return this.closed();
-      const key = this.key(uniqueId);
       const [config, configError] = await this.getConfig(uniqueId.pluginId);
       if (configError) return failureResult(configError);
-      // Reconstruct the stable address after a host restart; no local cache is required to remove it.
-      const deployment = this.deployments.get(key) ?? { tenantId: config.tenantId, ...this.physicalIdentity(uniqueId, config.tenantId) };
-      if ([...this.requests.values()].includes(key)) return this.failed(new Error('Cannot unregister a deployment with active requests'));
-      try {
-        const [workerResult, error] = await this.api.deleteWorker(deployment.tenantId, deployment.workerId);
-        const workerNotFound = Boolean(error && isCoworkerdNotFoundError(error));
-        if (error && !workerNotFound) return failureResult(error);
-        // Coworkerd Worker removal retains immutable versions. Delete this inactive version too so
-        // repeated register/unregister cycles do not consume the tenant's versionsPerWorker quota.
-        const [versionResult, versionError] = await this.api.deleteVersion(deployment.tenantId, deployment.workerId, deployment.versionId);
-        const versionNotFound = Boolean(versionError && isCoworkerdNotFoundError(versionError));
-        if (versionError && !versionNotFound) return failureResult(versionError);
-        if (!workerNotFound || !versionNotFound) {
-          const latestChange =
-            versionResult?.change !== undefined && versionResult.change !== null
-              ? versionResult.change
-              : workerResult?.change !== undefined
-                ? workerResult.change
-                : versionResult?.change;
-          const [, propagationError] = await this.waitForPropagation(deployment.tenantId, latestChange);
-          if (propagationError) return failureResult(propagationError);
+
+      const idKey = this.key(uniqueId);
+      const baseDeploymentKey = this.deploymentKey(uniqueId, config.tenantId);
+      const targets = new Map<string, { tenantId: string; workerId: string; versionId: string }>();
+
+      for (const [depKey, dep] of this.deployments.entries()) {
+        if (this.key(dep.uniqueId) === idKey) {
+          targets.set(depKey, dep);
         }
-        this.deployments.delete(key);
+      }
+      // Reconstruct the stable base address after a host restart; no local cache is required to remove it.
+      if (!targets.has(baseDeploymentKey)) {
+        targets.set(baseDeploymentKey, {
+          tenantId: config.tenantId,
+          ...this.physicalIdentity(uniqueId, config.tenantId)
+        });
+      }
+
+      const activeKeys = new Set(this.requests.values());
+      for (const depKey of targets.keys()) {
+        if (activeKeys.has(depKey)) {
+          return this.failed(new Error('Cannot unregister a deployment with active requests'));
+        }
+      }
+
+      try {
+        for (const [depKey, deployment] of targets.entries()) {
+          const [workerResult, error] = await this.api.deleteWorker(deployment.tenantId, deployment.workerId);
+          const workerNotFound = Boolean(error && isCoworkerdNotFoundError(error));
+          if (error && !workerNotFound) return failureResult(error);
+          // Coworkerd Worker removal retains immutable versions. Delete this inactive version too so
+          // repeated register/unregister cycles do not consume the tenant's versionsPerWorker quota.
+          const [versionResult, versionError] = await this.api.deleteVersion(deployment.tenantId, deployment.workerId, deployment.versionId);
+          const versionNotFound = Boolean(versionError && isCoworkerdNotFoundError(versionError));
+          if (versionError && !versionNotFound) return failureResult(versionError);
+          if (!workerNotFound || !versionNotFound) {
+            const latestChange =
+              versionResult?.change !== undefined && versionResult.change !== null
+                ? versionResult.change
+                : workerResult?.change !== undefined
+                  ? workerResult.change
+                  : versionResult?.change;
+            const [, propagationError] = await this.waitForPropagation(deployment.tenantId, latestChange);
+            if (propagationError) return failureResult(propagationError);
+          }
+          this.deployments.delete(depKey);
+        }
         return successResult({});
       } catch (error) { return this.failed(error); }
     });
   }
 
   async status(uniqueId: PluginUniqueIdType): Promise<Result<CoworkerdRuntimeStatus>> {
-    const key = this.key(uniqueId);
-    const cached = this.deployments.get(key);
+    const idKey = this.key(uniqueId);
     const [config, configError] = await this.getConfig(uniqueId.pluginId);
     if (configError) return failureResult(configError);
+    const baseDeploymentKey = this.deploymentKey(uniqueId, config.tenantId);
+    const cached = this.deployments.get(baseDeploymentKey);
+    const tenantDeployments: Deployment[] = [];
+    const trackedKeys = new Set<string>([baseDeploymentKey]);
+    for (const [depKey, dep] of this.deployments.entries()) {
+      if (this.key(dep.uniqueId) === idKey && depKey !== baseDeploymentKey) {
+        tenantDeployments.push(structuredClone(dep));
+        trackedKeys.add(depKey);
+      }
+    }
     const deployment = cached ?? { uniqueId: { ...uniqueId }, tenantId: config.tenantId, ...this.physicalIdentity(uniqueId, config.tenantId), contentHash: '', limits: config.limits };
     const [remote, error] = await this.api.getWorker(deployment.tenantId, deployment.workerId);
     if (error) {
       if (isCoworkerdNotFoundError(error)) {
-        return successResult({ registered: false, inFlight: 0 });
+        return successResult({
+          registered: false,
+          ...(tenantDeployments.length > 0 ? { tenantDeployments } : {}),
+          inFlight: [...this.requests.values()].filter((id) => trackedKeys.has(id)).length
+        });
       }
       return failureResult(error);
     }
@@ -341,8 +406,9 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
     return successResult({
       registered,
       deployment: structuredClone(deployment),
+      ...(tenantDeployments.length > 0 ? { tenantDeployments } : {}),
       remote,
-      inFlight: [...this.requests.values()].filter((id) => id === key).length,
+      inFlight: [...this.requests.values()].filter((id) => trackedKeys.has(id)).length,
       circuitBreaker: {
         state: this.circuitBreaker.getState(),
         failureCount: this.circuitBreaker.getStats().consecutiveFailures,
@@ -372,6 +438,21 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
       return failureResult(createError(ErrorCode.pluginRuntimeEventNotSupported));
     }
 
+    const source = arg.options?.source ?? 'system';
+    const isTenantIsolated = source !== 'system';
+    const teamId = arg.options?.teamId?.trim() || undefined;
+    if (isTenantIsolated && !teamId) {
+      this.metrics.recordInvocationFailed({ ...metricAttributes, failureKind: 'tenant_required' });
+      return failureResult(
+        createError(ErrorCode.pluginRuntimeTenantRequired, {
+          data: {
+            pluginId: arg.uniqueId.pluginId,
+            source
+          }
+        })
+      );
+    }
+
     if (!this.circuitBreaker.isAvailable()) {
       this.metrics.recordInvocationFailed({ ...metricAttributes, failureKind: 'circuit_breaker_open' });
       return failureResult(createError(ErrorCode.pluginRuntimeClusterUnavailable, {
@@ -385,7 +466,8 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
       if (!reverseContext || !arg.options?.invocationId || reverseContext.gatewayUrl.replace(/\/+$/, '') !== this.config.internalInvokeGatewayUrl!.replace(/\/+$/, '')) {
         throw new Error('Missing or mismatched reverse-invoke context');
       }
-      const [, registrationError] = await this.register(arg.uniqueId);
+      const tenantIdOverride = isTenantIsolated ? resolveCoworkerdTeamTenantId(teamId!) : undefined;
+      const [, registrationError] = await this.registerForTenant(arg.uniqueId, tenantIdOverride);
       if (registrationError) {
         this.metrics.recordInvocationFailed({ ...metricAttributes, failureKind: mapErrorToFailureKind(registrationError) });
         return failureResult(registrationError);
@@ -393,13 +475,16 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
       if (this.destroyed) return this.closed();
       const prepared = await this.locked(arg.uniqueId.pluginId, async () => {
         if (this.destroyed) throw new Error('Coworkerd runtime is shutting down');
-        const deployment = this.deployments.get(this.key(arg.uniqueId));
+        const resolvedTenantId = tenantIdOverride ?? (await this.getConfig(arg.uniqueId.pluginId))[0]?.tenantId;
+        if (!resolvedTenantId) throw new Error('Failed to resolve tenantId for deployment');
+        const depKey = this.deploymentKey(arg.uniqueId, resolvedTenantId);
+        const deployment = this.deployments.get(depKey);
         if (!deployment) throw new Error('Deployment was unregistered before invocation');
         // Reserve the request under the same lock as unregister, before issuing any HTTP request.
         const token = reverseContext.issueToken(deployment.tenantId);
         if (!token) throw new Error('Reverse-invoke issuer returned an empty token');
         const cancellation = new AbortController();
-        this.requests.set(cancellation, this.key(arg.uniqueId));
+        this.requests.set(cancellation, depKey);
         return { deployment, token, cancellation };
       });
       // The callback and InvokePort remain on the host; only this scoped token crosses ingress.

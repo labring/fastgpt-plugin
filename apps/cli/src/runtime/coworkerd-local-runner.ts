@@ -16,7 +16,10 @@ import {
   type PluginStreamMessageType
 } from '@domain/value-objects/plugin-stream.vo';
 import { failureResult, successResult } from '@domain/value-objects/result.vo';
-import type { SystemVarType } from '@domain/value-objects/system-var.vo';
+import {
+  type SystemVarType,
+  toPluginRuntimeSystemVar
+} from '@domain/value-objects/system-var.vo';
 
 import type { DebugPluginRunResult } from '../debug/session';
 
@@ -248,7 +251,7 @@ export async function startLocalCoworkerdRunner(
               body: JSON.stringify({
                 payload: {
                   input: args.input,
-                  systemVar: args.systemVar,
+                  systemVar: toPluginRuntimeSystemVar(args.systemVar),
                   ...(args.childId ? { childId: args.childId } : {}),
                   ...(args.secrets ? { secrets: args.secrets } : {})
                 }

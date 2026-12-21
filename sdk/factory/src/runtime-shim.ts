@@ -1,7 +1,9 @@
 import type { PluginStreamAnswerType } from '@domain/value-objects/plugin-stream.vo';
+import type { PluginRuntimeSystemVarType } from '@domain/value-objects/system-var.vo';
+import { getErrText } from '@shared/utils/err';
 
 import { HttpInvokeClient } from './http-invoke.client';
-import type { DefinedToolFactory } from './index';
+import type { DefinedToolFactory } from './tool-definition';
 
 export type WorkerRuntimeOptions = {
   /** Trusted deployment configuration; never taken from an invocation payload. */
@@ -11,10 +13,51 @@ export type WorkerRuntimeOptions = {
 
 /** Adapts the existing tool factory without loading IPC or Node stream implementations. */
 export function createWorkerRuntime(
-  tool: Pick<DefinedToolFactory, 'getToolHandler' | 'getSecretSchema'>,
+  tool: Pick<DefinedToolFactory, 'getToolHandler' | 'getSecretSchema'> &
+    Partial<Pick<DefinedToolFactory, 'getLifecycle'>>,
   options: WorkerRuntimeOptions
 ) {
+  let appState: unknown = undefined;
+  let startupCompleted = false;
+  let startupPromise: Promise<unknown> | undefined;
+  let shutdownPromise: Promise<void> | undefined;
+
+  const ensureStarted = async (): Promise<unknown> => {
+    if (startupCompleted) {
+      return appState;
+    }
+    if (!startupPromise) {
+      const startup = tool.getLifecycle?.().startup;
+      startupPromise = Promise.resolve()
+        .then(() => (startup ? startup() : undefined))
+        .then((state) => {
+          appState = state;
+          startupCompleted = true;
+          return state;
+        })
+        .catch((error) => {
+          startupPromise = undefined;
+          throw error;
+        });
+    }
+    return startupPromise;
+  };
+
   return {
+    async shutdown(): Promise<void> {
+      if (shutdownPromise) {
+        return shutdownPromise;
+      }
+      shutdownPromise = (async () => {
+        const shutdown = tool.getLifecycle?.().shutdown;
+        if (!startupCompleted || !shutdown) {
+          return;
+        }
+        await shutdown(appState as never);
+      })();
+      return shutdownPromise;
+    },
+
     async fetch(request: Request): Promise<Response> {
       if (request.method !== 'POST') {
         return Response.json({ code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { Allow: 'POST' } });
@@ -47,7 +90,21 @@ export function createWorkerRuntime(
         : tool.getToolHandler(payload.childId as string);
       if (!handler) return Response.json({ code: 'TOOL_NOT_FOUND' }, { status: 404 });
 
+      let resolvedAppState: unknown;
+      try {
+        resolvedAppState = await ensureStarted();
+      } catch (error) {
+        return Response.json(
+          {
+            code: 'PLUGIN_STARTUP_FAILED',
+            reason: getErrText(error, 'Plugin startup failed')
+          },
+          { status: 500 }
+        );
+      }
+
       const { tenantId, pluginId } = identity;
+      const runtimeSystemVar = stripControlPlaneSystemVar(payload.systemVar);
       const cancellation = new AbortController();
       const signal = AbortSignal.any([request.signal, cancellation.signal]);
       const invoke = new HttpInvokeClient({
@@ -64,11 +121,12 @@ export function createWorkerRuntime(
         const input = await handler.inputSchema.parseAsync(payload.input);
         const secrets = await tool.getSecretSchema().parseAsync(payload.secrets ?? {});
         const result = await handler.handler(input, {
-          systemVar: payload.systemVar as Parameters<typeof handler.handler>[1]['systemVar'],
+          systemVar: runtimeSystemVar,
           secrets,
           invoke,
           streamResponse,
-          signal
+          signal,
+          appState: resolvedAppState
         });
         signal.throwIfAborted();
         return handler.outputSchema.parseAsync(result);
@@ -152,6 +210,15 @@ function resolveWorkerIdentity(requestUrl: string): { tenantId: string; pluginId
     throw new Error('Worker request path must include tenant and plugin identity');
   }
   return { tenantId: decodeURIComponent(tenantId), pluginId: decodeURIComponent(pluginId) };
+}
+
+function stripControlPlaneSystemVar(
+  systemVar: Record<string, unknown>
+): PluginRuntimeSystemVarType {
+  const copy: Record<string, unknown> = { ...systemVar };
+  delete copy.invokeToken;
+  delete copy.teamId;
+  return copy as PluginRuntimeSystemVarType;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

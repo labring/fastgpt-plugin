@@ -54,7 +54,7 @@ describe.skipIf(!enabled)('Coworkerd real-cluster driver smoke', () => {
           inputSchema: z.object({ reverse: z.boolean().default(false) }),
           outputSchema: z.object({ ok: z.boolean(), username: z.string().optional(), reverseError: z.string().optional() }),
           handler: async (input, ctx) => {
-            if (ctx.systemVar.invokeToken) throw new Error('Upstream credential leaked');
+            if ('invokeToken' in ctx.systemVar || 'teamId' in ctx.systemVar) throw new Error('Control-plane fields leaked');
             ctx.streamResponse({ type: 'answer', content: 'first' });
             if (!input.reverse) return { ok: true };
             const [user, error] = await ctx.invoke.userInfo();
@@ -81,7 +81,7 @@ describe.skipIf(!enabled)('Coworkerd real-cluster driver smoke', () => {
         const invocationId = randomUUID();
         return { invocationId, internalInvoke: { gatewayUrl, issueToken: (tenant: string) => tokenService.issue({ tenantId: tenant, pluginId: uniqueId.pluginId, invocationId, invokeToken: 'smoke-user' }) } };
       };
-      const payload = (reverse = false) => ({ input: { reverse }, systemVar: { invokeToken: 'must-not-reach-worker' } });
+      const payload = (reverse = false) => ({ input: { reverse }, systemVar: { invokeToken: 'must-not-reach-worker', teamId: 'must-not-reach-worker' } });
       expect(await driver.invoke({ uniqueId, eventName: 'run', payload: payload(), returnStream: false, options: options() })).toEqual([{ ok: true }, null]);
       const [stream, streamError] = await driver.invoke<unknown, true>({ uniqueId, eventName: 'run', payload: payload(), returnStream: true, options: options() });
       expect(streamError).toBeNull();

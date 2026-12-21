@@ -223,6 +223,110 @@ describe('Worker runtime shim', () => {
     }
   });
 
+  it('runs startup lazily once per isolate, shares ctx.appState across children, strips systemVar, and runs shutdown once', async () => {
+    let startupCalls = 0;
+    const shutdownStates: Array<{ token: string; count: number }> = [];
+    const seenSystemVars: Array<Record<string, unknown>> = [];
+
+    const tool = defineToolSet({
+      manifest,
+      startup: async () => {
+        startupCalls++;
+        await Promise.resolve();
+        return { token: 'boot-token', count: startupCalls };
+      },
+      shutdown: async (appState) => {
+        shutdownStates.push({ ...appState });
+      },
+      children: (createHandler) => [
+        {
+          id: 'inspect',
+          name: manifest.name,
+          description: manifest.description,
+          handler: createHandler({
+            inputSchema: z.object({}),
+            outputSchema: z.object({ token: z.string(), count: z.number() }),
+            handler: async (_input, ctx) => {
+              seenSystemVars.push(ctx.systemVar as unknown as Record<string, unknown>);
+              return { token: ctx.appState.token, count: ctx.appState.count };
+            }
+          })
+        },
+        {
+          id: 'echo',
+          name: manifest.name,
+          description: manifest.description,
+          handler: createHandler({
+            inputSchema: z.object({}),
+            outputSchema: z.object({ token: z.string(), count: z.number() }),
+            handler: async (_input, ctx) => ({ token: ctx.appState.token, count: ctx.appState.count })
+          })
+        }
+      ]
+    });
+
+    const runtime = createWorkerRuntime(tool, options);
+    // Must not invoke startup during module evaluation / trial load.
+    expect(startupCalls).toBe(0);
+
+    const req1 = request({}, false, {
+      childId: 'inspect',
+      systemVar: {
+        invokeToken: 'secret-token',
+        teamId: 'team-secret',
+        time: '2026-12-21T00:00:00Z'
+      }
+    });
+    const req2 = request({}, false, { childId: 'echo' });
+
+    const [res1, res2] = await Promise.all([runtime.fetch(req1), runtime.fetch(req2)]);
+    expect(res1.status).toBe(200);
+    expect(res2.status).toBe(200);
+    expect(await res1.json()).toEqual({ token: 'boot-token', count: 1 });
+    expect(await res2.json()).toEqual({ token: 'boot-token', count: 1 });
+    expect(startupCalls).toBe(1);
+
+    expect(seenSystemVars[0]).toEqual({ time: '2026-12-21T00:00:00Z' });
+    expect(seenSystemVars[0]).not.toHaveProperty('invokeToken');
+    expect(seenSystemVars[0]).not.toHaveProperty('teamId');
+
+    await runtime.shutdown();
+    await runtime.shutdown();
+    expect(shutdownStates).toEqual([{ token: 'boot-token', count: 1 }]);
+  });
+
+  it('returns HTTP 500 PLUGIN_STARTUP_FAILED when startup throws and allows subsequent retry', async () => {
+    let attempts = 0;
+    const tool = defineTool({
+      manifest,
+      startup: async () => {
+        attempts++;
+        if (attempts === 1) {
+          throw new Error('boom-startup');
+        }
+        return { ready: true };
+      },
+      handler: {
+        inputSchema: z.object({}),
+        outputSchema: z.object({ ready: z.boolean() }),
+        handler: async (_input, ctx) => ({ ready: ctx.appState.ready })
+      }
+    });
+
+    const runtime = createWorkerRuntime(tool, options);
+    const failed = await runtime.fetch(request({}, true));
+    expect(failed.status).toBe(500);
+    expect(await failed.json()).toEqual({
+      code: 'PLUGIN_STARTUP_FAILED',
+      reason: 'boom-startup'
+    });
+
+    const recovered = await runtime.fetch(request({}, false));
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toEqual({ ready: true });
+    expect(attempts).toBe(2);
+  });
+
   it('generates a default-exported Worker entry with safely quoted module paths', () => {
     const entry = generateWorkerEntry('./plugin".mjs', options);
     expect(entry).toContain('import plugin from "./plugin\\".mjs"');

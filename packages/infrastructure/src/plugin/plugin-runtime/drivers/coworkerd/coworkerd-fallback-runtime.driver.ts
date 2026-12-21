@@ -106,6 +106,7 @@ const NON_FALLBACK_ERROR_CODES = new Set<string>([
   ErrorCode.pluginInvokeTimeout,
   ErrorCode.pluginInvokeFailed,
   ErrorCode.pluginRuntimeEventNotSupported,
+  ErrorCode.pluginRuntimeTenantRequired,
   ErrorCode.pluginRuntimeManagerDestroyed,
   ErrorCode.pluginRuntimePluginNotFound,
   ErrorCode.pluginRuntimeConfigLoadFailed,

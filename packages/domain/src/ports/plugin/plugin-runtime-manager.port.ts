@@ -5,7 +5,7 @@ import type { StreamData } from '@domain/value-objects/stream.vo';
 
 import type { PluginRuntimeConfigType } from '../../entities/plugin.entity';
 import type { PluginTypeType } from '../../entities/plugin-base.entity';
-import type { PluginUniqueIdType } from '../../value-objects/plugin.vo';
+import type { PluginSourceType, PluginUniqueIdType } from '../../value-objects/plugin.vo';
 import type { Result } from '../../value-objects/result.vo';
 
 const rawPluginInvokeEventnameSchema = z.enum(['run', 'check', 'unknown']);
@@ -18,6 +18,8 @@ export type PluginInvokeEventNameType = z.infer<typeof PluginInvokeEventnameSche
 export type PluginRuntimeInvokeOptions = {
   invocationId?: string;
   invoke?: InvokePort;
+  source?: PluginSourceType;
+  teamId?: string;
   timeout?: number;
   priority?: number;
   signal?: AbortSignal;

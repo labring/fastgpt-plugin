@@ -48,6 +48,7 @@ export type {
 export const POD_STARTUP_TIMEOUT_CODE = 'POD_STARTUP_TIMEOUT';
 const DEFAULT_MAX_OLD_SPACE_SIZE_MB = 512;
 const DEFAULT_TERMINATION_GRACE_PERIOD = 5_000;
+const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
 
 export type PodStartupTimeoutError = Error & {
   code: typeof POD_STARTUP_TIMEOUT_CODE;
@@ -120,12 +121,13 @@ export class PluginPod {
           fn();
         };
 
+        const startupTimeoutMs = this.options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
         const readyTimeout = setTimeout(() => {
           settle(() => {
             reject(createPodStartupTimeoutError());
             this.kill();
           });
-        }, 10_000);
+        }, startupTimeoutMs);
 
         const activeChannel = this.channel;
         activeChannel.setNotificationHandler((notification) => {
@@ -149,9 +151,13 @@ export class PluginPod {
           }
 
           if (notification.method === PluginChannelClientMethod.fail) {
-            this.handleError(
-              new Error(notification.params.error?.message ?? notification.params.reason)
+            const failError = new Error(
+              notification.params.error?.message ?? notification.params.reason
             );
+            settle(() => {
+              reject(failError);
+            });
+            this.handleError(failError);
           }
         });
 
@@ -319,10 +325,9 @@ export class PluginPod {
       return;
     }
 
-    this.status = 'terminating';
-    this.sendSignal(child, signal);
-
     if (signal === 'SIGKILL') {
+      this.status = 'terminating';
+      this.sendSignal(child, signal);
       this.clearForceKillTimer();
       return;
     }
@@ -330,6 +335,9 @@ export class PluginPod {
     if (this.forceKillTimer) {
       return;
     }
+
+    const previousStatus = this.status;
+    this.status = 'terminating';
 
     const gracePeriod = this.options.terminationGracePeriod ?? DEFAULT_TERMINATION_GRACE_PERIOD;
     this.forceKillTimer = setTimeout(() => {
@@ -340,6 +348,37 @@ export class PluginPod {
       }
     }, gracePeriod);
     this.forceKillTimer.unref?.();
+
+    const activeChannel = this.channel;
+    const shouldRequestGracefulShutdown =
+      signal === 'SIGTERM' &&
+      (previousStatus === 'idle' || previousStatus === 'running') &&
+      Boolean(activeChannel) &&
+      gracePeriod > 0;
+
+    if (!shouldRequestGracefulShutdown || !activeChannel) {
+      this.sendSignal(child, signal);
+      return;
+    }
+
+    const shutdownRpcTimeoutMs = Math.max(10, Math.floor(gracePeriod * 0.6));
+    void activeChannel
+      .request(
+        PluginChannelHostMethod.shutdown,
+        {
+          reason: 'pod_kill',
+          timeoutMs: shutdownRpcTimeoutMs
+        },
+        {
+          timeoutMs: shutdownRpcTimeoutMs
+        }
+      )
+      .catch(() => {})
+      .finally(() => {
+        if (this.process === child) {
+          this.sendSignal(child, signal);
+        }
+      });
   }
 
   getInfo(): PodInfo {

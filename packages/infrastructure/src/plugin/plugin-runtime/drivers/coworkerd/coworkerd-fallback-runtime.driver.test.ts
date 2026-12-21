@@ -153,6 +153,7 @@ describe('classifyCoworkerdFallbackError', () => {
       createError(ErrorCode.pluginInvokeTimeout, { data: { status: 504 } }),
       createError(ErrorCode.pluginInvokeFailed, { data: { status: 500, code: 'EXECUTION_FAILED' } }),
       createError(ErrorCode.pluginRuntimeEventNotSupported, { data: { status: 405 } }),
+      createError(ErrorCode.pluginRuntimeTenantRequired, { data: { pluginId: 'plugin-a', source: 'custom' } }),
       createError(ErrorCode.pluginRuntimeManagerDestroyed),
       createError(ErrorCode.pluginRuntimePluginNotFound, { data: { status: 404 } })
     ];

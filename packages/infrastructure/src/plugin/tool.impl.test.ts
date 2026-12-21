@@ -475,4 +475,62 @@ describe('ToolManager.run', () => {
     expect(err?.code).toBe(ErrorCode.operationFailed);
     expect(invoke).not.toHaveBeenCalled();
   });
+
+  it('forwards source and teamId in invoke options with team:{id} fallback', async () => {
+    const toolManager = createToolManager();
+    getPluginByUserPluginId.mockResolvedValue(successResult(makeTool('1.10.0')));
+    invoke.mockResolvedValue(successResult({}));
+
+    await toolManager.run({
+      pluginId: 'getTime',
+      source: 'team:team-fallback',
+      version: '1.10.0',
+      input: {},
+      systemVar: {
+        app: { id: 'app-1', name: 'Demo' },
+        chat: { chatId: 'chat-1' },
+        invokeToken: 'secret-token',
+        time: '2026-06-05T00:00:00.000Z'
+      }
+    });
+
+    expect(invoke).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        options: expect.objectContaining({
+          source: 'team:team-fallback',
+          teamId: 'team-fallback'
+        }),
+        payload: expect.objectContaining({
+          systemVar: expect.objectContaining({
+            invokeToken: 'secret-token'
+          })
+        })
+      })
+    );
+
+    await toolManager.run({
+      pluginId: 'getTime',
+      source: 'custom-org',
+      version: '1.10.0',
+      input: {},
+      systemVar: {
+        app: { id: 'app-1', name: 'Demo' },
+        chat: { chatId: 'chat-1' },
+        invokeToken: 'secret-token',
+        teamId: 'team-explicit',
+        time: '2026-06-05T00:00:00.000Z'
+      }
+    });
+
+    expect(invoke).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        options: expect.objectContaining({
+          source: 'custom-org',
+          teamId: 'team-explicit'
+        })
+      })
+    );
+  });
 });

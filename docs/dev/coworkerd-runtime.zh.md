@@ -18,6 +18,19 @@ Coworkerd 作为 FastGPT Plugin server 的全局主 runtime，通过 `PLUGIN_RUN
 
 每插件 runtime config 使用现有 `/plugin/runtime-config/get|set|reset` API，但 Coworkerd 配置要求 `{ tenantId, limits: { cpuMs, memoryMiB } }`，数据在 Mongo 中以 `coworkerd:<pluginId>` 独立命名，避免与 LocalPool 的 Pod 配置冲突。缺配置时默认 tenant 为 `system`；`tenantId` 遵循 Coworkerd `v0.7.2` 租户命名规则（1–63 位 `[a-z0-9-]`，不能以 `-` 开头或结尾，且不允许使用保留系统租户 `default`；已删除的租户 ID 在 `v0.7.x` 中永久保留不可复用）。显式变更 tenant 当前被拒绝，需先进行独立迁移；reset 同样不会隐式迁移已部署 worker。该 API 接受严格的 LocalPool / Coworkerd config union，由当前全局 primary 解析和写入，不能用 Coworkerd 对象更新 LocalPool（反之亦然）。
 
+### 多租户分池隔离与 `systemVar` 脱敏
+
+与 LocalPool 一致，Coworkerd 按插件来源（`source`）实施分级隔离，并在进入 Worker 前剥离控制面敏感字段：
+
+- **`source === 'system'`（或未指定）**：部署并运行在基础共享租户（`config.tenantId`，默认 `system`）。
+- **非 `system` 来源**：强制按 `teamId` 映射到独立的 Coworkerd 租户（安全小写标识映射为 `team-<teamId>`，含大写/特殊字符或超长标识映射为碰撞无关的 `teamx-<sha256前32位>`，绝不与 `system` 或 `default` 冲突）；按需懒部署独立物理 Worker 并签发绑定到该租户的反向调用令牌。若未提供有效 `teamId`，直接 fail-closed 返回 `plugin.runtime.tenant_required`（HTTP 400），不回退共享池、不计入断路器、也不触发 LocalPool 回退。卸载插件时自动清理基础租户及所有已派生的 `team-*` / `teamx-*` 租户部署。
+- **`systemVar` 脱敏**：`ingress-invoker` 与 Worker `runtime-shim` 均通过 `toPluginRuntimeSystemVar` 剥离 `invokeToken` 与 `teamId`，防止敏感控制面字段进入插件业务代码。
+
+### 生命周期钩子（`startup` / `shutdown`）
+
+- **`startup()` 与 `ctx.appState`**：`defineTool` / `defineToolSet` 声明的 `startup()` 不会在模块顶层（含 Coworkerd Trial Load）执行，而是在每个热 V8 Isolate 首次收到 `fetch()` 请求时懒执行一次（带并发 singleflight 去重），结果作为只读 `ctx.appState` 供该 Isolate 内的后续请求与所有子工具复用。若 `startup()` 抛出异常，Worker 立即返回 HTTP 500（`PLUGIN_STARTUP_FAILED`），映射为 `plugin.invoke.failed`（不计入断路器、不触发回退），且清理失败状态以允许后续请求重试。
+- **`shutdown(appState)` 边界**：SDK 接受并保存 `shutdown(appState)` 钩子（在 `localPool` 和 CLI `debug` 退出时正常触发）；但 Coworkerd / `workerd` 无服务器 Isolate 被回收时不会向 Worker 下发 `SIGTERM` 或回收前回调，因此 Coworkerd 模式下**不保证** `shutdown(appState)` 执行，插件不应依赖其完成关键持久化清理。
+
 ## 上传与部署流程
 
 复用现有 CLI `build` / `pack` 生成的 `.pkg`，无需新增 CLI Worker 构建目标或要求开发者随包提供源码。CLI 只负责本地构建和打包；`.pkg` 由用户或上层系统提交到 Plugin Server 的上传接口，不是 CLI 自动发布到 Coworkerd。

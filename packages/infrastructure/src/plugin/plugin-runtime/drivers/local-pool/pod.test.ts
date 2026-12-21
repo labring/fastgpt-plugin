@@ -1,3 +1,5 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -13,7 +15,7 @@ import { PluginRuntimeModeEnum } from '@domain/value-objects/plugin.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 
-import { PluginPod } from './pod';
+import { isPodStartupTimeoutError, PluginPod } from './pod';
 
 const echoChildPath = fileURLToPath(new URL('./test/fixtures/echo-child.js', import.meta.url));
 const activePods: PluginPod[] = [];
@@ -939,6 +941,108 @@ describe('PluginPod', () => {
         'zh-CN': '反向调用知识库检索参数格式错误'
       }
     });
+  });
+
+  it('respects custom startupTimeoutMs when a pod never emits client.ready', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'fastgpt-pod-timeout-'));
+    const childPath = path.join(tempDir, 'hang.mjs');
+    await writeFile(childPath, 'setInterval(() => {}, 1000);\n', 'utf8');
+
+    try {
+      const pod = createPod({}, { pluginPath: childPath, startupTimeoutMs: 120 });
+      const startedAt = Date.now();
+      let caughtError: unknown;
+      try {
+        await pod.start();
+      } catch (error) {
+        caughtError = error;
+      }
+
+      expect(isPodStartupTimeoutError(caughtError)).toBe(true);
+      expect(Date.now() - startedAt).toBeLessThan(3000);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects pod.start() immediately with client.fail error message before exit', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'fastgpt-pod-fail-'));
+    const childPath = path.join(tempDir, 'fail.mjs');
+    await writeFile(
+      childPath,
+      [
+        `process.send?.({`,
+        `  protocol: '1.0',`,
+        `  method: 'client.fail',`,
+        `  params: {`,
+        `    reason: 'startup',`,
+        `    error: { code: 'PLUGIN_STARTUP_FAILED', message: 'dictionary load failed' }`,
+        `  },`,
+        `  timestamp: Date.now()`,
+        `});`,
+        `setTimeout(() => process.exit(1), 500);`
+      ].join('\n'),
+      'utf8'
+    );
+
+    try {
+      const pod = createPod({}, { pluginPath: childPath, startupTimeoutMs: 3000 });
+      await expect(pod.start()).rejects.toThrow('dictionary load failed');
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('sends host.shutdown before SIGTERM during graceful kill()', async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), 'fastgpt-pod-shutdown-'));
+    const childPath = path.join(tempDir, 'shutdown.mjs');
+    await writeFile(
+      childPath,
+      [
+        `process.send?.({ protocol: '1.0', method: 'client.ready', timestamp: Date.now() });`,
+        `process.on('message', (msg) => {`,
+        `  if (msg?.method === 'host.shutdown') {`,
+        `    process.stdout.write('SHUTDOWN_RPC_RECEIVED\\n');`,
+        `    process.send?.({ protocol: '1.0', id: msg.id, result: { accepted: true }, timestamp: Date.now() });`,
+        `  }`,
+        `});`,
+        `setInterval(() => {}, 1000);`
+      ].join('\n'),
+      'utf8'
+    );
+
+    try {
+      const stdoutChunks: string[] = [];
+      let resolveExit!: (payload: { signal: string | null }) => void;
+      const exited = new Promise<{ signal: string | null }>((resolve) => {
+        resolveExit = resolve;
+      });
+      const pod = createPod(
+        {
+          onStdout: (chunk) => stdoutChunks.push(chunk),
+          onExit: ({ signal }) => resolveExit({ signal })
+        },
+        {
+          pluginPath: childPath,
+          terminationGracePeriod: 1000
+        }
+      );
+
+      await pod.start();
+      pod.kill('SIGTERM');
+
+      const exit = await Promise.race([
+        exited,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Pod did not exit after host.shutdown')), 2000)
+        )
+      ]);
+
+      expect(stdoutChunks.join('')).toContain('SHUTDOWN_RPC_RECEIVED');
+      expect(exit.signal).toBe('SIGTERM');
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 });
 

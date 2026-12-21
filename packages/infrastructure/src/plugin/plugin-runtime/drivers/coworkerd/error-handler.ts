@@ -248,6 +248,8 @@ export function mapErrorToFailureKind(error: unknown): RuntimeFailureKind {
         return 'trial_load_failed';
       case ErrorCode.pluginRuntimeClusterUnavailable:
         return error.telemetryKind === 'circuit_breaker_open' ? 'circuit_breaker_open' : 'cluster_unavailable';
+      case ErrorCode.pluginRuntimeTenantRequired:
+        return 'tenant_required';
       case ErrorCode.pluginInvokeTimeout:
         return 'queue_timeout'; // maps to timeout category
       default:

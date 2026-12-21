@@ -33,7 +33,28 @@ export function getDebugIdentityFromSource(source: string): { tmbId?: string; us
   });
 }
 
-/** 构造 invoke 选项：注入 ctx.invoke 使用的 InvokeManager，debug source 时附调试身份 */
+const TEAM_SOURCE_PREFIX = 'team:';
+
+export function resolvePluginTeamId(
+  systemVar: SystemVarType,
+  source: PluginSourceType | undefined
+): string | undefined {
+  const explicitTeamId = systemVar.teamId?.trim();
+  if (explicitTeamId) {
+    return explicitTeamId;
+  }
+
+  if (typeof source === 'string' && source.startsWith(TEAM_SOURCE_PREFIX)) {
+    const fallbackTeamId = source.slice(TEAM_SOURCE_PREFIX.length).trim();
+    if (fallbackTeamId) {
+      return fallbackTeamId;
+    }
+  }
+
+  return undefined;
+}
+
+/** 构造 invoke 选项：注入 ctx.invoke 使用的 InvokeManager，提取控制面 source/teamId，debug source 时附调试身份 */
 export function createPluginInvokeOptions({
   systemVar,
   source,
@@ -54,12 +75,16 @@ export function createPluginInvokeOptions({
   const invocationId = randomUUID();
   const token = systemVar.invokeToken;
   const invokeToken = typeof token === 'string' ? token : '';
+  const normalizedSource = source ?? 'system';
+  const teamId = resolvePluginTeamId(systemVar, source);
   return {
     invocationId,
     invoke: new InvokeManager({
       token: invokeToken,
       fastgptBaseUrl
     }),
+    source: normalizedSource,
+    ...(teamId ? { teamId } : {}),
     ...(signal ? { signal } : {}),
     ...(internalInvokeTokenService && internalInvokeGatewayUrl && pluginId && !isPluginDebugSource(source)
       ? {

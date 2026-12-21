@@ -185,6 +185,7 @@ const ServerEnvShape = {
   POOL_SERVICE_MAX_PODS: PositiveIntSchema.default(5),
   POOL_SERVICE_IDLE_TIMEOUT: PositiveIntSchema.default(60_000),
   POOL_SERVICE_POD_TIMEOUT: PositiveIntSchema.default(120_000),
+  POOL_SERVICE_POD_STARTUP_TIMEOUT: PositiveIntSchema.default(10_000),
   POOL_SERVICE_MAX_CONCURRENT_REQUESTS_PER_POD: PositiveIntSchema.default(10),
   POOL_SERVICE_MAX_REQUESTS_PER_POD: PositiveIntSchema.default(100),
   POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB: PositiveIntSchema.default(512),
@@ -355,6 +356,7 @@ export type ServerEnv = {
   POOL_SERVICE_MAX_PODS: number;
   POOL_SERVICE_IDLE_TIMEOUT: number;
   POOL_SERVICE_POD_TIMEOUT: number;
+  POOL_SERVICE_POD_STARTUP_TIMEOUT: number;
   POOL_SERVICE_MAX_CONCURRENT_REQUESTS_PER_POD: number;
   POOL_SERVICE_MAX_REQUESTS_PER_POD: number;
   POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB: number;

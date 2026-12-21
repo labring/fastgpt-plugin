@@ -1,6 +1,10 @@
 import { createError } from '@domain/value-objects/error.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
+import {
+  type SystemVarType,
+  toPluginRuntimeSystemVar
+} from '@domain/value-objects/system-var.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { isClusterTransportFailure, mapCoworkerdHttpError } from './error-handler';
@@ -138,10 +142,10 @@ export class CoworkerdIngressInvoker {
   }
 }
 
-/** Preserve the SDK field shape without exposing the unrestricted upstream credential. */
+/** Strip control-plane sensitive fields (invokeToken, teamId) before crossing ingress. */
 function workerPayload(payload: unknown): unknown {
   if (!isRecord(payload) || !isRecord(payload.systemVar)) return payload;
-  return { ...payload, systemVar: { ...payload.systemVar, invokeToken: '' } };
+  return { ...payload, systemVar: toPluginRuntimeSystemVar(payload.systemVar as SystemVarType) };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

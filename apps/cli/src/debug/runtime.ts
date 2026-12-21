@@ -173,8 +173,10 @@ class LocalDebugChannel<TSide extends PluginChannelSide>
 export class LocalDebugRuntime {
   private hostRequestHandler: LocalDebugHostRequestHandler | null = null;
   private ready = false;
+  private settled = false;
   private readonly readyPromise: Promise<void>;
   private resolveReady!: () => void;
+  private rejectReady!: (error: Error) => void;
 
   readonly hostChannel: LocalDebugChannel<'host'>;
   readonly pluginChannel: LocalDebugChannel<'client'>;
@@ -185,11 +187,19 @@ export class LocalDebugRuntime {
     this.hostChannel.setNotificationHandler(async (notification) => {
       if (notification.method === PluginChannelClientMethod.ready) {
         this.markReady();
+      } else if (notification.method === PluginChannelClientMethod.fail) {
+        const message =
+          notification.params.error?.message ||
+          `Plugin failed during ${notification.params.reason}`;
+        this.markFailed(new Error(message));
       }
     });
-    this.readyPromise = new Promise<void>((resolve) => {
+    this.readyPromise = new Promise<void>((resolve, reject) => {
       this.resolveReady = resolve;
+      this.rejectReady = reject;
     });
+    // Prevent unhandled rejection if client.fail arrives before waitUntilReady() is awaited.
+    this.readyPromise.catch(() => {});
   }
 
   setHostRequestHandler(handler: LocalDebugHostRequestHandler | null): void {
@@ -197,16 +207,40 @@ export class LocalDebugRuntime {
   }
 
   markReady(): void {
-    if (this.ready) {
+    if (this.settled) {
       return;
     }
 
+    this.settled = true;
     this.ready = true;
     this.resolveReady();
   }
 
+  markFailed(error: Error): void {
+    if (this.settled) {
+      return;
+    }
+
+    this.settled = true;
+    this.rejectReady(error);
+  }
+
   async waitUntilReady(): Promise<void> {
     await this.readyPromise;
+  }
+
+  async shutdown(options?: { reason?: string; timeoutMs?: number }): Promise<void> {
+    try {
+      await this.hostChannel.request(PluginChannelHostMethod.shutdown, {
+        ...(options?.reason !== undefined ? { reason: options.reason } : {}),
+        ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {})
+      });
+    } catch {
+      // Ignore when the loaded plugin has no shutdown handler or channel is already closed.
+    } finally {
+      await this.hostChannel.close();
+      await this.pluginChannel.close();
+    }
   }
 
   async invokePlugin<TParams, TResult, TInput = unknown, TOutput = unknown>(

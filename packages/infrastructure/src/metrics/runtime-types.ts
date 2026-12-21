@@ -16,6 +16,7 @@ export type RuntimeFailureKind =
   | 'trial_load_failed'
   | 'circuit_breaker_open'
   | 'cluster_unavailable'
+  | 'tenant_required'
   | 'unknown';
 
 export type RuntimeFallbackReason =

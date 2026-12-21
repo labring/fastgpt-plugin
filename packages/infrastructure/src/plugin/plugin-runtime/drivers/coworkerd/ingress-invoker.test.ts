@@ -64,14 +64,21 @@ describe('CoworkerdIngressInvoker', () => {
     expect(headers.get(COWORKERD_INVOCATION_ID_HEADER)).toBe('inv-1');
   });
 
-  it('strips the upstream credential without mutating the host payload', async () => {
+  it('strips control-plane invokeToken and teamId without mutating the host payload', async () => {
     const mockFetch = vi.fn().mockResolvedValue(Response.json({ ok: true }));
-    const payload = { input: {}, systemVar: { invokeToken: 'private-upstream', time: 'now' } };
+    const payload = {
+      input: {},
+      systemVar: { invokeToken: 'private-upstream', teamId: 'team-secret', time: 'now' }
+    };
     await make(mockFetch).invoke({ tenantId: 'system', workerId: 'test', eventName: 'run', payload, returnStream: false, invokeToken: 'scoped' });
     const init = mockFetch.mock.calls[0][1] as RequestInit;
-    expect(JSON.parse(init.body as string).payload.systemVar).toEqual({ invokeToken: '', time: 'now' });
+    const forwardedSystemVar = JSON.parse(init.body as string).payload.systemVar;
+    expect(forwardedSystemVar).toEqual({ time: 'now' });
+    expect(forwardedSystemVar).not.toHaveProperty('invokeToken');
+    expect(forwardedSystemVar).not.toHaveProperty('teamId');
     expect(init.redirect).toBe('error');
     expect(payload.systemVar.invokeToken).toBe('private-upstream');
+    expect(payload.systemVar.teamId).toBe('team-secret');
   });
 
   it('maps an ndjson response to StreamData, including frames split across reads', async () => {

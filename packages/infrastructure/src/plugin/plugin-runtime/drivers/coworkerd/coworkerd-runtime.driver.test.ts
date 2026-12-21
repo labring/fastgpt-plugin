@@ -7,7 +7,11 @@ import { StreamData } from '@domain/value-objects/stream.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 import type { RuntimeMetricsRecorder } from '@infrastructure/metrics';
 
-import { CoworkerdPluginRuntimeDriver, type CoworkerdRuntimeDeps } from './coworkerd-runtime.driver';
+import {
+  CoworkerdPluginRuntimeDriver,
+  type CoworkerdRuntimeDeps,
+  resolveCoworkerdTeamTenantId
+} from './coworkerd-runtime.driver';
 
 const id = { pluginId: 'Get_Time', version: '1.0.0', etag: 'etag-1' };
 const defaults: CoworkerdPluginConfigType = { tenantId: 'system', limits: { cpuMs: 200, memoryMiB: 128 } };
@@ -23,6 +27,7 @@ function fixture(overrides: Partial<CoworkerdRuntimeDeps> = {}) {
     sequence += 1n;
     return { writer: WRITER_ID, sequence: sequence.toString() };
   };
+  const activeVersions = new Map<string, string>();
   const calls: { path: string; search: string; method?: string; body: unknown }[] = [];
   const managementFetch = vi.fn<typeof fetch>(async (url, init) => {
     const parsedUrl = new URL(String(url));
@@ -56,12 +61,22 @@ function fixture(overrides: Partial<CoworkerdRuntimeDeps> = {}) {
       });
     }
     if (init?.method === 'GET' && path.includes('/workers/')) {
-      const workerId = path.split('/').at(-1)!;
-      return Response.json({ workerId: `system/${workerId}`, activeVersion: `v-${workerId.slice(3)}`, valid: true, versions: [] });
+      const parts = path.split('/');
+      const tenant = parts[3];
+      const workerId = parts.at(-1)!;
+      const activeVersion = activeVersions.get(`${tenant}/${workerId}`) ?? `v-${workerId.slice(3)}`;
+      return Response.json({ workerId: `${tenant}/${workerId}`, activeVersion, valid: true, versions: [] });
     }
     revision++;
     const change = nextChange();
     if (path.includes('/versions/') && init?.method === 'PUT') {
+      const parts = path.split('/');
+      const tenant = parts[3];
+      const workerId = parts[5];
+      const versionId = parts[7];
+      if (tenant && workerId && versionId) {
+        activeVersions.set(`${tenant}/${workerId}`, versionId);
+      }
       return Response.json({
         activated: true,
         revision: String(revision),
@@ -482,5 +497,74 @@ describe('CoworkerdPluginRuntimeDriver', () => {
     const [, err] = await f.driver.register(id);
     expect(err?.code).toBe(ErrorCode.pluginRuntimeClusterUnavailable);
     expect((await f.driver.status(id))[0]?.circuitBreaker?.state).toBe('open');
+  });
+
+  it('maps FastGPT teamIds to deterministic collision-free Coworkerd v0.7 tenantIds', () => {
+    expect(resolveCoworkerdTeamTenantId('65f1a2b3c4d5e6f7a8b9c0d1')).toBe('team-65f1a2b3c4d5e6f7a8b9c0d1');
+    expect(resolveCoworkerdTeamTenantId('team-a')).toBe('team-team-a');
+    expect(resolveCoworkerdTeamTenantId('system')).toBe('team-system');
+    expect(resolveCoworkerdTeamTenantId('default')).toBe('team-default');
+
+    const upper = resolveCoworkerdTeamTenantId('Team_A');
+    const lower = resolveCoworkerdTeamTenantId('team_a');
+    expect(upper).toMatch(/^teamx-[0-9a-f]{32}$/);
+    expect(lower).toMatch(/^teamx-[0-9a-f]{32}$/);
+    expect(upper).not.toBe(lower);
+    expect(resolveCoworkerdTeamTenantId('a'.repeat(59))).toMatch(/^teamx-[0-9a-f]{32}$/);
+    expect(resolveCoworkerdTeamTenantId('a'.repeat(58))).toBe(`team-${'a'.repeat(58)}`);
+  });
+
+  it('isolates non-system plugin invocations into per-teamId Coworkerd tenants and fails closed when teamId is missing', async () => {
+    const f = fixture();
+    const issueToken = vi.fn((tenantId: string) => `scoped:${tenantId}`);
+    const makeOpts = (extra: Partial<PluginRuntimeInvokeOptions>): PluginRuntimeInvokeOptions => ({
+      invocationId: 'inv-tenant',
+      internalInvoke: { gatewayUrl, issueToken },
+      ...extra
+    });
+
+    // 1. Missing or blank teamId on non-system source must fail closed without touching Coworkerd or breaker.
+    const [, missingErr] = await f.invoke(false, makeOpts({ source: 'custom-org' }));
+    expect(missingErr?.code).toBe(ErrorCode.pluginRuntimeTenantRequired);
+    const [, blankErr] = await f.invoke(false, makeOpts({ source: 'custom-org', teamId: '   ' }));
+    expect(blankErr?.code).toBe(ErrorCode.pluginRuntimeTenantRequired);
+    expect(f.managementFetch).not.toHaveBeenCalled();
+    expect(f.ingressFetch).not.toHaveBeenCalled();
+
+    // 2. system source shares base tenant ('system').
+    expect((await f.invoke(false, makeOpts({ source: 'system', teamId: 'team-ignored' })))[1]).toBeNull();
+    expect(issueToken).toHaveBeenLastCalledWith('system');
+    expect(String(f.ingressFetch.mock.calls[0][0])).toContain('/system/');
+
+    // 3. Distinct teamIds under non-system source get separate Coworkerd tenants and physical workers.
+    expect((await f.invoke(false, makeOpts({ source: 'custom-org', teamId: 'team-a' })))[1]).toBeNull();
+    expect(issueToken).toHaveBeenLastCalledWith('team-team-a');
+    expect(String(f.ingressFetch.mock.calls[1][0])).toContain('/team-team-a/');
+
+    expect((await f.invoke(false, makeOpts({ source: 'custom-org', teamId: 'team-b' })))[1]).toBeNull();
+    expect(issueToken).toHaveBeenLastCalledWith('team-team-b');
+    expect(String(f.ingressFetch.mock.calls[2][0])).toContain('/team-team-b/');
+
+    const upperTenant = resolveCoworkerdTeamTenantId('Team_C');
+    expect((await f.invoke(false, makeOpts({ source: 'custom-org', teamId: 'Team_C' })))[1]).toBeNull();
+    expect(issueToken).toHaveBeenLastCalledWith(upperTenant);
+    expect(String(f.ingressFetch.mock.calls[3][0])).toContain(`/${upperTenant}/`);
+
+    // 4. status() reports base deployment plus isolated tenantDeployments.
+    const [status] = await f.driver.status(id);
+    expect(status?.registered).toBe(true);
+    expect(status?.tenantDeployments?.map((d) => d.tenantId).sort()).toEqual(
+      ['team-team-a', 'team-team-b', upperTenant].sort()
+    );
+
+    // 5. unregister() removes base deployment and every lazily-created tenant deployment.
+    f.calls.length = 0;
+    expect((await f.driver.unregister(id))[1]).toBeNull();
+    const deletedTenants = new Set(
+      f.calls
+        .filter((c) => c.method === 'DELETE' && !c.path.includes('/versions/'))
+        .map((c) => c.path.split('/')[3])
+    );
+    expect([...deletedTenants].sort()).toEqual(['system', 'team-team-a', 'team-team-b', upperTenant].sort());
   });
 });

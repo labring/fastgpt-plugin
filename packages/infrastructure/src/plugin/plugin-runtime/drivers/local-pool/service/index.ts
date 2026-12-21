@@ -320,6 +320,10 @@ export class PluginService {
     if (!this.fleet.canScaleUp()) {
       return null;
     }
+    // 刚经历过启动失败且已有探测 Pod 正在拉起时，不再并发拉起额外 Pod，转由队列等待本次探测结果。
+    if (this.fleet.hasConsecutiveStartupFailures && this.fleet.pending > 0) {
+      return null;
+    }
 
     const createPromise = this.fleet.createPod().catch((error) => {
       console.error(`[${this.serviceName}] Failed to create pod, queuing request:`, error);
@@ -373,6 +377,16 @@ export class PluginService {
 
   private scaleUpForQueuedWork(): void {
     if (!this.fleet.canScaleUp()) {
+      return;
+    }
+
+    // 正在拉起的 Pod 容量已足以覆盖当前排队请求时，不再重复扩容。
+    const pendingCapacity = this.fleet.pending * this.config.maxConcurrentRequestsPerPod;
+    if (pendingCapacity >= this.queue.length) {
+      return;
+    }
+    // 连续启动失败恢复期间串行探测，避免单次排队请求把失败重试放大到 maxPods。
+    if (this.fleet.hasConsecutiveStartupFailures && this.fleet.pending > 0) {
       return;
     }
 
@@ -642,7 +656,11 @@ export class PluginService {
   private startIdleCheck(): void {
     this.idleCheckTimer = setInterval(() => {
       this.fleet.trimIdlePods();
+      if (this.fleet.size === 0 && this.fleet.pending === 0 && this.queue.length === 0) {
+        this.callbacks.onIdleEmpty?.();
+      }
     }, 5000);
+    this.idleCheckTimer.unref?.();
   }
 
   private scheduleStartupRetry(delayMs: number): void {
