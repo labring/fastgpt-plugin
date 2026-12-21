@@ -905,7 +905,6 @@ describe('PluginPod', () => {
         scope: { datasetIds: ['ds-1'] },
         query: { text: 'fastgpt' },
         retrieval: { mode: 'embedding', embeddingWeight: 0.5 },
-        rerank: { enabled: false },
         queryExtension: { enabled: false },
         result: { topk: 20, similarity: 0 }
       },
