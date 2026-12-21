@@ -25,6 +25,7 @@ import type { DebugPluginRunResult } from '../debug/session';
 
 export const DEFAULT_COWORKERD_COMPATIBILITY_DATE = '2026-11-29';
 export const DEFAULT_COWORKERD_COMPATIBILITY_FLAGS = ['nodejs_compat'] as const;
+export const NODEJS_COMPAT_DEFAULT_DATE = '2026-08-04';
 export const COWORKERD_MAX_MODULE_BYTES = 10 * 1024 * 1024;
 export const COWORKERD_COLD_START_WARN_BYTES = 1024 * 1024;
 
@@ -92,6 +93,30 @@ export function resolveWorkerdBinary(customBin?: string): string {
   throw new Error(
     '找不到本地 workerd 可执行文件。请安装 optional dependency `workerd`（例如 `pnpm add -D workerd`），或通过环境变量 `WORKERD_BIN` 指定 workerd 路径。'
   );
+}
+
+function resolveWorkerdCompatibilityDate(): string | undefined {
+  try {
+    const mod = requireFromHere('workerd') as { compatibilityDate?: string };
+    return typeof mod.compatibilityDate === 'string' ? mod.compatibilityDate : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function resolveLocalCompatibilityFlags(
+  compatibilityDate: string,
+  workerdCompatDate?: string
+): readonly string[] {
+  // workerd enables nodejs_compat by default starting 2026-08-04 and warns if passed explicitly.
+  if (
+    compatibilityDate >= NODEJS_COMPAT_DEFAULT_DATE &&
+    typeof workerdCompatDate === 'string' &&
+    workerdCompatDate >= NODEJS_COMPAT_DEFAULT_DATE
+  ) {
+    return [];
+  }
+  return DEFAULT_COWORKERD_COMPATIBILITY_FLAGS;
 }
 
 export async function verifyCoworkerdCompatibility(
@@ -175,12 +200,15 @@ export async function startLocalCoworkerdRunner(
     const workerPath = path.join(tempDir, 'worker.mjs');
 
     await fs.writeFile(workerPath, code, 'utf8');
+    const compatibilityFlags = options.workerdBin
+      ? DEFAULT_COWORKERD_COMPATIBILITY_FLAGS
+      : resolveLocalCompatibilityFlags(compatibilityDate, resolveWorkerdCompatibilityDate());
     await fs.writeFile(
       configPath,
       buildWorkerdCapnpConfig({
         port,
         compatibilityDate,
-        compatibilityFlags: DEFAULT_COWORKERD_COMPATIBILITY_FLAGS
+        compatibilityFlags
       }),
       'utf8'
     );

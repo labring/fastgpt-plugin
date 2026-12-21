@@ -5,7 +5,7 @@ import type { Readable } from 'node:stream';
 import { addMinutes } from 'date-fns';
 import type { ClientSession } from 'mongoose';
 
-import { type PluginType } from '@domain/entities/plugin.entity';
+import { isRunnablePluginType, type PluginType } from '@domain/entities/plugin.entity';
 import { PluginStatusEnum } from '@domain/entities/plugin-base.entity';
 import type { LocalFileStoragePort } from '@domain/ports/file-storage/local-file-storage.port';
 import type { RemoteFileStoragePort } from '@domain/ports/file-storage/remote-file-storage.port';
@@ -1105,7 +1105,7 @@ export class PluginRepo implements PluginRepoPort {
       for (const result of results) {
         try {
           const plugin = this.toDomainPlugin(result);
-          if (plugin.type === 'tool') {
+          if (isRunnablePluginType(plugin.type)) {
             plugins.push(plugin);
           }
         } catch {

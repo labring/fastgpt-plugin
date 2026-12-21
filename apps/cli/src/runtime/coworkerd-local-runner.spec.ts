@@ -9,6 +9,7 @@ import { checkBuildOutput } from '../check';
 import { createDebugSystemVar } from '../debug/session';
 
 import {
+  resolveLocalCompatibilityFlags,
   startLocalCoworkerdRunner,
   verifyCoworkerdCompatibility
 } from './coworkerd-local-runner';
@@ -274,4 +275,12 @@ describe('coworkerd-local-runner', () => {
     expect(result.coworkerd?.bundleBytes).toBeGreaterThan(0);
     expect(result.coworkerd?.loadDurationMs).toBeGreaterThanOrEqual(0);
   }, 30_000);
+
+  it('omits redundant nodejs_compat flag only when both target and workerd compatibility dates are >= 2026-08-04', () => {
+    expect(resolveLocalCompatibilityFlags('2026-11-29', '2026-12-16')).toEqual([]);
+    expect(resolveLocalCompatibilityFlags('2026-08-04', '2026-08-04')).toEqual([]);
+    expect(resolveLocalCompatibilityFlags('2026-08-03', '2026-12-16')).toEqual(['nodejs_compat']);
+    expect(resolveLocalCompatibilityFlags('2026-11-29', '2026-07-01')).toEqual(['nodejs_compat']);
+    expect(resolveLocalCompatibilityFlags('2026-11-29', undefined)).toEqual(['nodejs_compat']);
+  });
 });

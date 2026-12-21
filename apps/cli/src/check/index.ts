@@ -80,8 +80,6 @@ export async function checkBuildOutput(options: CheckOptions): Promise<CheckResu
   const manifestPath = path.join(outputDir, 'manifest.json');
   const manifestContent = await readFileSafe(manifestPath);
 
-  let manifestType: 'tool' | 'moderation' | undefined;
-
   if (manifestContent === null) {
     errors.push(`缺少 dist/manifest.json：${manifestPath}`);
   } else {
@@ -95,7 +93,6 @@ export async function checkBuildOutput(options: CheckOptions): Promise<CheckResu
     if (rawManifest !== undefined) {
       const manifest = parseManifestByType(rawManifest, errors);
       if (manifest) {
-        manifestType = manifest.type;
         await validateManifestAssets(manifest, outputDir, errors, warnings);
       }
     }
@@ -103,20 +100,16 @@ export async function checkBuildOutput(options: CheckOptions): Promise<CheckResu
 
   let coworkerd: CheckResult['coworkerd'];
   if (options.runtime === 'coworkerd' && (await pathExists(indexJsPath))) {
-    if (manifestType === 'moderation') {
-      errors.push('Coworkerd 运行时暂不支持 moderation 类型插件，请使用 Node 运行时。');
-    } else {
-      const verify = await verifyCoworkerdCompatibility({
-        entry: indexJsPath,
-        bundledInput: true
-      });
-      warnings.push(...verify.warnings);
-      errors.push(...verify.errors);
-      coworkerd = {
-        bundleBytes: verify.bundleBytes,
-        loadDurationMs: verify.loadDurationMs
-      };
-    }
+    const verify = await verifyCoworkerdCompatibility({
+      entry: indexJsPath,
+      bundledInput: true
+    });
+    warnings.push(...verify.warnings);
+    errors.push(...verify.errors);
+    coworkerd = {
+      bundleBytes: verify.bundleBytes,
+      loadDurationMs: verify.loadDurationMs
+    };
   }
 
   return {
