@@ -75,9 +75,9 @@ When missing information can be handled with reasonable defaults, continue and r
 When using Claude Code, Codex, or another agent tool, copy this prompt:
 
 ```plaintext
-请根据以下 FastGPT 官方插件开发 Skill 开发插件：
+请根据以下 FastGPT 插件开发 Skill 开发插件：
 
-https://raw.githubusercontent.com/labring/fastgpt-official-plugins/refs/heads/main/.agents/skills/develop-fastgpt-plugin/SKILL.md
+https://raw.githubusercontent.com/labring/fastgpt-community-plugins/refs/heads/main/.agents/skills/develop-fastgpt-plugin/SKILL.md
 
 执行要求：
 
