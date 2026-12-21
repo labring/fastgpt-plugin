@@ -75,9 +75,9 @@ FastGPT Marketplace 是插件分发渠道，用于集中展示和分发官方及
 使用 Claude Code、Codex 或其他 Agent 工具时，可直接复制下面的提示词：
 
 ```plaintext
-请根据以下 FastGPT 官方插件开发 Skill 开发插件：
+请根据以下 FastGPT 插件开发 Skill 开发插件：
 
-https://raw.githubusercontent.com/labring/fastgpt-official-plugins/refs/heads/main/.agents/skills/develop-fastgpt-plugin/SKILL.md
+https://raw.githubusercontent.com/labring/fastgpt-community-plugins/refs/heads/main/.agents/skills/develop-fastgpt-plugin/SKILL.md
 
 执行要求：
 
