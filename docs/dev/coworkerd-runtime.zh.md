@@ -16,7 +16,7 @@ Coworkerd 作为 FastGPT Plugin server 的全局主 runtime，通过 `PLUGIN_RUN
 
 缺任一必要配置会使 env validation 失败；默认不会静默回退 LocalPool。设置 `PLUGIN_RUNTIME_MODE=localPool` 时不会构造 Coworkerd driver，也不依赖 coworkerd 配置；设置 `PLUGIN_RUNTIME_MODE=coworkerd` 且 `COWORKERD_FALLBACK_TO_LOCAL_POOL=false` 时不会构造 LocalPool driver。
 
-每插件 runtime config 使用现有 `/plugin/runtime-config/get|set|reset` API，但 Coworkerd 配置要求 `{ tenantId, limits: { cpuMs, memoryMiB } }`，数据在 Mongo 中以 `coworkerd:<pluginId>` 独立命名，避免与 LocalPool 的 Pod 配置冲突。缺配置时默认 tenant 为 `system`；`tenantId` 遵循 Coworkerd `v0.7.0` 租户命名规则（1–63 位 `[a-z0-9-]`，不能以 `-` 开头或结尾，且不允许使用保留系统租户 `default`；已删除的租户 ID 在 `v0.7.0` 中永久保留不可复用）。显式变更 tenant 当前被拒绝，需先进行独立迁移；reset 同样不会隐式迁移已部署 worker。该 API 接受严格的 LocalPool / Coworkerd config union，由当前全局 primary 解析和写入，不能用 Coworkerd 对象更新 LocalPool（反之亦然）。
+每插件 runtime config 使用现有 `/plugin/runtime-config/get|set|reset` API，但 Coworkerd 配置要求 `{ tenantId, limits: { cpuMs, memoryMiB } }`，数据在 Mongo 中以 `coworkerd:<pluginId>` 独立命名，避免与 LocalPool 的 Pod 配置冲突。缺配置时默认 tenant 为 `system`；`tenantId` 遵循 Coworkerd `v0.7.2` 租户命名规则（1–63 位 `[a-z0-9-]`，不能以 `-` 开头或结尾，且不允许使用保留系统租户 `default`；已删除的租户 ID 在 `v0.7.x` 中永久保留不可复用）。显式变更 tenant 当前被拒绝，需先进行独立迁移；reset 同样不会隐式迁移已部署 worker。该 API 接受严格的 LocalPool / Coworkerd config union，由当前全局 primary 解析和写入，不能用 Coworkerd 对象更新 LocalPool（反之亦然）。
 
 ## 上传与部署流程
 
@@ -90,7 +90,7 @@ Ingress 与 API 调用中的错误经 `error-handler.ts` 转换为领域 `Regist
 - **404 + `ROUTE_NOT_FOUND` / `TENANT_NOT_FOUND` / `WORKER_NOT_FOUND` / `VERSION_NOT_FOUND`**：映射为 `plugin.runtime.plugin_not_found`。
 - **405 + METHOD_NOT_ALLOWED**：映射为 `plugin.runtime.event_not_supported`。
 - **500 + EXECUTION_FAILED**：映射为 `plugin.invoke.failed`（插件 handler 自身抛错），不计入集群熔断计数。
-- **502 / 504 / 503（含 `DEPLOYMENT_OUTCOME_UNKNOWN`、`STORAGE_UNAVAILABLE`、`TRIAL_UNAVAILABLE`、`MISS_LIMIT`、`CACHE_FULL`、`DELETION_INCOMPLETE`、`PROCESS_MEMORY_PRESSURE`、`NODE_CPU_SATURATED`、`OVERLOADED`、`RESULT_UNCERTAIN`、`DO_*` 等无租户配额码的 503）/ 网络不可达**：映射为 `plugin.runtime.cluster_unavailable`，属于集群级传输或存储故障，计入断路器失败统计。其中 `DEPLOYMENT_OUTCOME_UNKNOWN` 保留 `tenantId` 与 `attemptedRevision` 诊断信息且禁止自动重放；`PUT .../versions/{v}?activate=true` 遇到瞬时 `TRIAL_UNAVAILABLE`（`v0.7.0` 目录复查/新租户通知与 trial load 交错时可能发生一次且未写入状态）会自动重试 1 次。
+- **502 / 504 / 503（含 `DEPLOYMENT_OUTCOME_UNKNOWN`、`STORAGE_UNAVAILABLE`、`TRIAL_UNAVAILABLE`、`MISS_LIMIT`、`CACHE_FULL`、`DELETION_INCOMPLETE`、`PROCESS_MEMORY_PRESSURE`、`NODE_CPU_SATURATED`、`OVERLOADED`、`RESULT_UNCERTAIN`、`DO_*` 等无租户配额码的 503）/ 网络不可达**：映射为 `plugin.runtime.cluster_unavailable`，属于集群级传输或存储故障，计入断路器失败统计。其中 `DEPLOYMENT_OUTCOME_UNKNOWN` 保留 `tenantId` 与 `attemptedRevision` 诊断信息且禁止自动重放；`PUT .../versions/{v}?activate=true` 遇到瞬时 `TRIAL_UNAVAILABLE`（`v0.7.2` 在刚创建租户或刚 stage 后节点尚未安装修订时仍可能发生一次且未写入状态）会自动重试 1 次。
 
 ### 断路器与健康检查（Circuit Breaker & Health Checker）
 
@@ -115,13 +115,13 @@ Ingress 与 API 调用中的错误经 `error-handler.ts` 转换为领域 `Regist
 - **明确不回退的场景**：CPU 超限（`plugin.invoke.cpu_limit_exceeded`）、内存超限（`plugin.invoke.memory_limit_exceeded`）、调用超时（`plugin.invoke.timeout`）、插件业务异常（`plugin.invoke.failed`）、不支持的事件及流式响应已开始后的 mid-stream 异常，绝不回退到 LocalPool。
 - **状态可观测性**：`status()` 与 `globalStatus()` 在保留原有 Coworkerd 字段的基础上增量返回 `activeRuntime` 与 `fallback` 摘要（含粘性插件列表、临时回退计数与 LocalPool 指标）。
 
-## Coworkerd `v0.7.0` 集群要求与验证
+## Coworkerd `v0.7.2` 集群要求与验证
 
-本驱动已按绿地架构直接适配 **Coworkerd `v0.7.0`**（不再兼容 `v0.6.x` 的全局 `tenantsRevision` 轮询）：
+本驱动已按绿地架构直接适配 **Coworkerd `v0.7.2`**（Bucket Format 2，不再兼容 `v0.6.x` 的全局 `tenantsRevision` 轮询）：
 
-- **租户级部署传播确认**：所有发布型变更（`PUT .../versions/{v}?activate=true`、`PATCH .../workers/{w}`、`DELETE .../workers/{w}`、`DELETE .../versions/{v}`）均解析返回的 `change.{writer, sequence}`（完整保留 uint64 十进制字符串），通过 `GET /v1/tenants/{t}/deployment?writer=<writer>&sequence=<sequence>` 轮询直至 `complete === true && confirmed > 0 && unconfirmed === 0`；若服务端返回 `change: null`（无实质变更）则直接完成。
-- **租户生命周期与标识约束**：`POST /v1/tenants` 使用规范字段 `id`，遇到 `409 CONFLICT` 时通过 `GET /v1/tenants/{t}` 区分并发创建成功与 `v0.7.0` 永久保留的已删除租户 ID。
-- **集群初始化**：Coworkerd `v0.7.0` 移除了全局租户索引并切换了对象存储布局，需使用全新对象存储 Bucket 与全新节点数据目录初始化集群（不支持从 `v0.6.x` 就地升级）。
+- **租户级部署传播确认**：所有发布型变更（`PUT .../versions/{v}?activate=true`、`PATCH .../workers/{w}`、`DELETE .../workers/{w}`、`DELETE .../versions/{v}`）均解析返回的 `change.{writer, sequence}`（`v0.7.2` Bucket Format 2 为 10 位十进制计数器字符串 `1..9999999999`，原样透传），通过 `GET /v1/tenants/{t}/deployment?writer=<writer>&sequence=<sequence>` 轮询直至 `complete === true && confirmed > 0 && unconfirmed === 0`；若服务端返回 `change: null`（无实质变更）则直接完成。
+- **租户生命周期与标识约束**：`POST /v1/tenants` 使用规范字段 `id`，遇到 `409 CONFLICT` 时通过 `GET /v1/tenants/{t}` 区分并发创建成功与 `v0.7.x` 永久保留的已删除租户 ID；保留租户名仅 `default`。
+- **集群初始化与存储权限**：Coworkerd `v0.7.2` 升级为 **Bucket Format 2**，不支持从 `v0.6.x`、`v0.7.0` 或 `v0.7.1` 就地升级，必须使用全新对象存储 Bucket 与全新节点数据目录执行 `coworkerd-apiserver tool init`；节点对象存储权限需将 `alarm-wake/by-owner/*` 调整为 `alarm-wake/*`。管理面 `/v1/status` 新增可选字段 `storage.lastCounterError` 用于观测 10 位控制面计数器耗尽异常。
 - **反向调用 Outbound 策略**：Coworkerd 移除了节点静态 `egress.tenants`，改用租户级 **Outbound Worker** 策略（`POST /v1/tenants` / `PATCH /v1/tenants/{t}` 的 `outbound` 与 `egress.privateNetwork` 字段）。上线前由 cluster operator 部署平台侧 Outbound Policy Worker（参考上游 `examples/outbound-allowlist`），为策略 Worker 所在 tenant 授予 `egress.privateNetwork: true` 并仅放行精确的宿主网关主机名/端口与 TLS 信任，再将该策略 Worker 绑定到业务插件 tenant；不要全局放行 RFC1918 私网，也不要开放管理面端口。完成配置后设置 `COWORKERD_SMOKE_GATEWAY_HOST` 运行 opt-in `apps/server/src/routes/coworkerd-runtime.smoke.test.ts`，确认实际 Worker → gateway HTTP 请求成功，再重新验收。
 
 生产 driver 选择、schema、mode 优先级、config DTO、T9 上传构建/产物读取、JIT 补偿编译与可选的 `COWORKERD_FALLBACK_TO_LOCAL_POOL` 回退策略均已接入。默认关闭回退开关时，缺少 Worker 产物且 JIT 编译失败的旧插件不会静默回退到 LocalPool；开启 `COWORKERD_FALLBACK_TO_LOCAL_POOL=true` 后会自动按上述策略回退。新生命周期仍需真实 Mongo/S3/Coworkerd 联调，真实反向调用还需要完成 Egress 配置与联调。

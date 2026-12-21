@@ -252,9 +252,9 @@ describe('CoworkerdPluginRuntimeDriver', () => {
     expect(f.ingressFetch).not.toHaveBeenCalled();
   });
 
-  it('waits until per-tenant deployment reports complete with confirmed > 0 and preserves uint64 sequence digits', async () => {
+  it('waits until per-tenant deployment reports complete with confirmed > 0 and preserves format-2 sequence digits', async () => {
     let reads = 0;
-    const largeSequence = '9007199254740993';
+    const largeSequence = '9999999999';
     const f = fixture();
     const fallback = f.managementFetch.getMockImplementation()!;
     f.managementFetch.mockImplementation(async (url, init) => {

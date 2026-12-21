@@ -219,8 +219,8 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
         }
         let uploadAttempt = await this.api.uploadVersion({ tenantId: config.tenantId, workerId, versionId, bundle: bundle.bundle, activate: true });
         if (uploadAttempt[1]?.code === 'TRIAL_UNAVAILABLE' && !this.destroyed) {
-          // Coworkerd v0.7.0 can answer 503 TRIAL_UNAVAILABLE once when a periodic catalog recheck
-          // or fresh tenant-creation notice crosses trial load. Nothing was written; retry once.
+          // Coworkerd v0.7.2 can still answer 503 TRIAL_UNAVAILABLE once right after staging
+          // or tenant creation when a node has not installed the revision yet. Nothing was written; retry once.
           await delay(Math.min(this.deps.propagationPollMs ?? 250, 250), undefined, { signal: this.shutdownSignal.signal });
           if (this.destroyed) return this.closed();
           uploadAttempt = await this.api.uploadVersion({ tenantId: config.tenantId, workerId, versionId, bundle: bundle.bundle, activate: true });

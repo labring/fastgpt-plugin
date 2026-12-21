@@ -101,7 +101,7 @@ const require = createRequire(import.meta.url);
 
 const COWORKERD_TENANT_ID_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const COWORKERD_IDENTIFIER_REGEX = /^[a-z0-9][a-z0-9-]{0,62}$/;
-const RESERVED_TENANT_IDS = new Set(['default', 'routes', 'generation']);
+const RESERVED_TENANT_IDS = new Set(['default']);
 
 function validatePackageMetadata(options: Pick<WorkerPackageOptions, 'tenantId' | 'workerId' | 'versionId' | 'compatibilityDate'>): void {
   if (!COWORKERD_TENANT_ID_REGEX.test(options.tenantId) || RESERVED_TENANT_IDS.has(options.tenantId)) {

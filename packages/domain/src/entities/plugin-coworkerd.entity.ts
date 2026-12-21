@@ -7,7 +7,7 @@ export const CoworkerdWorkerLimitsSchema = z.object({
 export type CoworkerdWorkerLimitsType = z.infer<typeof CoworkerdWorkerLimitsSchema>;
 
 const COWORKERD_TENANT_ID_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const RESERVED_COWORKERD_TENANT_IDS = new Set(['default', 'routes', 'generation']);
+const RESERVED_COWORKERD_TENANT_IDS = new Set(['default']);
 
 export const CoworkerdPluginConfigSchema = z.object({
   tenantId: z

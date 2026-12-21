@@ -47,7 +47,8 @@ describe('CoworkerdConfigSchema', () => {
     expect(CoworkerdPluginConfigSchema.parse({ tenantId: 'project-1', limits: {} })).toEqual({ tenantId: 'project-1', limits: { cpuMs: 30_000, memoryMiB: 128 } });
     expect(CoworkerdPluginConfigSchema.parse({ tenantId: 'a', limits: {} }).tenantId).toBe('a');
     expect(CoworkerdPluginConfigSchema.parse({ tenantId: 'a'.repeat(63), limits: {} }).tenantId).toBe('a'.repeat(63));
-    for (const tenantId of ['default', 'routes', 'generation', 'project-', '-project', 'a'.repeat(64), '../x', '', 'Tenant']) {
+    expect(CoworkerdPluginConfigSchema.parse({ tenantId: 'routes', limits: {} }).tenantId).toBe('routes');
+    for (const tenantId of ['default', 'project-', '-project', 'a'.repeat(64), '../x', '', 'Tenant']) {
       expect(CoworkerdPluginConfigSchema.safeParse({ tenantId, limits: {} }).success).toBe(false);
     }
     expect(CoworkerdPluginConfigSchema.safeParse({ tenantId: 'system', limits: {}, invokeToken: 'secret' }).success).toBe(false);

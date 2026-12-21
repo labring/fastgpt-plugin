@@ -11,9 +11,10 @@ export type CoworkerdApiErrorResponse = {
 };
 
 /**
- * Coworkerd v0.7+ per-tenant publication receipt.
- * Both writer (16 lowercase hex chars) and sequence (positive uint64 decimal string)
- * must be preserved as strings and passed verbatim to GET /v1/tenants/{id}/deployment.
+ * Coworkerd v0.7.2+ per-tenant publication receipt.
+ * Both writer (16 lowercase hex chars) and sequence (positive 10-digit decimal counter string,
+ * 1..9999999999 in bucket format 2) must be preserved as strings and passed verbatim to
+ * GET /v1/tenants/{id}/deployment.
  */
 export type CoworkerdChangePosition = {
   writer: string;
@@ -41,6 +42,7 @@ export type CoworkerdStatusResponse = {
   storage?: {
     tenantsRevision?: string | null;
     credentialsRevision?: string | null;
+    lastCounterError?: string;
   };
   nodes?: {
     nodeId: string;

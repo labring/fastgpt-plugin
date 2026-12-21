@@ -12,7 +12,7 @@ describe('CoworkerdApiClient', () => {
       status: 200,
       headers: new Headers({ 'content-type': 'application/json' }),
       json: async () => ({
-        apiserver: { version: '0.7.0' },
+        apiserver: { version: '0.7.2' },
         caller: { scope: 'admin' },
         storage: { tenantsRevision: null, credentialsRevision: null }
       })
@@ -22,7 +22,7 @@ describe('CoworkerdApiClient', () => {
     const [status, err] = await client.getStatus();
 
     expect(err).toBeNull();
-    expect(status?.apiserver?.version).toBe('0.7.0');
+    expect(status?.apiserver?.version).toBe('0.7.2');
     expect(mockFetch).toHaveBeenCalledWith(
       'http://apiserver.local:8940/v1/status',
       expect.objectContaining({
@@ -342,7 +342,7 @@ describe('CoworkerdApiClient', () => {
     expect(err?.message).toBe('ECONNREFUSED');
   });
 
-  it('getDeploymentStatus queries per-tenant deployment endpoint preserving exact uint64 sequence', async () => {
+  it('getDeploymentStatus queries per-tenant deployment endpoint preserving exact format-2 sequence', async () => {
     const mockFetch = vi.fn<typeof fetch>().mockResolvedValue(
       Response.json({
         confirmed: 2,
@@ -356,7 +356,7 @@ describe('CoworkerdApiClient', () => {
     const client = new CoworkerdApiClient({ apiServerUrl, managementToken, fetch: mockFetch });
     const [status, err] = await client.getDeploymentStatus('system', {
       writer: '0123456789abcdef',
-      sequence: '9007199254740993'
+      sequence: '9999999999'
     });
 
     expect(err).toBeNull();
@@ -368,7 +368,7 @@ describe('CoworkerdApiClient', () => {
       unconfirmedNodes: []
     });
     expect(mockFetch).toHaveBeenCalledWith(
-      `${apiServerUrl}/v1/tenants/system/deployment?writer=0123456789abcdef&sequence=9007199254740993`,
+      `${apiServerUrl}/v1/tenants/system/deployment?writer=0123456789abcdef&sequence=9999999999`,
       expect.objectContaining({ method: 'GET', redirect: 'error' })
     );
   });
