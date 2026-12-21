@@ -129,7 +129,7 @@ export async function loadDebugSession({
 
     if (!isPackablePluginExport(tool)) {
       throw new Error(
-        'index.ts 的 default export 必须是 defineTool()/defineToolSet()/defineModeration() 返回的 factory-sdk 实例；若为旧版本 SDK 构建的产物，请升级 @fastgpt-plugin/sdk-factory 到 2.x'
+        'index.ts 的 default export 必须是 defineTool()/defineToolSet()/defineModeration() 返回的 factory-sdk 实例；若为旧版本 SDK 构建的产物，请升级 @fastgpt-plugin/sdk-factory 到 1.2.0+'
       );
     }
 
