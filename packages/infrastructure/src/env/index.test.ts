@@ -16,6 +16,7 @@ const resetEnv = () => {
   delete process.env.METRICS_EXPORT_TIMEOUT_MS;
   delete process.env.POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB;
   delete process.env.POOL_SERVICE_POD_ALLOW_NET;
+  delete process.env.POOL_SERVICE_POD_NODE_OPTIONS;
   delete process.env.POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD;
   delete process.env.POOL_SERVICE_POD_STARTUP_TIMEOUT;
   delete process.env.PLUGIN_REGISTER_CONCURRENCY;
@@ -202,6 +203,7 @@ describe('env AUTH_TOKEN', () => {
 
     expect(env.POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB).toBe(512);
     expect(env.POOL_SERVICE_POD_ALLOW_NET).toBe(false);
+    expect(env.POOL_SERVICE_POD_NODE_OPTIONS).toBeUndefined();
     expect(env.POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD).toBe(5_000);
     expect(env.POOL_SERVICE_POD_STARTUP_TIMEOUT).toBe(10_000);
   });
@@ -222,6 +224,25 @@ describe('env AUTH_TOKEN', () => {
     expect(() => env.POOL_SERVICE_POD_STARTUP_TIMEOUT).toThrow(
       'POOL_SERVICE_POD_STARTUP_TIMEOUT'
     );
+  });
+
+  it('trims POOL_SERVICE_POD_NODE_OPTIONS and ignores blank values', async () => {
+    process.env.POOL_SERVICE_POD_NODE_OPTIONS =
+      '  --no-network-family-autoselection --dns-result-order=ipv4first  ';
+
+    const { env } = await import('./index');
+
+    expect(env.POOL_SERVICE_POD_NODE_OPTIONS).toBe(
+      '--no-network-family-autoselection --dns-result-order=ipv4first'
+    );
+
+    vi.resetModules();
+    resetEnv();
+    process.env.POOL_SERVICE_POD_NODE_OPTIONS = '   ';
+
+    const { env: blankEnv } = await import('./index');
+
+    expect(blankEnv.POOL_SERVICE_POD_NODE_OPTIONS).toBeUndefined();
   });
 
   it('allows enabling local-pool network access explicitly', async () => {

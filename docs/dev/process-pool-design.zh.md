@@ -324,6 +324,7 @@ Pod 启动失败分为两类：
 | `idleTimeout` | `POOL_SERVICE_IDLE_TIMEOUT` | `60000` | Pod 空闲回收时间，单位 ms |
 | `maxRequestsPerPod` | `POOL_SERVICE_MAX_REQUESTS_PER_POD` | `100` | 单个 Pod 最大处理请求数，`0` 表示不按次数回收 |
 | `maxOldSpaceSizeMb` | `POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB` | `512` | 单个 Pod 进程的 V8 old space 上限，单位 MB |
+| `nodeOptions` | `POOL_SERVICE_POD_NODE_OPTIONS` | — | 可选，透传给单个 Pod 进程的 `NODE_OPTIONS` 字符串 |
 | `terminationGracePeriod` | `POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD` | `5000` | 从优雅关闭（`host.shutdown` + `SIGTERM`）到强制 `SIGKILL` 的总等待时间，单位 ms |
 | `startupTimeoutMs` | `POOL_SERVICE_POD_STARTUP_TIMEOUT` | `10000` | 等待 Pod 完成 `startup()` 并发出 `client.ready` 的超时时间，单位 ms |
 | `maxQueueSize` | `POOL_SERVICE_MAX_QUEUE_SIZE` | `500` | 单个 service 队列长度上限 |

@@ -234,6 +234,7 @@ Connection Gateway 的长连接协议、session、mailbox、owner lease 和资�
 | `POOL_SERVICE_MAX_REQUESTS_PER_POD` | 单个 Pod 最大处理请求数；超过后自动替换，用于降低长期运行导致的内存泄露风险。 |
 | `POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB` | 单个 Pod 进程的 V8 old space 上限，单位为 MB。 |
 | `POOL_SERVICE_POD_ALLOW_NET` | 是否向 Pod 添加 Node `--allow-net`。默认 `false`；生产 Docker 使用 Node 22 时保持关闭，仅在 Node 26+ 本地开发且插件需要直接联网时设为 `true`。该开关不提供运行时 SSRF 防护。 |
+| `POOL_SERVICE_POD_NODE_OPTIONS` | 可选，透传给每个 Pod 进程的 `NODE_OPTIONS` 字符串（默认留空，不继承宿主的 `NODE_OPTIONS`）。 |
 | `POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD` | 从 `SIGTERM` 到强制 `SIGKILL` 的等待时间，单位为毫秒。 |
 | `POOL_SERVICE_MAX_QUEUE_SIZE` | 单插件 service 请求队列最大容量；超过后拒绝新请求。 |
 | `POOL_SERVICE_QUEUE_TIMEOUT` | 请求在队列中等待可用 Pod 的最长时间，单位为毫秒。 |

@@ -324,6 +324,7 @@ Constraints:
 | `idleTimeout` | `POOL_SERVICE_IDLE_TIMEOUT` | `60000` | Pod idle recycle time in ms |
 | `maxRequestsPerPod` | `POOL_SERVICE_MAX_REQUESTS_PER_POD` | `100` | Maximum requests one Pod can process; `0` disables count-based recycling |
 | `maxOldSpaceSizeMb` | `POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB` | `512` | V8 old-space limit for one Pod process in MB |
+| `nodeOptions` | `POOL_SERVICE_POD_NODE_OPTIONS` | — | Optional `NODE_OPTIONS` string passed to one Pod process |
 | `terminationGracePeriod` | `POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD` | `5000` | Total grace period from graceful shutdown (`host.shutdown` + `SIGTERM`) to forced `SIGKILL` in ms |
 | `startupTimeoutMs` | `POOL_SERVICE_POD_STARTUP_TIMEOUT` | `10000` | Timeout waiting for a Pod to finish `startup()` and emit `client.ready`, in ms |
 | `maxQueueSize` | `POOL_SERVICE_MAX_QUEUE_SIZE` | `500` | Queue length limit for one service |
