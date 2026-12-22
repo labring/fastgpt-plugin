@@ -1,6 +1,9 @@
 import http from 'node:http';
 
-import { GatewayProtocolErrorCode } from '@fastgpt-plugin/connection-gateway-protocol';
+import {
+  GatewayProtocolErrorCode,
+  GatewayWsCloseCode
+} from '@fastgpt-plugin/connection-gateway-protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket as WsClient } from 'ws';
 
@@ -109,6 +112,7 @@ describe('WebSocketConnectionGatewayTransport (ws)', () => {
 
   it('rejects connections exceeding maxConnections and enforces slowConsumerBufferBytes', async () => {
     const onSlowConsumer = vi.fn();
+    const onClose = vi.fn();
     let serverConn: GatewayTransportConnection | null = null;
 
     const limiter = new ConnectionGatewayResourceLimiter({
@@ -128,6 +132,7 @@ describe('WebSocketConnectionGatewayTransport (ws)', () => {
           serverConn = conn;
         },
         onMessage: () => {},
+        onClose,
         onSlowConsumer
       }
     });
@@ -139,6 +144,9 @@ describe('WebSocketConnectionGatewayTransport (ws)', () => {
     await new Promise<void>((resolve, reject) => {
       ws1.once('open', () => resolve());
       ws1.once('error', reject);
+    });
+    await vi.waitFor(() => {
+      expect(serverConn).not.toBeNull();
     });
 
     // Second connection hits maxConnections = 1
@@ -160,7 +168,11 @@ describe('WebSocketConnectionGatewayTransport (ws)', () => {
       if (ws1.readyState === WsClient.CLOSED) return resolve();
       ws1.once('close', () => resolve());
     });
-    expect(limiter.getActiveConnections()).toBe(0);
+    // 客户端 close 事件可能早于服务端 TCP FIN/close 回调，等待服务端释放连接配额。
+    await vi.waitFor(() => {
+      expect(onClose).toHaveBeenCalledWith(serverConn, GatewayWsCloseCode.slowConsumer, expect.any(String));
+      expect(limiter.getActiveConnections()).toBe(0);
+    });
     expect(new GatewayLimitError(GatewayProtocolErrorCode.slowConsumer, 429, 'slow').httpStatus).toBe(
       429
     );

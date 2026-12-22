@@ -8,7 +8,7 @@ import {
   HmacGatewayConnectToken
 } from '@fastgpt-plugin/connection-gateway-protocol';
 import { serve } from '@hono/node-server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket as WsClient } from 'ws';
 
 import { InMemoryClusterState } from '@infrastructure/connection-gateway/memory-cluster-state';
@@ -47,7 +47,11 @@ async function startGatewayInstance(options: {
   });
 
   const app = createConnectionGatewayApp(deps);
-  const httpServer = serve({ fetch: app.fetch, port: httpPort, hostname: '127.0.0.1' });
+  const httpServer = await new Promise<ReturnType<typeof serve>>((resolve) => {
+    const server = serve({ fetch: app.fetch, port: httpPort, hostname: '127.0.0.1' }, () => {
+      resolve(server);
+    });
+  });
   const wsServer = http.createServer((_req, res) => {
     res.statusCode = 404;
     res.end();
@@ -157,8 +161,9 @@ describe('connection-gateway HTTP routes + cross-pod forwarding', () => {
     expect(status?.connected).toBe(true);
 
     await clientViaPodB.send('conn-cross-pod', { payload: { hello: 'via-pod-b' } });
-    await new Promise((r) => setTimeout(r, 20));
-    expect(receivedFrames).toEqual([{ hello: 'via-pod-b' }]);
+    await vi.waitFor(() => {
+      expect(receivedFrames).toEqual([{ hello: 'via-pod-b' }]);
+    });
 
     const chunks = [];
     for await (const chunk of clientViaPodB.stream('conn-cross-pod', {

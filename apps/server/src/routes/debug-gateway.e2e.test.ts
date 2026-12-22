@@ -6,7 +6,7 @@ import {
   type GatewayWsServerMessage
 } from '@fastgpt-plugin/connection-gateway-protocol';
 import { serve } from '@hono/node-server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PluginTypeEnum } from '@domain/entities/plugin.entity';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
@@ -79,7 +79,11 @@ async function startGatewayPod(options: {
   });
 
   const app = createConnectionGatewayApp(deps);
-  const httpServer = serve({ fetch: app.fetch, port: httpPort, hostname: '127.0.0.1' });
+  const httpServer = await new Promise<ReturnType<typeof serve>>((resolve) => {
+    const server = serve({ fetch: app.fetch, port: httpPort, hostname: '127.0.0.1' }, () => {
+      resolve(server);
+    });
+  });
   const wsServer = http.createServer((_req, res) => {
     res.statusCode = 404;
     res.end();
@@ -195,7 +199,11 @@ describe('Multi-pod Connection Gateway + plugin-server E2E', () => {
       })
     );
 
-    const serverHttp = serve({ fetch: serverApp.fetch, port: serverPort, hostname: '127.0.0.1' });
+    const serverHttp = await new Promise<ReturnType<typeof serve>>((resolve) => {
+      const server = serve({ fetch: serverApp.fetch, port: serverPort, hostname: '127.0.0.1' }, () => {
+        resolve(server);
+      });
+    });
     cleanups.push(() => new Promise<void>((resolve) => serverHttp.close(() => resolve())));
 
     // 1. Enable debug session & exchange connectionKey
@@ -385,8 +393,9 @@ describe('Multi-pod Connection Gateway + plugin-server E2E', () => {
       abortCtrl.abort();
     });
     expect(seenBeforeAbort).toHaveLength(1);
-    await new Promise((r) => setTimeout(r, 50));
-    expect(cancelledStreams).toContain('inv-cross-abort');
+    await vi.waitFor(() => {
+      expect(cancelledStreams).toContain('inv-cross-abort');
+    });
 
     // 6. Revoke closes CLI #1 on Pod A via Pod B and clears overlay metadata
     const ws1Closed = new Promise<void>((resolve) =>
