@@ -1,0 +1,168 @@
+import type { GatewayUplinkEvent } from '@fastgpt-plugin/connection-gateway-protocol';
+import { describe, expect, it } from 'vitest';
+
+import { InMemoryClusterState } from './memory-cluster-state';
+import { InMemoryConnectionGatewayMetrics } from './metrics';
+import { MockOutboundDriver } from './mock-outbound.driver';
+import { InMemoryOutboundEndpointStore } from './outbound-endpoint.store';
+import { OutboundPoolManager } from './outbound-pool';
+import { OutboundShardScheduler } from './outbound-scheduler';
+import { pickRendezvousOwner } from './rendezvous-hash';
+import { UplinkSinkRegistry } from './uplink-sink.registry';
+
+describe('OutboundShardScheduler & OutboundPoolManager', () => {
+  it('distributes endpoints deterministically and fails over with zero split-brain on node stop', async () => {
+    const clusterState = new InMemoryClusterState();
+    const endpointStore = new InMemoryOutboundEndpointStore();
+    const sharedDriver = new MockOutboundDriver();
+
+    const limits = {
+      maxConnections: 100,
+      maxInFlightPerConnection: 10,
+      maxFrameBytes: 64 * 1024,
+      slowConsumerBufferBytes: 1024 * 1024
+    };
+    const sinksA = new UplinkSinkRegistry();
+    const sinksB = new UplinkSinkRegistry();
+    const metricsA = new InMemoryConnectionGatewayMetrics('node-a', ['outbound'], limits);
+    const metricsB = new InMemoryConnectionGatewayMetrics('node-b', ['outbound'], limits);
+
+    const poolA = new OutboundPoolManager({ nodeId: 'node-a', uplinkSinks: sinksA, metrics: metricsA });
+    const poolB = new OutboundPoolManager({ nodeId: 'node-b', uplinkSinks: sinksB, metrics: metricsB });
+    poolA.registerDriver(sharedDriver);
+    poolB.registerDriver(sharedDriver);
+
+    await clusterState.upsertNodeHeartbeat(
+      { nodeId: 'node-a', podAddr: 'http://10.0.0.1:3010', roles: ['outbound'], startedAt: Date.now() },
+      15_000
+    );
+    await clusterState.upsertNodeHeartbeat(
+      { nodeId: 'node-b', podAddr: 'http://10.0.0.2:3010', roles: ['outbound'], startedAt: Date.now() },
+      15_000
+    );
+
+    const endpointIds = Array.from({ length: 12 }, (_, i) => `bot-${i}`);
+    for (const id of endpointIds) {
+      await endpointStore.upsert(id, {
+        namespace: 'im-feishu',
+        driver: 'mock',
+        enabled: true,
+        config: { appId: id }
+      });
+    }
+
+    const schedulerA = new OutboundShardScheduler({
+      nodeId: 'node-a',
+      clusterState,
+      endpointStore,
+      leaseTtlMs: 5_000,
+      reconcileIntervalMs: 60_000,
+      onAcquire: (r) => poolA.acquireEndpoint(r),
+      onUpdate: (r) => poolA.updateEndpoint(r),
+      onRelease: (id) => poolA.releaseEndpoint(id)
+    });
+    const schedulerB = new OutboundShardScheduler({
+      nodeId: 'node-b',
+      clusterState,
+      endpointStore,
+      leaseTtlMs: 5_000,
+      reconcileIntervalMs: 60_000,
+      onAcquire: (r) => poolB.acquireEndpoint(r),
+      onUpdate: (r) => poolB.updateEndpoint(r),
+      onRelease: (id) => poolB.releaseEndpoint(id)
+    });
+
+    await schedulerA.start();
+    await schedulerB.start();
+
+    const ownedA = schedulerA.getOwnedEndpointIds();
+    const ownedB = schedulerB.getOwnedEndpointIds();
+    expect(ownedA.length).toBeGreaterThan(0);
+    expect(ownedB.length).toBeGreaterThan(0);
+    expect(ownedA.length + ownedB.length).toBe(12);
+    expect(sharedDriver.getTotalActiveCount()).toBe(12);
+
+    // Every endpoint must have max concurrency === 1 (zero split-brain!)
+    for (const id of endpointIds) {
+      expect(sharedDriver.maxConcurrentByEndpoint.get(id)).toBe(1);
+    }
+
+    // Stop Node A cleanly → Node A closes connections + releases leases → Node B takes over all 12
+    await schedulerA.stop();
+    await clusterState.removeNode('node-a');
+    await schedulerB.reconcile();
+
+    expect(schedulerB.getOwnedEndpointIds()).toHaveLength(12);
+    expect(sharedDriver.getTotalActiveCount()).toBe(12);
+    for (const id of endpointIds) {
+      expect(sharedDriver.maxConcurrentByEndpoint.get(id)).toBe(1);
+    }
+
+    await schedulerB.stop();
+    await poolA.stop();
+    await poolB.stop();
+    expect(sharedDriver.getTotalActiveCount()).toBe(0);
+  });
+
+  it('acks platform frame ONLY after uplinkSink.deliver() succeeds (at-least-once)', async () => {
+    const delivered: GatewayUplinkEvent[] = [];
+    let shouldFail = true;
+
+    const sinks = new UplinkSinkRegistry();
+    sinks.register('im-wecom', {
+      type: 'test',
+      deliver: async (event) => {
+        if (shouldFail) {
+          throw new Error('downstream unavailable');
+        }
+        delivered.push(event);
+      }
+    });
+
+    const limits = {
+      maxConnections: 10,
+      maxInFlightPerConnection: 10,
+      maxFrameBytes: 64 * 1024,
+      slowConsumerBufferBytes: 1024 * 1024
+    };
+    const metrics = new InMemoryConnectionGatewayMetrics('node-a', ['outbound'], limits);
+    const driver = new MockOutboundDriver();
+    const pool = new OutboundPoolManager({
+      nodeId: 'node-a',
+      uplinkSinks: sinks,
+      metrics,
+      reconnectBaseDelayMs: 10
+    });
+    pool.registerDriver(driver);
+
+    await pool.acquireEndpoint({
+      endpointId: 'wecom-1',
+      namespace: 'im-wecom',
+      driver: 'mock',
+      version: 1,
+      enabled: true,
+      config: { secret: 'top-secret' },
+      updatedAt: Date.now()
+    });
+
+    const handle = driver.getActiveHandles('wecom-1')[0]!;
+    // Sink fails → frame is NOT ACKed!
+    const failedRes = await handle.emitFrame({ eventId: 'evt-1', payload: { text: 'hi' } });
+    expect(failedRes.acked).toBe(false);
+    expect(metrics.snapshot().outbound.failedDeliveries).toBe(1);
+
+    // Sink recovers → frame IS delivered and ACKed!
+    shouldFail = false;
+    const okRes = await handle.emitFrame({ eventId: 'evt-1', payload: { text: 'hi' } });
+    expect(okRes.acked).toBe(true);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]?.id).toBe('evt-1');
+
+    // Rendezvous hash determinism sanity check
+    expect(pickRendezvousOwner('bot-1', ['n1', 'n2', 'n3'])).toBe(
+      pickRendezvousOwner('bot-1', ['n3', 'n1', 'n2'])
+    );
+
+    await pool.stop();
+  });
+});

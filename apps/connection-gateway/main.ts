@@ -20,6 +20,7 @@ let deps: ReturnType<typeof makeConnectionGatewayDeps> | null = null;
 
 async function prepare(activeDeps: ReturnType<typeof makeConnectionGatewayDeps>) {
   configureProxy(gatewayEnv);
+  await activeDeps.startClusterHeartbeat();
 }
 
 async function closeServer(server: ServerType | null): Promise<void> {
@@ -48,12 +49,9 @@ function shutdown() {
     let exitCode = 0;
 
     try {
-      await deps?.websocketTransport.stop();
-      deps?.unregisterMetrics();
-      await deps?.mailbox.disconnect?.();
+      await deps?.stop();
       await closeServer(wsServer);
       await closeServer(httpServer);
-      await deps?.redisClient.disconnect();
       await destroyMetrics();
     } catch (error) {
       exitCode = 1;
@@ -91,24 +89,30 @@ async function main() {
       port: gatewayEnv.CONNECTION_GATEWAY_PORT
     },
     (info) => {
-      logger.info(`Connection Gateway HTTP server is listening at http://0.0.0.0:${info.port}`);
-    }
-  );
-
-  wsServer = serve(
-    {
-      fetch: () => new Response('Not Found', { status: 404 }),
-      port: gatewayEnv.CONNECTION_GATEWAY_WS_PORT
-    },
-    (info) => {
       logger.info(
-        `Connection Gateway WebSocket server is listening at ws://0.0.0.0:${info.port}${gatewayEnv.CONNECTION_GATEWAY_WS_PATH}`
+        `Connection Gateway HTTP server listening at http://0.0.0.0:${info.port} (nodeId=${deps?.nodeId}, podAddr=${deps?.podAddr}, roles=${deps?.roles.join(',')})`
       );
     }
   );
-  wsServer.on('upgrade', (request, socket, head) => {
-    deps?.websocketTransport.handleUpgrade(request, socket, head);
-  });
+
+  if (deps.websocketTransport) {
+    wsServer = serve(
+      {
+        fetch: () => new Response('Not Found', { status: 404 }),
+        port: gatewayEnv.CONNECTION_GATEWAY_WS_PORT
+      },
+      (info) => {
+        logger.info(
+          `Connection Gateway WebSocket server listening at ws://0.0.0.0:${info.port}${gatewayEnv.CONNECTION_GATEWAY_WS_PATH}`
+        );
+      }
+    );
+    wsServer.on('upgrade', (request, socket, head) => {
+      deps?.websocketTransport?.handleUpgrade(request, socket, head);
+    });
+  } else {
+    logger.info('Connection Gateway inbound WebSocket server disabled by CONNECTION_GATEWAY_ROLES');
+  }
 }
 
 if (import.meta.main) {

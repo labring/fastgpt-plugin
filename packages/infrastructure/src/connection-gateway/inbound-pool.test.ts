@@ -1,0 +1,251 @@
+import {
+  GATEWAY_WS_PROTOCOL,
+  GatewayProtocolErrorCode,
+  type GatewayUplinkEvent,
+  type GatewayWsServerMessage,
+  HmacGatewayConnectToken,
+  LEGACY_GATEWAY_WS_PROTOCOL
+} from '@fastgpt-plugin/connection-gateway-protocol';
+import { describe, expect, it, vi } from 'vitest';
+
+import type { GatewayTransportConnection } from './transports/transport';
+import { InboundPoolManager } from './inbound-pool';
+import { InMemoryClusterState } from './memory-cluster-state';
+import { InMemoryConnectionGatewayMetrics } from './metrics';
+import { ConnectionGatewayResourceLimiter } from './resource-limiter';
+import { UplinkSinkRegistry } from './uplink-sink.registry';
+
+function createFakeTransport(id = 't-1') {
+  const sent: GatewayWsServerMessage[] = [];
+  let closed = false;
+  let closeCode: number | undefined;
+  let closeReason: string | undefined;
+
+  const conn: GatewayTransportConnection = {
+    id,
+    remoteAddress: '127.0.0.1',
+    bufferedAmount: 0,
+    sendMessage: vi.fn(async (msg) => {
+      if (closed) throw new Error('closed');
+      sent.push(msg);
+    }),
+    sendRaw: vi.fn(async () => {}),
+    close: vi.fn((code, reason) => {
+      closed = true;
+      closeCode = code;
+      closeReason = reason;
+    })
+  };
+
+  return {
+    conn,
+    sent,
+    isClosed: () => closed,
+    closeCode: () => closeCode,
+    closeReason: () => closeReason
+  };
+}
+
+function makePool(onDeliver?: (event: GatewayUplinkEvent) => Promise<void>) {
+  const secret = 'test-secret-32-chars-minimum-value';
+  const tokenVerifier = new HmacGatewayConnectToken(secret);
+  const clusterState = new InMemoryClusterState();
+  const uplinkSinks = new UplinkSinkRegistry();
+  const events: GatewayUplinkEvent[] = [];
+
+  uplinkSinks.register('plugin-debug', {
+    type: 'test',
+    deliver: async (event) => {
+      events.push(event);
+      await onDeliver?.(event);
+    }
+  });
+
+  const limits = {
+    maxConnections: 100,
+    maxInFlightPerConnection: 2,
+    maxFrameBytes: 64 * 1024,
+    slowConsumerBufferBytes: 1024 * 1024
+  };
+  const limiter = new ConnectionGatewayResourceLimiter(limits);
+  const metrics = new InMemoryConnectionGatewayMetrics('node-a', ['inbound'], limits);
+
+  const pool = new InboundPoolManager({
+    nodeId: 'node-a',
+    podAddr: 'http://100.64.0.1:3010',
+    heartbeatIntervalMs: 5_000,
+    leaseTtlMs: 15_000,
+    tokenVerifier,
+    clusterState,
+    uplinkSinks,
+    limiter,
+    metrics
+  });
+
+  return { pool, tokenVerifier, clusterState, events, metrics, limiter };
+}
+
+describe('InboundPoolManager', () => {
+  it('authenticates gw.ws.v2, delivers uplink events with frame.ack, and streams chunks in memory', async () => {
+    const { pool, tokenVerifier, clusterState, events } = makePool();
+    const fake = createFakeTransport('t-1');
+    const now = Date.now();
+    const token = tokenVerifier.sign({
+      connId: 'conn-1',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'r1', token })
+      )
+    });
+
+    expect(fake.sent[0]).toMatchObject({
+      protocol: GATEWAY_WS_PROTOCOL,
+      type: 'authed',
+      connId: 'conn-1',
+      namespace: 'plugin-debug',
+      nodeId: 'node-a'
+    });
+    expect(events[0]?.kind).toBe('inbound.connected');
+    expect((await clusterState.getConnectionRoute('conn-1'))?.podAddr).toBe(
+      'http://100.64.0.1:3010'
+    );
+
+    // Unsolicited uplink frame with frameId gets frame.ack
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({
+          protocol: GATEWAY_WS_PROTOCOL,
+          type: 'frame',
+          frameId: 'f-1',
+          payload: { kind: 'opaque-meta', items: [1, 2] }
+        })
+      )
+    });
+    expect(events[1]?.kind).toBe('inbound.frame');
+    expect(fake.sent[1]).toMatchObject({ type: 'frame.ack', frameId: 'f-1', ok: true });
+
+    // Open in-memory stream and receive data + end without any Redis mailbox
+    const opened = await pool.openStream('conn-1', {
+      streamId: 's-1',
+      payload: { run: 'hello' }
+    });
+    expect(fake.sent[2]).toMatchObject({
+      type: 'stream.open',
+      streamId: 's-1',
+      payload: { run: 'hello' }
+    });
+
+    const collectPromise = (async () => {
+      const chunks = [];
+      for await (const chunk of opened.chunks) {
+        chunks.push(chunk);
+      }
+      return chunks;
+    })();
+
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({
+          protocol: GATEWAY_WS_PROTOCOL,
+          type: 'stream.data',
+          streamId: 's-1',
+          payload: { delta: 'a' }
+        })
+      )
+    });
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({
+          protocol: GATEWAY_WS_PROTOCOL,
+          type: 'stream.end',
+          streamId: 's-1'
+        })
+      )
+    });
+
+    expect(await collectPromise).toEqual([
+      { type: 'data', streamId: 's-1', payload: { delta: 'a' } },
+      { type: 'end', streamId: 's-1' }
+    ]);
+  });
+
+  it('rejects legacy connection-gateway.ws.v1 protocol with a clear upgrade error', async () => {
+    const { pool } = makePool();
+    const fake = createFakeTransport('t-legacy');
+
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({
+          protocol: LEGACY_GATEWAY_WS_PROTOCOL,
+          type: 'bind',
+          requestId: 'r-old',
+          token: 'old'
+        })
+      )
+    });
+
+    expect(fake.sent[0]).toMatchObject({
+      type: 'error',
+      requestId: 'r-old',
+      code: GatewayProtocolErrorCode.unsupportedProtocol
+    });
+    expect(fake.isClosed()).toBe(true);
+  });
+
+  it('sends stream.cancel on abort and cleans up routes + active streams on disconnect', async () => {
+    const { pool, tokenVerifier, clusterState, events, limiter } = makePool();
+    const fake = createFakeTransport('t-2');
+    const now = Date.now();
+    const token = tokenVerifier.sign({
+      connId: 'conn-2',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'r1', token })
+      )
+    });
+
+    const controller = new AbortController();
+    const opened = await pool.openStream('conn-2', {
+      streamId: 's-abort',
+      payload: { work: 1 },
+      cancelReason: 'user_cancelled',
+      signal: controller.signal
+    });
+
+    expect(limiter.getInFlightCount()).toBe(1);
+    controller.abort();
+
+    const chunks = [];
+    for await (const chunk of opened.chunks) {
+      chunks.push(chunk);
+    }
+    expect(chunks).toEqual([]);
+    expect(limiter.getInFlightCount()).toBe(0);
+    expect(fake.sent.at(-1)).toMatchObject({
+      type: 'stream.cancel',
+      streamId: 's-abort',
+      reason: 'user_cancelled'
+    });
+
+    await pool.handleDisconnect(fake.conn, 1000, 'bye');
+    expect(pool.hasLocalConnection('conn-2')).toBe(false);
+    expect(await clusterState.getConnectionRoute('conn-2')).toBeNull();
+    expect(events.at(-1)?.kind).toBe('inbound.disconnected');
+  });
+});
