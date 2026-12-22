@@ -234,6 +234,7 @@ Environment variables provide default runtime parameters and global limits:
 | `POOL_SERVICE_MAX_REQUESTS_PER_POD` | Maximum requests one Pod can process before replacement; this reduces memory leak risk from long-running processes. |
 | `POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB` | V8 old-space limit for one Pod process, in MB. |
 | `POOL_SERVICE_POD_ALLOW_NET` | Whether to add Node `--allow-net` to Pod processes. Defaults to `false`; keep it disabled for the Node 22 production Docker image, and enable it only for Node 26+ local development when a plugin needs direct network access. This is not runtime SSRF protection. |
+| `POOL_SERVICE_POD_NODE_OPTIONS` | Optional `NODE_OPTIONS` string passed to each Pod process (empty by default; host `NODE_OPTIONS` is not inherited). |
 | `POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD` | Time between `SIGTERM` and forced `SIGKILL`, in milliseconds. |
 | `POOL_SERVICE_MAX_QUEUE_SIZE` | Maximum request queue capacity for one plugin service. New requests are rejected after this limit. |
 | `POOL_SERVICE_QUEUE_TIMEOUT` | Maximum time a request can wait in queue for an available Pod, in milliseconds. |
@@ -248,7 +249,7 @@ Pod startup errors are recorded and classified. Consecutive non-timeout startup 
 
 ### Local Runtime Security Boundary
 
-The local-pool runtime starts each Pod with an explicit working directory, a minimal environment, isolated home and temporary directories, bounded V8 old space, and Node.js file-system permissions. IPC messages are schema-validated, and reverse host calls are authorized from plugin manifest permissions. Pod shutdown targets the whole POSIX process group and escalates from `SIGTERM` to `SIGKILL` after the configured grace period.
+The local-pool runtime starts each Pod with an explicit working directory, a minimal environment, isolated home and temporary directories, bounded V8 old space, and Node.js file-system permissions. IPC messages are schema-validated, and reverse host calls are authorized from plugin manifest permissions. Pod shutdown targets the whole POSIX process group and escalates from `SIGTERM` to `SIGKILL` after the configured grace period. `POOL_SERVICE_POD_NODE_OPTIONS` is an operator-trusted override forwarded directly to Pods as `NODE_OPTIONS` without flag validation (unset by default; host `NODE_OPTIONS` is not inherited). Because Node.js honors permission-relaxing flags in `NODE_OPTIONS` alongside `--permission`, only configure trusted runtime flags.
 
 In the production image, `/app` remains root-owned and read-only to the `fastgpt` user. Runtime cache files live under the writable `LOCAL_FILE_BASE_PATH`; the image default is `/runtime/cache/fastgpt-plugin`. Cache directories use mode `0700`, and cache files use mode `0600`.
 

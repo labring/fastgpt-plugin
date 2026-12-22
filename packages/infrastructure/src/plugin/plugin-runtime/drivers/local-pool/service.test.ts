@@ -1350,4 +1350,21 @@ describe('PluginService', () => {
       vi.useRealTimers();
     }
   });
+
+  it('forwards nodeOptions from service config to created pods', async () => {
+    const service = createService(
+      makeConfig({
+        minPods: 1,
+        maxPods: 1,
+        nodeOptions: '--no-network-family-autoselection --dns-result-order=ipv4first'
+      })
+    );
+
+    await service.initialize();
+
+    expect(podMock.pods).toHaveLength(1);
+    expect(podMock.pods[0].options.nodeOptions).toBe(
+      '--no-network-family-autoselection --dns-result-order=ipv4first'
+    );
+  });
 });

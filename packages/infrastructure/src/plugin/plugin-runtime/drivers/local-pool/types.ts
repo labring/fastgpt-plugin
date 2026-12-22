@@ -40,6 +40,7 @@ export const LocalPoolGlobalServiceConfigSchema = z
     idleTimeout: z.number().positive(),
     maxRequestsPerPod: z.number().nonnegative(),
     maxOldSpaceSizeMb: z.number().positive().optional(),
+    nodeOptions: z.string().optional(),
     terminationGracePeriod: z.number().nonnegative().optional(),
     startupTimeoutMs: z.number().positive().optional(),
     maxQueueSize: z.number().positive(),

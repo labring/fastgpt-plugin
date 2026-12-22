@@ -234,6 +234,7 @@ Connection Gateway 的长连接协议、session、mailbox、owner lease 和资�
 | `POOL_SERVICE_MAX_REQUESTS_PER_POD` | 单个 Pod 最大处理请求数；超过后自动替换，用于降低长期运行导致的内存泄露风险。 |
 | `POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB` | 单个 Pod 进程的 V8 old space 上限，单位为 MB。 |
 | `POOL_SERVICE_POD_ALLOW_NET` | 是否向 Pod 添加 Node `--allow-net`。默认 `false`；生产 Docker 使用 Node 22 时保持关闭，仅在 Node 26+ 本地开发且插件需要直接联网时设为 `true`。该开关不提供运行时 SSRF 防护。 |
+| `POOL_SERVICE_POD_NODE_OPTIONS` | 可选，透传给每个 Pod 进程的 `NODE_OPTIONS` 字符串（默认留空，不继承宿主的 `NODE_OPTIONS`）。 |
 | `POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD` | 从 `SIGTERM` 到强制 `SIGKILL` 的等待时间，单位为毫秒。 |
 | `POOL_SERVICE_MAX_QUEUE_SIZE` | 单插件 service 请求队列最大容量；超过后拒绝新请求。 |
 | `POOL_SERVICE_QUEUE_TIMEOUT` | 请求在队列中等待可用 Pod 的最长时间，单位为毫秒。 |
@@ -248,7 +249,7 @@ Pod 启动错误会被记录并分类。连续非超时启动失败达到阈值�
 
 ### 本地运行时安全边界
 
-local-pool 为每个 Pod 设置明确的工作目录、最小环境变量、独立 home/tmp 目录、V8 old space 上限和 Node.js 文件系统权限。IPC 消息经过 schema 校验，插件反向调用宿主能力时按 manifest 权限授权。Pod 关闭时会终止整个 POSIX 进程组，并在宽限期结束后从 `SIGTERM` 升级为 `SIGKILL`。
+local-pool 为每个 Pod 设置明确的工作目录、最小环境变量、独立 home/tmp 目录、V8 old space 上限和 Node.js 文件系统权限。IPC 消息经过 schema 校验，插件反向调用宿主能力时按 manifest 权限授权。Pod 关闭时会终止整个 POSIX 进程组，并在宽限期结束后从 `SIGTERM` 升级为 `SIGKILL`。`POOL_SERVICE_POD_NODE_OPTIONS` 属于运维信任级覆盖项，会在不做参数校验的情况下直接作为 `NODE_OPTIONS` 传给 Pod（默认留空，不继承宿主 `NODE_OPTIONS`）。由于 Node.js 在启用 `--permission` 时同样会生效 `NODE_OPTIONS` 中的权限放宽参数，请仅配置可信的运行时参数。
 
 生产镜像中的 `/app` 由 root 持有，`fastgpt` 用户只读访问。运行时 cache 写入独立的 `LOCAL_FILE_BASE_PATH`，镜像默认路径为 `/runtime/cache/fastgpt-plugin`。cache 目录权限为 `0700`，cache 文件权限为 `0600`。
 

@@ -483,6 +483,72 @@ describe('PluginPod', () => {
     }
   });
 
+  it('does not inherit parent NODE_OPTIONS when nodeOptions is not configured', async () => {
+    const previousNodeOptions = process.env.NODE_OPTIONS;
+    process.env.NODE_OPTIONS = '--dns-result-order=ipv4first';
+
+    try {
+      const pod = createPod();
+      await pod.start();
+
+      const result = await pod.invoke<
+        { mode: string },
+        {
+          nodeOptions?: string;
+        },
+        false
+      >({
+        eventName: 'run',
+        payload: {
+          mode: 'security-context'
+        },
+        returnStream: false,
+        options: { timeout: 1000 }
+      });
+
+      expect(result.nodeOptions).toBeUndefined();
+    } finally {
+      if (previousNodeOptions === undefined) {
+        delete process.env.NODE_OPTIONS;
+      } else {
+        process.env.NODE_OPTIONS = previousNodeOptions;
+      }
+    }
+  });
+
+  it('passes configured nodeOptions as NODE_OPTIONS to the child process', async () => {
+    const pod = createPod(
+      {},
+      {
+        nodeOptions: '  --no-network-family-autoselection --dns-result-order=ipv4first  '
+      }
+    );
+    await pod.start();
+
+    const result = await pod.invoke<
+      { mode: string },
+      {
+        nodeOptions?: string;
+        autoSelectFamily?: boolean;
+        dnsResultOrder?: string;
+      },
+      false
+    >({
+      eventName: 'run',
+      payload: {
+        mode: 'security-context'
+      },
+      returnStream: false,
+      options: { timeout: 1000 }
+    });
+
+    expect(result.nodeOptions).toBe(
+      '--no-network-family-autoselection --dns-result-order=ipv4first'
+    );
+    expect(result.autoSelectFamily).toBe(false);
+    expect(result.dnsResultOrder).toBe('ipv4first');
+  });
+
   it('denies chatCompletion when model:invoke permission is missing', async () => {
     const chatCompletion = vi.fn();
     const pod = createPodWithInvokeSession(
