@@ -19,12 +19,6 @@ export type RuntimeFailureKind =
   | 'tenant_required'
   | 'unknown';
 
-export type RuntimeFallbackReason =
-  | 'artifact_build_failed'
-  | 'trial_load_failed'
-  | 'circuit_breaker_open'
-  | 'cluster_unavailable';
-
 export type RuntimeMetricAttributes = {
   pluginId?: string;
   pluginVersion?: string;
@@ -50,13 +44,5 @@ export type RuntimeMetricsRecorder = {
   recordPodCrash(attributes: RuntimeMetricAttributes): void;
   recordPodStartup(
     attributes: RuntimeMetricAttributes & { outcome: 'success' | 'failure' | 'timeout' }
-  ): void;
-  recordFallback(
-    attributes: RuntimeMetricAttributes & {
-      targetRuntimeMode: RuntimeMode;
-      reason: RuntimeFallbackReason;
-      phase: 'register' | 'invoke';
-      sticky: boolean;
-    }
   ): void;
 };

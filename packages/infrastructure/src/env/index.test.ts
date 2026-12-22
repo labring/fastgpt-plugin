@@ -29,7 +29,6 @@ const resetEnv = () => {
   delete process.env.COWORKERD_COMPATIBILITY_DATE;
   delete process.env.COWORKERD_DEFAULT_CPU_MS;
   delete process.env.COWORKERD_DEFAULT_MEMORY_MIB;
-  delete process.env.COWORKERD_FALLBACK_TO_LOCAL_POOL;
 };
 
 describe('env AUTH_TOKEN', () => {
@@ -202,19 +201,6 @@ describe('env AUTH_TOKEN', () => {
     expect(serverEnv.COWORKERD_COMPATIBILITY_DATE).toBe('2026-11-29');
     expect(serverEnv.COWORKERD_DEFAULT_CPU_MS).toBe(30_000);
     expect(serverEnv.COWORKERD_DEFAULT_MEMORY_MIB).toBe(128);
-    expect(serverEnv.COWORKERD_FALLBACK_TO_LOCAL_POOL).toBe(false);
-  });
-
-  it('enables Coworkerd fallback to localPool when explicitly configured', async () => {
-    process.env.PLUGIN_RUNTIME_MODE = 'coworkerd';
-    process.env.COWORKERD_API_SERVER_URL = 'https://coworkerd.internal/v1';
-    process.env.COWORKERD_INGRESS_URL = 'https://workers.internal';
-    process.env.COWORKERD_MANAGEMENT_TOKEN = 'management-test';
-    process.env.INTERNAL_PLUGIN_INVOKE_GATEWAY_URL = 'https://plugin.internal/internal/plugin-invoke/v1';
-    process.env.INTERNAL_PLUGIN_INVOKE_SECRET = 'test-only-secret-with-at-least-32-characters';
-    process.env.COWORKERD_FALLBACK_TO_LOCAL_POOL = 'true';
-    const { serverEnv } = await import('./index');
-    expect(serverEnv.COWORKERD_FALLBACK_TO_LOCAL_POOL).toBe(true);
   });
 
   it('keeps internal invocation disabled by default', async () => {

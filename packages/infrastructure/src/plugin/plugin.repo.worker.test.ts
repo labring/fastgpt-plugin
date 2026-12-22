@@ -24,7 +24,6 @@ function fixture(
     artifact?: Buffer;
     buildFailure?: boolean;
     incomplete?: boolean;
-    allowArtifactBuildFallback?: boolean;
   } = {}
 ) {
   const objects = new Map<string, Buffer>();
@@ -68,7 +67,6 @@ function fixture(
   };
   const deps = {
     artifactBuilder,
-    allowArtifactBuildFallback: options.allowArtifactBuildFallback,
     mongoClient: {
       getModel: (name: string) =>
         name === 'plugin' ? model : name === 'pluginInstallation' ? installation : { deleteMany: vi.fn() }
@@ -92,16 +90,6 @@ describe('Worker artifact upload lifecycle', () => {
     expect(f.storage.save).not.toHaveBeenCalled();
     expect(f.installation.updateOne).not.toHaveBeenCalled();
     expect(f.model.create).not.toHaveBeenCalled();
-  });
-
-  it('preserves raw index.js without writing worker artifact when allowArtifactBuildFallback is enabled', async () => {
-    const f = fixture({ buildFailure: true, allowArtifactBuildFallback: true });
-    const [res, err] = await create(f);
-    expect(err).toBeNull();
-    expect(res).toEqual({ runtimeRegistrationRequired: false });
-    expect(f.objects.has(f.key)).toBe(false);
-    expect(f.objects.has(`${id.pluginId}/${id.version}/${id.etag}/index.js`)).toBe(true);
-    expect(f.installation.updateOne).toHaveBeenCalled();
   });
 
   it('saves the derived artifact before pending is visible and reads it after repository restart', async () => {

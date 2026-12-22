@@ -140,6 +140,12 @@ describe('buildWorkerBundle', () => {
     await expect(buildWorkerBundle(options)).rejects.toThrow(/Worker build does not support/);
   });
 
+  it('allows cloudflare:sockets as an external workerd runtime builtin', async () => {
+    const options = await fixture(`import { connect } from 'cloudflare:sockets'; export default { connect };`);
+    const code = await compileWorker(options);
+    expect(code).toContain('cloudflare:sockets');
+  });
+
   it('rejects unsupported builtins in transitive dependencies', async () => {
     const options = await fixture(`import api from './dependency'; export default api;`);
     await writeFile(options.entry.replace('index.ts', 'dependency.ts'), `import fs from 'node:fs'; export default fs;`);

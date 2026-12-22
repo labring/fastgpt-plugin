@@ -152,7 +152,6 @@ const ServerEnvShape = {
   COWORKERD_COMPATIBILITY_DATE: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default('2026-11-29'),
   COWORKERD_DEFAULT_CPU_MS: PositiveIntSchema.default(30_000),
   COWORKERD_DEFAULT_MEMORY_MIB: PositiveIntSchema.default(128),
-  COWORKERD_FALLBACK_TO_LOCAL_POOL: BoolStringSchema.default(false),
 
   // Connection Gateway client 配置
   CONNECTION_GATEWAY_BASE_URL: z.url().optional(),
@@ -312,7 +311,6 @@ export type ServerEnv = {
   COWORKERD_COMPATIBILITY_DATE: string;
   COWORKERD_DEFAULT_CPU_MS: number;
   COWORKERD_DEFAULT_MEMORY_MIB: number;
-  COWORKERD_FALLBACK_TO_LOCAL_POOL: boolean;
   CONNECTION_GATEWAY_BASE_URL?: string;
   CONNECTION_GATEWAY_PUBLIC_URL: string;
   CONNECTION_GATEWAY_AUTH_TOKEN?: string;

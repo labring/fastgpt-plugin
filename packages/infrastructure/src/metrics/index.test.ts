@@ -276,8 +276,7 @@ describe('metrics facade', () => {
       recordInvocationCompleted: vi.fn(),
       recordInvocationFailed: vi.fn(),
       recordPodCrash: vi.fn(),
-      recordPodStartup: vi.fn(),
-      recordFallback: vi.fn()
+      recordPodStartup: vi.fn()
     };
 
     const restore = metrics.__setRuntimeMetricsRecorderForTest(testRecorder);

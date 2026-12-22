@@ -11,10 +11,9 @@ Coworkerd 作为 FastGPT Plugin server 的全局主 runtime，通过 `PLUGIN_RUN
 - `COWORKERD_MANAGEMENT_TOKEN`（只在 FastGPT server）
 - `COWORKERD_COMPATIBILITY_DATE`（默认 `2026-11-29`）
 - `COWORKERD_DEFAULT_CPU_MS`（默认 `30000`） / `COWORKERD_DEFAULT_MEMORY_MIB`（默认 `128`）
-- `COWORKERD_FALLBACK_TO_LOCAL_POOL`（可选，默认 `false`；设为 `true` 时启用 Coworkerd → LocalPool 兼容回退）
 - `INTERNAL_PLUGIN_INVOKE_GATEWAY_URL` / `INTERNAL_PLUGIN_INVOKE_SECRET`
 
-缺任一必要配置会使 env validation 失败；默认不会静默回退 LocalPool。设置 `PLUGIN_RUNTIME_MODE=localPool` 时不会构造 Coworkerd driver，也不依赖 coworkerd 配置；设置 `PLUGIN_RUNTIME_MODE=coworkerd` 且 `COWORKERD_FALLBACK_TO_LOCAL_POOL=false` 时不会构造 LocalPool driver。
+缺任一必要配置会使 env validation 失败。`localPool` 与 `coworkerd` 为严格互斥的全局二选一模式，不提供回退策略：设置 `PLUGIN_RUNTIME_MODE=localPool` 时不会构造 Coworkerd driver，也不依赖 coworkerd 配置；设置 `PLUGIN_RUNTIME_MODE=coworkerd` 时不会构造 LocalPool driver，任何不兼容或集群不可用错误均 fail-closed 直接报错。
 
 每插件 runtime config 使用现有 `/plugin/runtime-config/get|set|reset` API，但 Coworkerd 配置要求 `{ tenantId, limits: { cpuMs, memoryMiB } }`，数据在 Mongo 中以 `coworkerd:<pluginId>` 独立命名，避免与 LocalPool 的 Pod 配置冲突。缺配置时默认 tenant 为 `system`；`tenantId` 遵循 Coworkerd `v0.7.2` 租户命名规则（1–63 位 `[a-z0-9-]`，不能以 `-` 开头或结尾，且不允许使用保留系统租户 `default`；已删除的租户 ID 在 `v0.7.x` 中永久保留不可复用）。显式变更 tenant 当前被拒绝，需先进行独立迁移；reset 同样不会隐式迁移已部署 worker。该 API 接受严格的 LocalPool / Coworkerd config union，由当前全局 primary 解析和写入，不能用 Coworkerd 对象更新 LocalPool（反之亦然）。
 
@@ -23,12 +22,12 @@ Coworkerd 作为 FastGPT Plugin server 的全局主 runtime，通过 `PLUGIN_RUN
 与 LocalPool 一致，Coworkerd 按插件来源（`source`）实施分级隔离，并在进入 Worker 前剥离控制面敏感字段：
 
 - **`source === 'system'`（或未指定）**：部署并运行在基础共享租户（`config.tenantId`，默认 `system`）。
-- **非 `system` 来源**：强制按 `teamId` 映射到独立的 Coworkerd 租户（安全小写标识映射为 `team-<teamId>`，含大写/特殊字符或超长标识映射为碰撞无关的 `teamx-<sha256前32位>`，绝不与 `system` 或 `default` 冲突）；按需懒部署独立物理 Worker 并签发绑定到该租户的反向调用令牌。若未提供有效 `teamId`，直接 fail-closed 返回 `plugin.runtime.tenant_required`（HTTP 400），不回退共享池、不计入断路器、也不触发 LocalPool 回退。卸载插件时自动清理基础租户及所有已派生的 `team-*` / `teamx-*` 租户部署。
+- **非 `system` 来源**：强制按 `teamId` 映射到独立的 Coworkerd 租户（安全小写标识映射为 `team-<teamId>`，含大写/特殊字符或超长标识映射为碰撞无关的 `teamx-<sha256前32位>`，绝不与 `system` 或 `default` 冲突）；按需懒部署独立物理 Worker 并签发绑定到该租户的反向调用令牌。若未提供有效 `teamId`，直接 fail-closed 返回 `plugin.runtime.tenant_required`（HTTP 400），不回退共享池、不计入断路器。卸载插件时自动清理基础租户及所有已派生的 `team-*` / `teamx-*` 租户部署。
 - **`systemVar` 脱敏**：`ingress-invoker` 与 Worker `runtime-shim` 均通过 `toPluginRuntimeSystemVar` 剥离 `invokeToken` 与 `teamId`，防止敏感控制面字段进入插件业务代码。
 
 ### 生命周期钩子（`startup` / `shutdown`）
 
-- **`startup()` 与 `ctx.appState`**：`defineTool` / `defineToolSet` 声明的 `startup()` 不会在模块顶层（含 Coworkerd Trial Load）执行，而是在每个热 V8 Isolate 首次收到 `fetch()` 请求时懒执行一次（带并发 singleflight 去重），结果作为只读 `ctx.appState` 供该 Isolate 内的后续请求与所有子工具复用。若 `startup()` 抛出异常，Worker 立即返回 HTTP 500（`PLUGIN_STARTUP_FAILED`），映射为 `plugin.invoke.failed`（不计入断路器、不触发回退），且清理失败状态以允许后续请求重试。
+- **`startup()` 与 `ctx.appState`**：`defineTool` / `defineToolSet` 声明的 `startup()` 不会在模块顶层（含 Coworkerd Trial Load）执行，而是在每个热 V8 Isolate 首次收到 `fetch()` 请求时懒执行一次（带并发 singleflight 去重），结果作为只读 `ctx.appState` 供该 Isolate 内的后续请求与所有子工具复用。若 `startup()` 抛出异常，Worker 立即返回 HTTP 500（`PLUGIN_STARTUP_FAILED`），映射为 `plugin.invoke.failed`（不计入断路器），且清理失败状态以允许后续请求重试。
 - **`shutdown(appState)` 边界**：SDK 接受并保存 `shutdown(appState)` 钩子（在 `localPool` 和 CLI `debug` 退出时正常触发）；但 Coworkerd / `workerd` 无服务器 Isolate 被回收时不会向 Worker 下发 `SIGTERM` 或回收前回调，因此 Coworkerd 模式下**不保证** `shutdown(appState)` 执行，插件不应依赖其完成关键持久化清理。
 
 ## 上传与部署流程
@@ -41,8 +40,8 @@ Coworkerd 作为 FastGPT Plugin server 的全局主 runtime，通过 `PLUGIN_RUN
 
 1. **upload：判断运行时并构建。** 由服务端选定的全局主运行时决定是否执行 Worker 构建；仅 `PLUGIN_RUNTIME_MODE=coworkerd` 执行。解包 `.pkg` 后，以其中的 `index.js` 为入口重打包，打包依赖、替换 SDK 并注入 Shim；启用 `compatibilityFlags: ['nodejs_compat']`，将 `workerd` 支持的 `node:*` 内置模块保留为 external 导入，同时拒绝宿主机/逃逸类 Node 内置模块（如 `node:child_process`、`node:fs`、`node:vm`、`node:worker_threads`）、`.node` 原生扩展和残留外部导入。LocalPool 等其他模式沿用原上传流程，不要求通过 Worker 构建校验。
 2. **构建成功：保存 pending 产物。** 将 Worker 代码和必要元数据保存到 Plugin Server 的私有文件存储，与原插件文件、pending 记录关联。这里的“上传产物”是保存到 Plugin Server 的存储，此时不调用 Coworkerd 部署 API。
-3. **构建失败：该插件 upload 失败（默认）。** 返回明确的构建原因，清理本次临时文件和不再被引用的产物，不留下可确认的成功 pending 安装。现有批量上传支持部分成功：失败项进入 `failed`，其他成功项仍可返回。仅当显式开启 `COWORKERD_FALLBACK_TO_LOCAL_POOL=true` 时，才保留原始 `index.js` 完成上传，并在注册/调用时回退到 LocalPool。
-4. **confirm → register：部署已有产物。** 读取已保存的 Worker 代码，根据实际 tenant、worker/version 标识和路由组装 Coworkerd v2 tar，发送给 Coworkerd 执行 Trial Load 和激活；此时通常不再重新编译插件。注册失败按现有确认回滚流程处理，向 confirm 返回部署错误；默认不自动回退 LocalPool（除非显式开启 `COWORKERD_FALLBACK_TO_LOCAL_POOL=true`）。
+3. **构建失败：该插件 upload 失败。** 返回明确的构建原因，清理本次临时文件和不再被引用的产物，不留下可确认的成功 pending 安装。现有批量上传支持部分成功：失败项进入 `failed`，其他成功项仍可返回。
+4. **confirm → register：部署已有产物。** 读取已保存的 Worker 代码，根据实际 tenant、worker/version 标识和路由组装 Coworkerd v2 tar，发送给 Coworkerd 执行 Trial Load 和激活；此时通常不再重新编译插件。注册失败按现有确认回滚流程处理，向 confirm 返回部署错误。
 5. **JIT 补偿编译与存量平滑迁移。** 对于从 LocalPool 历史环境切换至 Coworkerd 的存量插件，由于其历史上传未生成 `worker/artifact.json`，在 `getWorkerArtifact` 时若发现缺少 Worker 产物但存有原始 `index.js`，且服务端当前启用了 Coworkerd `artifactBuilder`，PluginRepo 会自动基于存储中的 `index.js` 执行一次 JIT 补偿编译并回写持久化到存储中。若存量插件包含非 Web 标准 Node 依赖导致构建失败，服务端启动时的 active 预热注册将记录警告并跳过该插件，不阻断整个服务启动；后续实际调用该插件时由运行时透传结构化错误。
 6. **未 confirm：过期清理。** pending 过期后，原插件文件与派生 Worker 产物一起纳入清理；清理必须保留仍被其他有效安装引用的共享文件，不能仅因一个 source 未确认就删除公共产物。
 
@@ -99,7 +98,7 @@ Ingress 与 API 调用中的错误经 `error-handler.ts` 转换为领域 `Regist
 
 - **503 + CPU_LIMIT_EXCEEDED**：映射为 `plugin.invoke.cpu_limit_exceeded`（HTTP 504，超时超限），禁止重试，不计入集群熔断计数。
 - **503 + MEMORY_LIMIT_EXCEEDED**：映射为 `plugin.invoke.memory_limit_exceeded`（HTTP 503，内存超限），禁止重试，不计入集群熔断计数。
-- **422 / 503 + LOAD_FAILED**：当 `category` 为 `package-unavailable` 时属于对象存储瞬时不可用，映射为 `plugin.runtime.cluster_unavailable`（不触发粘性回退，计入断路器）；其他类别（如 `evaluation`、`limit`）映射为 `plugin.runtime.trial_load_failed`（试加载语法/链接或启动限额失败）。
+- **422 / 503 + LOAD_FAILED**：当 `category` 为 `package-unavailable` 时属于对象存储瞬时不可用，映射为 `plugin.runtime.cluster_unavailable`（计入断路器）；其他类别（如 `evaluation`、`limit`）映射为 `plugin.runtime.trial_load_failed`（试加载语法/链接或启动限额失败）。
 - **404 + `ROUTE_NOT_FOUND` / `TENANT_NOT_FOUND` / `WORKER_NOT_FOUND` / `VERSION_NOT_FOUND`**：映射为 `plugin.runtime.plugin_not_found`。
 - **405 + METHOD_NOT_ALLOWED**：映射为 `plugin.runtime.event_not_supported`。
 - **500 + EXECUTION_FAILED**：映射为 `plugin.invoke.failed`（插件 handler 自身抛错），不计入集群熔断计数。
@@ -116,17 +115,6 @@ Ingress 与 API 调用中的错误经 `error-handler.ts` 转换为领域 `Regist
 - 调用开始：增加 `fastgpt.plugin.runtime.invocations.started` 计数（`runtime.mode: coworkerd`）。
 - 调用完成：直方图 `fastgpt.plugin.runtime.invocation.duration` 记录耗时毫秒数（普通与流式均记录完整耗时）。
 - 调用失败：增加 `fastgpt.plugin.runtime.invocations.failed` 计数，并附带明确的 `failure.kind` 属性（如 `cpu_limit_exceeded`、`memory_limit_exceeded`、`trial_load_failed`、`circuit_breaker_open` 等）。
-- 兼容回退：增加 `fastgpt.plugin.runtime.fallbacks` 计数，附带 `fallback.target_runtime`、`fallback.reason`（`artifact_build_failed | trial_load_failed | circuit_breaker_open | cluster_unavailable`）、`fallback.phase`（`register | invoke`）与 `fallback.sticky`。
-
-## LocalPool 兼容回退策略（`COWORKERD_FALLBACK_TO_LOCAL_POOL`）
-
-为便于验证存量及私有化插件在 Coworkerd 中的兼容性，支持通过环境变量 `COWORKERD_FALLBACK_TO_LOCAL_POOL=true`（默认 `false`）开启 Coworkerd → LocalPool 自动回退。开启后 `apps/server/src/deps.ts` 会使用 `CoworkerdFallbackRuntimeDriver` 包装 Coworkerd 与 LocalPool，并向 `PluginRepo` 传入 `allowArtifactBuildFallback: true`：
-
-- **上传阶段**：当工具插件在 Worker 打包阶段因静态不兼容（`plugin.runtime.artifact_build_failed`，如引用 `node:fs`、`node:child_process` 等）构建失败时，记录 `warn` 日志并跳过 `worker/artifact.json`，保留原始 `index.js` 完成上传与安装；关闭开关时保持原严格失败语义。
-- **静态不兼容（Sticky 内存回退）**：在 `register` 或 `invoke` 遇到 `plugin.runtime.artifact_build_failed` 或 `plugin.runtime.trial_load_failed`（HTTP 422 / `LOAD_FAILED`）时，将该不可变插件标识（`pluginId@version@etag`）记入进程内存粘性回退表，首次进入记 `warn`、后续命中记 `debug`，自动在 LocalPool 中按需注册（带并发 singleflight 保护）并执行；`unregister` 或服务重启后状态自动清空，重新验证兼容性。
-- **集群不可用（Transient 单次临时回退）**：遇到断路器熔断（`circuit_breaker_open`）或集群网络/网关故障（502 / 网关 504 / 无配额码 503 / 传播超时）时，仅对本次请求临时回退到 LocalPool，不写入粘性表；待 Coworkerd 集群恢复或断路器关闭后，后续请求自动切回 Coworkerd（由 `CoworkerdPluginRuntimeDriver.invoke()` 按需自动注册部署）。
-- **明确不回退的场景**：CPU 超限（`plugin.invoke.cpu_limit_exceeded`）、内存超限（`plugin.invoke.memory_limit_exceeded`）、调用超时（`plugin.invoke.timeout`）、插件业务异常（`plugin.invoke.failed`）、不支持的事件及流式响应已开始后的 mid-stream 异常，绝不回退到 LocalPool。
-- **状态可观测性**：`status()` 与 `globalStatus()` 在保留原有 Coworkerd 字段的基础上增量返回 `activeRuntime` 与 `fallback` 摘要（含粘性插件列表、临时回退计数与 LocalPool 指标）。
 
 ## Coworkerd `v0.7.2` 集群要求与验证
 
@@ -137,4 +125,4 @@ Ingress 与 API 调用中的错误经 `error-handler.ts` 转换为领域 `Regist
 - **集群初始化与存储权限**：Coworkerd `v0.7.2` 升级为 **Bucket Format 2**，不支持从 `v0.6.x`、`v0.7.0` 或 `v0.7.1` 就地升级，必须使用全新对象存储 Bucket 与全新节点数据目录执行 `coworkerd-apiserver tool init`；节点对象存储权限需将 `alarm-wake/by-owner/*` 调整为 `alarm-wake/*`。管理面 `/v1/status` 新增可选字段 `storage.lastCounterError` 用于观测 10 位控制面计数器耗尽异常。
 - **反向调用 Outbound 策略**：Coworkerd 移除了节点静态 `egress.tenants`，改用租户级 **Outbound Worker** 策略（`POST /v1/tenants` / `PATCH /v1/tenants/{t}` 的 `outbound` 与 `egress.privateNetwork` 字段）。上线前由 cluster operator 部署平台侧 Outbound Policy Worker（参考上游 `examples/outbound-allowlist`），为策略 Worker 所在 tenant 授予 `egress.privateNetwork: true` 并仅放行精确的宿主网关主机名/端口与 TLS 信任，再将该策略 Worker 绑定到业务插件 tenant；不要全局放行 RFC1918 私网，也不要开放管理面端口。完成配置后设置 `COWORKERD_SMOKE_GATEWAY_HOST` 运行 opt-in `apps/server/src/routes/coworkerd-runtime.smoke.test.ts`，确认实际 Worker → gateway HTTP 请求成功，再重新验收。
 
-生产 driver 选择、schema、mode 优先级、config DTO、T9 上传构建/产物读取、JIT 补偿编译与可选的 `COWORKERD_FALLBACK_TO_LOCAL_POOL` 回退策略均已接入。默认关闭回退开关时，缺少 Worker 产物且 JIT 编译失败的旧插件不会静默回退到 LocalPool；开启 `COWORKERD_FALLBACK_TO_LOCAL_POOL=true` 后会自动按上述策略回退。新生命周期仍需真实 Mongo/S3/Coworkerd 联调，真实反向调用还需要完成 Egress 配置与联调。
+生产 driver 选择、schema、mode 优先级、config DTO、T9 上传构建/产物读取与 JIT 补偿编译均已接入；`localPool` 与 `coworkerd` 严格二选一，不存在回退路径，缺少 Worker 产物且 JIT 编译失败的旧插件会直接返回结构化错误。新生命周期仍需真实 Mongo/S3/Coworkerd 联调，真实反向调用还需要完成 Egress 配置与联调。

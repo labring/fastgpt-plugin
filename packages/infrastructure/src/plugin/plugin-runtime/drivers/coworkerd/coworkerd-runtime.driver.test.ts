@@ -101,8 +101,7 @@ function fixture(overrides: Partial<CoworkerdRuntimeDeps> = {}) {
     recordInvocationCompleted: vi.fn(),
     recordInvocationFailed: vi.fn(),
     recordPodCrash: vi.fn(),
-    recordPodStartup: vi.fn(),
-    recordFallback: vi.fn()
+    recordPodStartup: vi.fn()
   };
   const deps: CoworkerdRuntimeDeps = {
     config: { apiServerUrl: 'https://management.internal', ingressUrl: 'https://ingress.internal', managementToken: 'management-only', defaultLimits: defaults.limits, internalInvokeGatewayUrl: gatewayUrl, requestTimeoutMs: 1000 },

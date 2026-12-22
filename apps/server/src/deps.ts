@@ -15,7 +15,6 @@ import { ModerationManager } from '@infrastructure/plugin/moderation.impl';
 import { PluginRepo } from '@infrastructure/plugin/plugin.repo';
 import { CompositePluginRuntimeManager } from '@infrastructure/plugin/plugin-runtime/composite-runtime.manager';
 import { ConnectionGatewayDebugRuntimeManager } from '@infrastructure/plugin/plugin-runtime/drivers/connection-gateway/debug-runtime.driver';
-import { CoworkerdFallbackRuntimeDriver } from '@infrastructure/plugin/plugin-runtime/drivers/coworkerd/coworkerd-fallback-runtime.driver';
 import { CoworkerdPluginRuntimeDriver } from '@infrastructure/plugin/plugin-runtime/drivers/coworkerd/coworkerd-runtime.driver';
 import { createWorkerArtifactBuilder, readWorkerArtifact } from '@infrastructure/plugin/plugin-runtime/drivers/coworkerd/worker-artifact';
 import { LocalPoolPluginRuntimeManager } from '@infrastructure/plugin/plugin-runtime/drivers/local-pool/local-pool-runtime.driver';
@@ -54,9 +53,6 @@ export const fileTTLManager = new FileTTLManager({
   publicRemoteFileStorageRepo
 });
 
-const coworkerdFallbackEnabled =
-  serverEnv.PLUGIN_RUNTIME_MODE === 'coworkerd' && serverEnv.COWORKERD_FALLBACK_TO_LOCAL_POOL;
-
 const mongoPluginRepo = PluginRepo.getInstance({
   localFileStorageRepo,
   mongoClient,
@@ -68,8 +64,7 @@ const mongoPluginRepo = PluginRepo.getInstance({
         invokeGatewayUrl: serverEnv.INTERNAL_PLUGIN_INVOKE_GATEWAY_URL!,
         compile: async (options) => (await loadWorkerBundler()).compileWorker(options)
       })
-    : undefined,
-  allowArtifactBuildFallback: coworkerdFallbackEnabled
+    : undefined
 });
 
 export const pruneExpiredPluginUploads = () => mongoPluginRepo.pruneExpiredUploads();
@@ -89,7 +84,7 @@ export const urlFileFetcher = new URLFileFetcher();
 export const redisClient = RedisClient.getInstance();
 
 const localPoolPluginRuntimeManager =
-  serverEnv.PLUGIN_RUNTIME_MODE !== 'coworkerd' || coworkerdFallbackEnabled
+  serverEnv.PLUGIN_RUNTIME_MODE !== 'coworkerd'
     ? LocalPoolPluginRuntimeManager.getInstance({ pluginRepo, mongoClient, redisClient })
     : undefined;
 const connectionGatewayDebugRuntimeManager = new ConnectionGatewayDebugRuntimeManager({
@@ -145,18 +140,9 @@ const coworkerdRuntimeManager = serverEnv.PLUGIN_RUNTIME_MODE === 'coworkerd'
     })
   : undefined;
 
-const effectiveCoworkerdRuntimeManager =
-  coworkerdRuntimeManager && coworkerdFallbackEnabled && localPoolPluginRuntimeManager
-    ? new CoworkerdFallbackRuntimeDriver({
-        coworkerd: coworkerdRuntimeManager,
-        localPool: localPoolPluginRuntimeManager,
-        metricsRecorder: getRuntimeMetrics()
-      })
-    : coworkerdRuntimeManager;
-
 export const pluginRuntimeManager = new CompositePluginRuntimeManager({
   primary: localPoolPluginRuntimeManager,
-  coworkerd: effectiveCoworkerdRuntimeManager,
+  coworkerd: coworkerdRuntimeManager,
   mode: serverEnv.PLUGIN_RUNTIME_MODE === 'coworkerd' ? 'coworkerd' : 'primary',
   debug: connectionGatewayDebugRuntimeManager
 });

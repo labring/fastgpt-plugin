@@ -42,7 +42,6 @@ import {
 } from '@domain/value-objects/plugin.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
-import { getLogger, mod } from '@infrastructure/logger';
 import { PluginTagsNameMap } from '@infrastructure/static-data/plugin-tag';
 import type { MongoPluginSchemaType } from '@infrastructure/storage/mongo/models/plugin.model';
 
@@ -137,8 +136,6 @@ export type PluginRepoDeps = {
   publicRemoteFileStorageRepo: RemoteFileStoragePort;
   fileTTLManager: FileTTLPort;
   artifactBuilder?: PluginArtifactBuilderPort;
-  /** When true, static Worker artifact build failures warn and keep raw index.js for localPool fallback. */
-  allowArtifactBuildFallback?: boolean;
 };
 
 export class PluginRepo implements PluginRepoPort {
@@ -1356,26 +1353,8 @@ export class PluginRepo implements PluginRepoPort {
     let artifact: Buffer | undefined;
     if (this.deps.artifactBuilder && plugin.type === 'tool') {
       const [result, error] = await this.deps.artifactBuilder.build(files.index);
-      if (error) {
-        if (
-          !this.deps.allowArtifactBuildFallback ||
-          error.code !== ErrorCode.pluginRuntimeArtifactBuildFailed
-        ) {
-          return failureResult(error);
-        }
-        getLogger(mod.plugin).warn(
-          'Worker artifact build failed during upload; preserving raw plugin package for localPool fallback',
-          {
-            pluginId: uniqueId.pluginId,
-            version: uniqueId.version,
-            etag: uniqueId.etag,
-            code: error.code,
-            reason: error.reason.en
-          }
-        );
-      } else {
-        artifact = result;
-      }
+      if (error) return failureResult(error);
+      artifact = result;
     }
     const persistArtifact = async (): Promise<Result> => {
       if (!artifact) return successResult({});

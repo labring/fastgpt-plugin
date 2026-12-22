@@ -47,7 +47,7 @@ export type WorkerBuildResult = {
  * Node.js builtins provided by workerd under `compatibilityFlags: ['nodejs_compat']`.
  * Host-OS / sandbox-escaping builtins (e.g. `node:child_process`, `node:fs`, `node:vm`,
  * `node:worker_threads`, `.node` native addons) remain strictly rejected at build time
- * so incompatible plugins fail fast (or sticky-fallback to localPool when enabled).
+ * so incompatible plugins fail fast.
  */
 const DEFAULT_COMPATIBILITY_FLAGS = ['nodejs_compat'] as const;
 
@@ -92,9 +92,20 @@ const NODE_COMPAT_BUILTINS = new Set<string>([
   'node:zlib'
 ]);
 
+const WORKER_RUNTIME_BUILTINS = new Set<string>([
+  'cloudflare:sockets'
+]);
+
 function resolveNodeCompatBuiltin(id: string): string | undefined {
+  if (WORKER_RUNTIME_BUILTINS.has(id)) {
+    return id;
+  }
   const normalized = id.startsWith('node:') ? id : `node:${id}`;
   return NODE_COMPAT_BUILTINS.has(normalized) ? normalized : undefined;
+}
+
+function isAllowedWorkerBuiltin(specifier: string): boolean {
+  return NODE_COMPAT_BUILTINS.has(specifier) || WORKER_RUNTIME_BUILTINS.has(specifier);
 }
 
 const require = createRequire(import.meta.url);
@@ -186,8 +197,8 @@ export async function compileWorker(options: WorkerCompileOptions): Promise<stri
         generateBundle(_output, bundle) {
           for (const item of Object.values(bundle)) {
             if (item.type !== 'chunk') continue;
-            const disallowedImports = item.imports.filter((specifier) => !NODE_COMPAT_BUILTINS.has(specifier));
-            const disallowedDynamicImports = item.dynamicImports.filter((specifier) => !NODE_COMPAT_BUILTINS.has(specifier));
+            const disallowedImports = item.imports.filter((specifier) => !isAllowedWorkerBuiltin(specifier));
+            const disallowedDynamicImports = item.dynamicImports.filter((specifier) => !isAllowedWorkerBuiltin(specifier));
             if (disallowedImports.length || disallowedDynamicImports.length) {
               throw new Error(
                 `Worker bundle must not contain unresolved imports in ${item.fileName}: ` +
