@@ -17,10 +17,12 @@
     "build:connection-gateway": "pnpm --filter @fastgpt-plugin/connection-gateway build",
     "build:cli": "pnpm --filter @fastgpt-plugin/cli build",
     "build:debug-runtime-monitor": "pnpm --filter @fastgpt-plugin/debug-runtime-monitor build",
+    "build:runtime-console": "pnpm --filter @fastgpt-plugin/runtime-console build",
     "dev:cli": "pnpm --filter @fastgpt-plugin/cli dev",
     "dev:connection-gateway": "pnpm --filter @fastgpt-plugin/connection-gateway dev",
     "dev:server": "pnpm --filter @fastgpt-plugin/server dev",
-    "dev:debug-runtime-monitor": "pnpm --filter @fastgpt-plugin/debug-runtime-monitor dev"
+    "dev:debug-runtime-monitor": "pnpm --filter @fastgpt-plugin/debug-runtime-monitor dev",
+    "dev:runtime-console": "pnpm --filter @fastgpt-plugin/runtime-console dev"
   },
   "devDependencies": {
     "@commitlint/cli": "^21.0.2",
