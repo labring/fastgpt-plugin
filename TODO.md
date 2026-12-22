@@ -34,17 +34,15 @@
 **Priority:** P2
 **Depends on:** Gateway `/metrics` schema 稳定、`apps/debug-runtime-monitor` 数据模型扩展
 
-### Channel WebSocket consumer adapter
+### Outbound IM Platform Drivers
 
-**What:** 为 Connection Gateway 增加 channel/WebSocket consumer adapter，用来承载飞书机器人这类渠道长链接。
+**What:** Implement concrete `OutboundDriver` adapters (Feishu WSClient, WeCom long-connection, DingTalk Stream) on top of the generic `OutboundPoolManager` + `OutboundShardScheduler`.
 
-**Why:** Gateway 已定位为长链接平台能力，plugin debug 只是第一个 consumer；记录渠道 consumer 能防止第一版实现退化成 debug-only。
-
-**Context:** Gateway core 会使用 opaque envelope 和 `ConsumerRegistry`。后续 channel adapter 应作为 consumer 插件接入，复用 session、owner、mailbox、metrics、connection token，不改 Gateway core。
+**Why:** Connection Gateway now provides the business-agnostic Inbound + Outbound long-connection pool base (`ClusterStatePort`, `GatewayUplinkSink`, `OutboundDriver`, Rendezvous Hashing + distributed leases). Platform drivers can be added independently without changing gateway core.
 
 **Effort:** M
 **Priority:** P2
-**Depends on:** `apps/connection-gateway` PR1、`ConsumerRegistry`、connection token、internal API
+**Depends on:** Platform SDK protocol integration, upstream FastGPT channel-service webhook receiver
 
 # P3
 
@@ -60,14 +58,11 @@
 **Priority:** P3
 **Depends on:** reverse `uploadFile` v0、FastGPT upload endpoint streaming compatibility 调研
 
-### NATS/JetStream mailbox adapter
+### Pluggable Queue Uplink Sinks (Redis Stream / NATS / BullMQ)
 
-**What:** 为 Gateway mailbox 增加 NATS/JetStream adapter，实现和 Redis Streams adapter 同一套 `MailboxPort`。
+**What:** Add optional `GatewayUplinkSink` queue adapters alongside the built-in `HttpUplinkSink` when high-throughput direct-to-queue delivery is needed.
 
-**Why:** Redis Streams 适合 v0；Gateway 未来承载大量渠道长连接时，可能需要更强的消息语义、消费组治理和跨节点 fanout 能力。
+**Why:** Gateway core stays queue-agnostic (`HttpUplinkSink` works across any language/stack). Direct queue sinks can be plugged into `UplinkSinkRegistry` without touching gateway or driver code.
 
-**Context:** Consumer 不直接碰 Redis，Redis 是 Gateway 内部实现。抽出 `MailboxPort` 后，后续加 NATS/JetStream 不需要改 plugin-server 或 channel consumer。
-
-**Effort:** M
+**Effort:** S
 **Priority:** P3
-**Depends on:** Redis Streams adapter 稳定、Gateway mailbox contract tests 成型、生产流量指标
