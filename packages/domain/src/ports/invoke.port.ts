@@ -228,6 +228,8 @@ export const InvokeDatasetSearchInputSchema = z.object({
       embeddingWeight: DatasetWeightSchema.default(0.5)
     })
     .prefault({}),
+  // 保持可选而不注入默认值：省略 rerank 时允许 FastGPT 服务端在跨 Embedding 联合检索下自动启用系统默认重排，
+  // 显式传入 `{ enabled: false }` 时仍按显式关闭语义透传。
   rerank: z
     .discriminatedUnion('enabled', [
       z.strictObject({
@@ -240,7 +242,7 @@ export const InvokeDatasetSearchInputSchema = z.object({
         weight: DatasetWeightSchema.default(0.5)
       })
     ])
-    .default({ enabled: false }),
+    .optional(),
   queryExtension: z
     .discriminatedUnion('enabled', [
       z.strictObject({
