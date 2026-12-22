@@ -49,6 +49,7 @@ export const POD_STARTUP_TIMEOUT_CODE = 'POD_STARTUP_TIMEOUT';
 const DEFAULT_MAX_OLD_SPACE_SIZE_MB = 512;
 const DEFAULT_TERMINATION_GRACE_PERIOD = 5_000;
 const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
+const DEFAULT_NETWORK_FAMILY_ATTEMPT_TIMEOUT_MS = 2_000;
 
 export type PodStartupTimeoutError = Error & {
   code: typeof POD_STARTUP_TIMEOUT_CODE;
@@ -692,6 +693,11 @@ export class PluginPod {
         '--permission',
         ...(env.POOL_SERVICE_POD_ALLOW_NET ? ['--allow-net'] : []),
         `--max-old-space-size=${this.options.maxOldSpaceSizeMb ?? DEFAULT_MAX_OLD_SPACE_SIZE_MB}`,
+        // Child workers do not inherit parent NODE_OPTIONS to preserve sandbox isolation.
+        // Prefer IPv4 and raise Node's default 250ms Happy Eyeballs timeout so cross-region
+        // dual-stack hosts do not fail with fetch failed on IPv4-only egress pods.
+        '--dns-result-order=ipv4first',
+        `--network-family-autoselection-attempt-timeout=${DEFAULT_NETWORK_FAMILY_ATTEMPT_TIMEOUT_MS}`,
         `--allow-fs-read=${pluginDirectory}`,
         `--allow-fs-read=${runtimeNodeModules}`,
         ...runtimeReadPaths.map((readPath) => `--allow-fs-read=${readPath}`),

@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
+import { getDefaultResultOrder } from 'node:dns';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { getDefaultAutoSelectFamily, getDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
 import path from 'node:path';
 
 process.send?.({
@@ -60,6 +62,9 @@ process.on('message', (message) => {
       result: {
         cwd: process.cwd(),
         execArgv: process.execArgv,
+        dnsResultOrder: getDefaultResultOrder(),
+        autoSelectFamily: getDefaultAutoSelectFamily(),
+        autoSelectFamilyAttemptTimeout: getDefaultAutoSelectFamilyAttemptTimeout(),
         home: process.env.HOME,
         tmpdir: process.env.TMPDIR,
         pluginIpcTimeoutMs: process.env.PLUGIN_IPC_TIMEOUT_MS,

@@ -115,6 +115,9 @@ describe('PluginPod', () => {
         {
           cwd: string;
           execArgv: string[];
+          dnsResultOrder: string;
+          autoSelectFamily: boolean;
+          autoSelectFamilyAttemptTimeout: number;
           home?: string;
           tmpdir?: string;
           parentSecret?: string;
@@ -135,6 +138,9 @@ describe('PluginPod', () => {
 
       expect(result).toMatchObject({
         cwd: path.dirname(echoChildPath),
+        dnsResultOrder: 'ipv4first',
+        autoSelectFamily: true,
+        autoSelectFamilyAttemptTimeout: 2000,
         parentSecret: undefined,
         scratchWrite: 'ok',
         deniedReadErrorCode: 'ERR_ACCESS_DENIED',
@@ -146,6 +152,8 @@ describe('PluginPod', () => {
         expect.arrayContaining([
           '--permission',
           '--max-old-space-size=128',
+          '--dns-result-order=ipv4first',
+          '--network-family-autoselection-attempt-timeout=2000',
           expect.stringMatching(/^--allow-fs-read=/),
           expect.stringMatching(/^--allow-fs-write=/)
         ])
