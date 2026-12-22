@@ -9,6 +9,7 @@
   "type": "module",
   "license": "ISC",
   "dependencies": {
+    "@fastgpt-plugin/connection-gateway-protocol": "workspace:*",
     "@fastgpt-sdk/otel": "^0.2.0",
     "@fastgpt-sdk/storage": "catalog:",
     "@scalar/hono-api-reference": "^0.11.14",
@@ -20,12 +21,14 @@
     "json5": "^2.2.3",
     "mongoose": "^9.13.5",
     "undici": "^7.29.1",
+    "ws": "^8.18.3",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@fastgpt-plugin/domain": "workspace:*",
     "@fastgpt-plugin/interface-adapter": "workspace:*",
     "@fastgpt-plugin/usecase": "workspace:*",
+    "@types/ws": "^8.18.1",
     "date-fns": "^4.1.0",
     "typescript": "catalog:"
   },

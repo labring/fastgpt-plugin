@@ -29,6 +29,8 @@
     "baseUrl": ".",
 
     "paths": {
+      "@fastgpt-plugin/connection-gateway-protocol": ["packages/connection-gateway-protocol/src/index.ts"],
+      "@fastgpt-plugin/connection-gateway-protocol/*": ["packages/connection-gateway-protocol/src/*"],
       "@fastgpt-plugin/sdk-factory": ["sdk/factory/src/index.ts"],
       "@fastgpt-plugin/sdk-factory/*": ["sdk/factory/src/*"],
       "@fastgpt-plugin/sdk-client": ["sdk/client/src/index.ts"],

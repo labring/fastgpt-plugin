@@ -16,6 +16,7 @@ FROM base AS deps
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json ./
 COPY apps/connection-gateway/package.json apps/connection-gateway/package.json
+COPY packages/connection-gateway-protocol/package.json packages/connection-gateway-protocol/package.json
 COPY packages/domain/package.json packages/domain/package.json
 COPY packages/shared/package.json packages/shared/package.json
 COPY packages/usecase/package.json packages/usecase/package.json
@@ -49,6 +50,7 @@ RUN corepack enable pnpm
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json ./
 COPY apps/connection-gateway/package.json apps/connection-gateway/package.json
+COPY packages/connection-gateway-protocol/package.json packages/connection-gateway-protocol/package.json
 COPY packages/domain/package.json packages/domain/package.json
 COPY packages/shared/package.json packages/shared/package.json
 COPY packages/usecase/package.json packages/usecase/package.json
