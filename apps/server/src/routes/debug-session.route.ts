@@ -1,3 +1,9 @@
+import { randomUUID } from 'node:crypto';
+
+import {
+  ConnectionGatewayClient,
+  HmacGatewayConnectToken
+} from '@fastgpt-plugin/connection-gateway-protocol';
 import type { PluginListItemDTOType } from '@interface-adapter/contracts/dto/plugin.dto';
 import {
   PluginDebugSessionConnectionKeyExchangeRequestDTOSchema,
@@ -7,11 +13,12 @@ import {
 import { PluginDebugSessionContract } from '@interface-adapter/contracts/route/plugin-debug-session.contract';
 import z from 'zod';
 
+import type { PluginDebugConnectionPort } from '@domain/ports/plugin/plugin-debug-connection.port';
 import type { PluginDebugSessionPort } from '@domain/ports/plugin/plugin-debug-session.port';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
+import { CONNECTION_GATEWAY_PLUGIN_DEBUG_NAMESPACE } from '@domain/value-objects/connection-gateway-debug.vo';
 import { createError, isExpectedClientError } from '@domain/value-objects/error.vo';
 import type { PluginDebugSession } from '@domain/value-objects/plugin-debug-session.vo';
-import { HmacConnectionGatewayToken } from '@infrastructure/connection-gateway/token';
 import { serverEnv } from '@infrastructure/env';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 import { createOpenAPIHono, createRoute, R } from '@infrastructure/hono/utils/response';
@@ -19,7 +26,9 @@ import { getLogger, mod } from '@infrastructure/logger';
 
 export type DebugSessionRouteDeps = {
   pluginDebugSessionRepo: PluginDebugSessionPort;
+  pluginDebugConnectionStore: PluginDebugConnectionPort;
   pluginRepo: PluginRepoPort;
+  gatewayClient?: Pick<ConnectionGatewayClient, 'getConnection' | 'close'>;
   remoteDebugEnabled?: boolean;
   gatewayBaseUrl?: string;
   gatewayPublicUrl?: string;
@@ -33,12 +42,25 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
   const route = createOpenAPIHono();
   const logger = getLogger(mod.plugin);
   const remoteDebugEnabled = deps.remoteDebugEnabled ?? serverEnv.REMOTE_DEBUG_ENABLED;
-  const gatewayConfig = {
-    baseUrl: deps.gatewayBaseUrl ?? serverEnv.CONNECTION_GATEWAY_BASE_URL,
-    publicUrl: deps.gatewayPublicUrl ?? serverEnv.CONNECTION_GATEWAY_PUBLIC_URL,
-    authToken: deps.gatewayAuthToken ?? serverEnv.CONNECTION_GATEWAY_AUTH_TOKEN ?? ''
+  const gatewayBaseUrl = deps.gatewayBaseUrl ?? serverEnv.CONNECTION_GATEWAY_BASE_URL;
+  const gatewayPublicUrl = deps.gatewayPublicUrl ?? serverEnv.CONNECTION_GATEWAY_PUBLIC_URL;
+  const gatewayAuthToken = deps.gatewayAuthToken ?? serverEnv.CONNECTION_GATEWAY_AUTH_TOKEN ?? '';
+  const gatewayClient =
+    deps.gatewayClient ??
+    (gatewayBaseUrl
+      ? new ConnectionGatewayClient({
+          baseUrl: gatewayBaseUrl,
+          authToken: gatewayAuthToken
+        })
+      : undefined);
+  const gatewayTokenSigner = new HmacGatewayConnectToken(deps.jwtSecret ?? serverEnv.JWT_SECRET);
+
+  const closeActiveConnectionBySource = async (source: string, reason: string) => {
+    const { previousConnId } = await deps.pluginDebugConnectionStore.clearBySource(source);
+    if (previousConnId && gatewayClient) {
+      await gatewayClient.close(previousConnId, reason);
+    }
   };
-  const gatewayTokenSigner = new HmacConnectionGatewayToken(deps.jwtSecret ?? serverEnv.JWT_SECRET);
 
   route.openapi(
     createRoute({
@@ -102,13 +124,15 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
           tmbId: body.tmbId
         });
 
-        await closeGatewaySessionBySource(session.source, gatewayConfig).catch((error) => {
-          logger.warn('Close refreshed debug gateway session failed', {
-            tmbId: session.tmbId,
-            source: session.source,
-            error
-          });
-        });
+        await closeActiveConnectionBySource(session.source, 'connection_key_refreshed').catch(
+          (error) => {
+            logger.warn('Close refreshed debug gateway connection failed', {
+              tmbId: session.tmbId,
+              source: session.source,
+              error
+            });
+          }
+        );
 
         return R.success(c, toDebugChannelResponse(session, connectionKey));
       } catch (error) {
@@ -143,30 +167,39 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
 
       try {
         const body = c.req.valid('json');
-        const { session } = await deps.pluginDebugSessionRepo.exchangeConnectionKey(body.connectionKey);
-        await closeGatewaySessionBySource(session.source, gatewayConfig).catch((error) => {
-          logger.warn('Close existing debug gateway session before exchange failed', {
-            tmbId: session.tmbId,
-            source: session.source,
-            error
-          });
+        const { session } = await deps.pluginDebugSessionRepo.exchangeConnectionKey(
+          body.connectionKey
+        );
+        await closeActiveConnectionBySource(session.source, 'replaced_by_new_connection').catch(
+          (error) => {
+            logger.warn('Close existing debug gateway connection before exchange failed', {
+              tmbId: session.tmbId,
+              source: session.source,
+              error
+            });
+          }
+        );
+
+        const now = Date.now();
+        const expiresAt = now + gatewayTokenTtlMs;
+        const connId = randomUUID();
+        await deps.pluginDebugConnectionStore.registerPending({
+          connId,
+          tmbId: session.tmbId,
+          source: session.source,
+          ttlMs: gatewayTokenTtlMs,
+          now
         });
-        const expiresAt = Date.now() + gatewayTokenTtlMs;
-        const connectToken = await gatewayTokenSigner.sign({
-          consumerType: 'plugin-debug',
-          subject: session.tmbId,
-          sessionScope: {
-            userId: session.tmbId,
-            source: session.source
-          },
-          transport: 'websocket',
-          capabilities: ['gateway.bind', 'invoke'],
-          issuedAt: Date.now(),
+
+        const connectToken = gatewayTokenSigner.sign({
+          connId,
+          namespace: CONNECTION_GATEWAY_PLUGIN_DEBUG_NAMESPACE,
+          issuedAt: now,
           expiresAt
         });
 
         return R.success(c, {
-          gatewayUrl: gatewayConfig.publicUrl,
+          gatewayUrl: gatewayPublicUrl,
           transport: 'websocket',
           source: session.source,
           connectToken,
@@ -204,15 +237,24 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
         return R.fail(c, 404, 'Debug channel not found');
       }
 
-      const gatewayStatus = await getGatewayStatusBySource(session.source, gatewayConfig).catch(
-        () => null
-      );
-      const plugins =
-        gatewayStatus?.session?.status === 'connected' && gatewayStatus.ownerAlive === true
-          ? await listDebugPlugins(deps.pluginRepo, session.source, logger)
-          : [];
+      const active = await deps.pluginDebugConnectionStore.getActiveBySource(session.source);
+      const liveStatus =
+        active && gatewayClient
+          ? await gatewayClient.getConnection(active.connId).catch(() => null)
+          : null;
+      const ownerAlive = Boolean(liveStatus?.connected === true);
+      const gatewayView: GatewayStatusCompatView | null = active
+        ? {
+            sessionId: active.connId,
+            ownerAlive,
+            // 过渡期兼容 FastGPT GetPluginDebugChannelResponseSchema，固定返回 0。
+            mailboxLag: 0
+          }
+        : null;
 
-      return R.success(c, toDebugChannelStatusResponse(session, gatewayStatus, plugins));
+      const plugins = ownerAlive ? await listDebugPlugins(deps.pluginRepo, session.source, logger) : [];
+
+      return R.success(c, toDebugChannelStatusResponse(session, gatewayView, plugins));
     }
   );
 
@@ -249,8 +291,8 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
       });
 
       if (session) {
-        await closeGatewaySessionBySource(session.source, gatewayConfig).catch((error) => {
-          logger.warn('Close revoked debug gateway session failed', {
+        await closeActiveConnectionBySource(session.source, 'session_revoked').catch((error) => {
+          logger.warn('Close revoked debug gateway connection failed', {
             tmbId,
             source: session.source,
             error
@@ -263,6 +305,12 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
   );
 
   return route;
+};
+
+type GatewayStatusCompatView = {
+  sessionId: string;
+  ownerAlive: boolean;
+  mailboxLag: number;
 };
 
 function toDebugChannelResponse(session: PluginDebugSession, connectionKey?: string) {
@@ -284,7 +332,7 @@ function toDebugChannelResponse(session: PluginDebugSession, connectionKey?: str
 
 function toDebugChannelStatusResponse(
   session: PluginDebugSession,
-  gatewayStatus: GatewayStatusView | null,
+  gatewayStatus: GatewayStatusCompatView | null,
   plugins: PluginListItemDTOType[]
 ) {
   return {
@@ -294,13 +342,7 @@ function toDebugChannelStatusResponse(
     enabled: session.enabled,
     keyId: session.enabled ? session.keyId : undefined,
     plugins,
-    gateway: gatewayStatus
-      ? {
-          sessionId: gatewayStatus.session?.id,
-          ownerAlive: gatewayStatus.ownerAlive,
-          mailboxLag: gatewayStatus.mailboxLag
-        }
-      : undefined,
+    gateway: gatewayStatus ?? undefined,
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
     refreshedAt: session.refreshedAt,
@@ -322,67 +364,6 @@ async function listDebugPlugins(
   return plugins;
 }
 
-type GatewayClientConfig = {
-  baseUrl?: string;
-  authToken: string;
-};
-
-async function getGatewayStatusBySource(
-  source: string,
-  gatewayConfig: GatewayClientConfig
-): Promise<GatewayStatusView> {
-  const response = await fetch(
-    `${gatewayBaseUrl(gatewayConfig)}/internal/sessions/by-source/${encodeURIComponent(source)}/status`,
-    {
-      headers: {
-        Authorization: `Bearer ${gatewayConfig.authToken}`
-      }
-    }
-  );
-  const payload = await parseGatewayResponse(response);
-  return GatewayStatusViewSchema.parse(payload.data);
-}
-
-async function closeGatewaySessionBySource(
-  source: string,
-  gatewayConfig: GatewayClientConfig
-): Promise<void> {
-  const gatewayStatus = await getGatewayStatusBySource(source, gatewayConfig).catch(() => null);
-  if (gatewayStatus?.session) {
-    await deleteGatewaySession(gatewayStatus.session.id, gatewayConfig);
-  }
-}
-
-async function deleteGatewaySession(
-  sessionId: string,
-  gatewayConfig: GatewayClientConfig
-): Promise<void> {
-  const response = await fetch(
-    `${gatewayBaseUrl(gatewayConfig)}/internal/sessions/${encodeURIComponent(sessionId)}`,
-    {
-      method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${gatewayConfig.authToken}`
-      }
-    }
-  );
-
-  await parseGatewayResponse(response);
-}
-
-async function parseGatewayResponse(response: Response): Promise<any> {
-  const text = await response.text();
-  const payload = text ? JSON.parse(text) : {};
-  if (!response.ok) {
-    throw new Error(`Gateway request failed: ${response.status} ${text}`);
-  }
-  return payload;
-}
-
-function gatewayBaseUrl(gatewayConfig: GatewayClientConfig): string {
-  return gatewayConfig.baseUrl?.replace(/\/+$/, '') ?? '';
-}
-
 function failIfRemoteDebugDisabled(
   c: Parameters<typeof R.fail>[0],
   remoteDebugEnabled: boolean
@@ -402,28 +383,15 @@ function requiredParam(value: string | undefined): string {
   return value;
 }
 
-const GatewayStatusViewSchema = z.object({
-  session: z
-    .object({
-      id: z.string(),
-      status: z.string()
-    })
-    .nullable(),
-  ownerAlive: z.boolean(),
-  mailboxLag: z.number().int().nonnegative()
-});
-
-type GatewayStatusView = z.infer<typeof GatewayStatusViewSchema>;
-
 function toDebugSessionStatus(
   session: PluginDebugSession,
-  gatewayStatus: GatewayStatusView | null
+  gatewayStatus: GatewayStatusCompatView | null
 ) {
   if (!session.enabled || session.status === 'revoked') {
     return 'revoked';
   }
 
-  if (gatewayStatus?.session?.status === 'connected' && gatewayStatus.ownerAlive === true) {
+  if (gatewayStatus?.ownerAlive === true) {
     return 'connected';
   }
 
@@ -444,3 +412,4 @@ function jsonResponse(schema: z.ZodType) {
     }
   };
 }
+

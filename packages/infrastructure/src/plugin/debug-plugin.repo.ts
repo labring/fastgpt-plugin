@@ -1,9 +1,14 @@
 import { createHash } from 'node:crypto';
 
+import {
+  ConnectionGatewayClient,
+  ConnectionGatewayHttpError
+} from '@fastgpt-plugin/connection-gateway-protocol';
+
 import { ModerationSchema } from '@domain/entities/moderation.entity';
 import { type PluginType, PluginTypeEnum } from '@domain/entities/plugin.entity';
-import type { PluginTypeType } from '@domain/entities/plugin-base.entity';
 import { ToolSchema } from '@domain/entities/tool.entity';
+import type { PluginDebugConnectionPort } from '@domain/ports/plugin/plugin-debug-connection.port';
 import type {
   PluginListInputType,
   PluginListOutputType,
@@ -20,6 +25,10 @@ import type {
   ToolListOutputType
 } from '@domain/ports/plugin/tool.port';
 import { ToolListItemSchema } from '@domain/ports/plugin/tool.port';
+import type {
+  DebugPluginMetadata,
+  DebugPluginMetadataBundle
+} from '@domain/value-objects/connection-gateway-debug.vo';
 import { createError } from '@domain/value-objects/error.vo';
 import type { FileObject } from '@domain/value-objects/file/file-object.vo';
 import type { I18nStringType } from '@domain/value-objects/i18n-string.vo';
@@ -32,67 +41,30 @@ import { isPluginDebugSource } from '@domain/value-objects/plugin-debug-session.
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 
-type GatewayStatusResponse = {
-  data: {
-    session: {
-      id: string;
-      status?: string;
-      sessionScope: {
-        source?: string;
-      };
-      metadata?: {
-        pluginDebug?: DebugPluginMetadata | DebugPluginMetadataBundle;
-      };
-    } | null;
-    ownerAlive?: boolean;
-  };
-};
-
-type DebugPluginMetadata = DebugPluginMetadataPayload & {
-  source?: string;
-};
-
 type DebugText = string | I18nStringType;
 
-type DebugToolMetadata = {
-  id: string;
-  name: DebugText;
-  description: DebugText;
-  toolDescription?: unknown;
-  inputSchema: Record<string, unknown>;
-  outputSchema: Record<string, unknown>;
-};
-
-type DebugPluginMetadataPayload = {
-  pluginId: string;
-  version: string;
-  type: PluginTypeType;
-  name: DebugText;
-  description: DebugText;
-  toolDescription?: unknown;
-  author?: string;
-  tags?: string[];
-  permissions?: string[];
-  secretSchema?: Record<string, unknown>;
-  /** moderation 插件的 provider / docUrl */
-  meta?: Record<string, unknown>;
-  isToolSet: boolean;
-  tools: DebugToolMetadata[];
-};
-
-type DebugPluginMetadataBundle = {
-  targets: DebugPluginMetadata[];
-};
-
 export class DebugPluginRepoOverlay implements PluginRepoPort {
+  private readonly gatewayClient?: Pick<ConnectionGatewayClient, 'getConnection'>;
+
   constructor(
     private readonly deps: {
       fallback: PluginRepoPort;
+      debugConnectionStore: PluginDebugConnectionPort;
+      gatewayClient?: Pick<ConnectionGatewayClient, 'getConnection'>;
       gatewayBaseUrl?: string;
       authToken: string;
       remoteDebugEnabled: boolean;
     }
-  ) {}
+  ) {
+    this.gatewayClient =
+      deps.gatewayClient ??
+      (deps.gatewayBaseUrl
+        ? new ConnectionGatewayClient({
+            baseUrl: deps.gatewayBaseUrl,
+            authToken: deps.authToken
+          })
+        : undefined);
+  }
 
   getPendingPluginIds(): ReturnType<PluginRepoPort['getPendingPluginIds']> {
     return this.deps.fallback.getPendingPluginIds();
@@ -312,18 +284,47 @@ export class DebugPluginRepoOverlay implements PluginRepoPort {
     }
 
     try {
-      const response = await fetch(
-        `${this.gatewayBaseUrl}/internal/sessions/by-source/${encodeURIComponent(source)}/status`,
-        {
-          headers: {
-            Authorization: `Bearer ${this.deps.authToken}`
-          }
+      const active = await this.deps.debugConnectionStore.getActiveBySource(source);
+      if (!active) {
+        return failureResult(
+          createError(ErrorCode.connectionGatewaySessionNotFound, {
+            message: `Debug plugin session is not connected: ${source}`,
+            reason: {
+              en: `Debug plugin session is not connected: ${source}`,
+              'zh-CN': `调试插件会话未连接: ${source}`
+            },
+            data: {
+              source
+            }
+          })
+        );
+      }
+
+      if (this.gatewayClient) {
+        const live = await this.gatewayClient.getConnection(active.connId);
+        if (!live || !live.connected) {
+          return failureResult(
+            createError(ErrorCode.connectionGatewaySessionNotFound, {
+              message: `Debug plugin session is not connected: ${source}`,
+              reason: {
+                en: `Debug plugin session is not connected: ${source}`,
+                'zh-CN': `调试插件会话未连接: ${source}`
+              },
+              data: {
+                source,
+                connId: active.connId,
+                ownerAlive: false
+              }
+            })
+          );
         }
-      );
-      const text = await response.text();
-      if (!response.ok) {
+      }
+
+      return successResult(active.metadata);
+    } catch (error) {
+      if (error instanceof ConnectionGatewayHttpError) {
         const code =
-          response.status === 404
+          error.status === 404
             ? ErrorCode.connectionGatewaySessionNotFound
             : ErrorCode.operationFailed;
         return failureResult(
@@ -336,33 +337,13 @@ export class DebugPluginRepoOverlay implements PluginRepoPort {
             data: {
               source,
               gatewayBaseUrl: this.gatewayBaseUrl,
-              gatewayStatus: response.status,
-              gatewayResponse: truncateText(text, 500)
+              gatewayStatus: error.status,
+              gatewayResponse: truncateText(error.body, 500)
             }
           })
         );
       }
 
-      const payload = JSON.parse(text) as GatewayStatusResponse;
-      if (!payload.data.session || payload.data.session.status !== 'connected' || payload.data.ownerAlive !== true) {
-        return failureResult(
-          createError(ErrorCode.connectionGatewaySessionNotFound, {
-            message: `Debug plugin session is not connected: ${source}`,
-            reason: {
-              en: `Debug plugin session is not connected: ${source}`,
-              'zh-CN': `调试插件会话未连接: ${source}`
-            },
-            data: {
-              source,
-              status: payload.data.session?.status,
-              ownerAlive: payload.data.ownerAlive
-            }
-          })
-        );
-      }
-
-      return successResult(payload.data.session?.metadata?.pluginDebug);
-    } catch (error) {
       return failureResult(
         {
           en: 'Failed to get debug plugin metadata',
@@ -378,7 +359,7 @@ export class DebugPluginRepoOverlay implements PluginRepoPort {
   }
 
   private isRemoteDebugEnabled(): boolean {
-    return this.deps.remoteDebugEnabled && Boolean(this.deps.gatewayBaseUrl);
+    return this.deps.remoteDebugEnabled && Boolean(this.gatewayClient);
   }
 }
 

@@ -3,75 +3,43 @@ import '@infrastructure/errors/error.registry';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
+import { InMemoryPluginDebugConnectionStore } from '@infrastructure/plugin/debug-connection.store';
 
 import { ConnectionGatewayDebugRuntimeManager } from './debug-runtime.driver';
+
+async function makeActiveStore(source = 'debug:tmbId:tmb-1', connId = 'conn-a') {
+  const store = new InMemoryPluginDebugConnectionStore();
+  await store.registerPending({ connId, tmbId: 'tmb-1', source, ttlMs: 60_000 });
+  await store.activate({ connId });
+  return store;
+}
 
 describe('ConnectionGatewayDebugRuntimeManager', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('invokes a debug session through gateway response streams', async () => {
+  it('invokes a debug connection through generic gateway streams', async () => {
+    const store = await makeActiveStore('debug:tmbId:tmb-1', 'conn-a');
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(
-        jsonResponse({
-          data: {
-            session: {
-              id: 'session-a',
-              consumerType: 'plugin-debug',
-              generation: 0,
-              status: 'connected'
-            },
-            ownerAlive: true
-          }
-        })
-      )
+      .mockResolvedValueOnce(jsonResponse(makeConnectionStatus('conn-a')))
       .mockResolvedValueOnce(
         ndjsonResponse([
           {
-            protocol: 'connection-gateway.v1',
-            sessionId: 'session-a',
-            generation: 0,
-            requestId: 'invoke-a',
-            type: 'response',
-            consumerType: 'plugin-debug',
-            capability: 'invoke',
-            createdAt: Date.now(),
-            payload: { kind: 'plugin-debug.accepted' }
+            type: 'data',
+            streamId: 'invoke-a',
+            payload: { type: 'response', data: { time: 'now' } }
           },
           {
-            protocol: 'connection-gateway.v1',
-            sessionId: 'session-a',
-            generation: 0,
-            requestId: 'invoke-a',
-            type: 'stream',
-            consumerType: 'plugin-debug',
-            capability: 'invoke',
-            createdAt: Date.now(),
-            payload: {
-              kind: 'plugin-debug.stream',
-              event: 'chunk',
-              data: { type: 'response', data: { time: 'now' } }
-            }
-          },
-          {
-            protocol: 'connection-gateway.v1',
-            sessionId: 'session-a',
-            generation: 0,
-            requestId: 'invoke-a',
-            type: 'stream',
-            consumerType: 'plugin-debug',
-            capability: 'invoke',
-            createdAt: Date.now(),
-            payload: {
-              kind: 'plugin-debug.stream',
-              event: 'end'
-            }
+            type: 'end',
+            streamId: 'invoke-a'
           }
         ])
       );
+
     const manager = new ConnectionGatewayDebugRuntimeManager({
       enabled: true,
+      debugConnectionStore: store,
       baseUrl: 'http://gateway.local',
       authToken: 'token',
       requestTimeoutMs: 1_000,
@@ -106,19 +74,22 @@ describe('ConnectionGatewayDebugRuntimeManager', () => {
     expect(err).toBeNull();
     expect(fetch).toHaveBeenNthCalledWith(
       1,
-      'http://gateway.local/internal/sessions/by-source/debug%3AtmbId%3Atmb-1/status',
+      'http://gateway.local/internal/connections/conn-a',
       expect.any(Object)
     );
     expect(JSON.parse(vi.mocked(fetch).mock.calls[1]?.[1]?.body as string)).toMatchObject({
-      envelope: {
+      streamId: 'invoke-a',
+      cancelReason: 'client_aborted',
+      payload: {
+        kind: 'plugin-debug.run',
+        eventName: 'run',
         payload: {
-          payload: {
-            pluginId: 'getTime',
-            source: 'debug:tmbId:tmb-1'
-          }
+          pluginId: 'getTime',
+          source: 'debug:tmbId:tmb-1'
         }
       }
     });
+
     const messages: PluginStreamMessageType[] = [];
     await stream?.consume((message) => {
       messages.push(message);
@@ -126,21 +97,13 @@ describe('ConnectionGatewayDebugRuntimeManager', () => {
     expect(messages).toEqual([{ type: 'response', data: { time: 'now' } }]);
   });
 
-  it('fails closed when gateway owner liveness is missing', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      jsonResponse({
-        data: {
-          session: {
-            id: 'session-a',
-            consumerType: 'plugin-debug',
-            generation: 0,
-            status: 'connected'
-          }
-        }
-      })
-    );
+  it('fails closed when connection is not active in store or disconnected on gateway', async () => {
+    const store = await makeActiveStore('debug:tmbId:tmb-1', 'conn-dead');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('not found', { status: 404 }));
+
     const manager = new ConnectionGatewayDebugRuntimeManager({
       enabled: true,
+      debugConnectionStore: store,
       baseUrl: 'http://gateway.local',
       authToken: 'token',
       requestTimeoutMs: 1_000
@@ -172,6 +135,7 @@ describe('ConnectionGatewayDebugRuntimeManager', () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch');
     const manager = new ConnectionGatewayDebugRuntimeManager({
       enabled: false,
+      debugConnectionStore: new InMemoryPluginDebugConnectionStore(),
       requestTimeoutMs: 1_000
     });
 
@@ -200,21 +164,10 @@ describe('ConnectionGatewayDebugRuntimeManager', () => {
   it('aborts the gateway stream fetch when options.signal aborts', async () => {
     let streamFetchSignal: AbortSignal | undefined;
     const controller = new AbortController();
+    const store = await makeActiveStore('debug:tmbId:tmb-1', 'conn-abort');
 
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(
-        jsonResponse({
-          data: {
-            session: {
-              id: 'session-abort',
-              consumerType: 'plugin-debug',
-              generation: 0,
-              status: 'connected'
-            },
-            ownerAlive: true
-          }
-        })
-      )
+      .mockResolvedValueOnce(jsonResponse(makeConnectionStatus('conn-abort')))
       .mockImplementationOnce(async (_url, init) => {
         streamFetchSignal = init?.signal ?? undefined;
         return new Response(
@@ -230,6 +183,7 @@ describe('ConnectionGatewayDebugRuntimeManager', () => {
 
     const manager = new ConnectionGatewayDebugRuntimeManager({
       enabled: true,
+      debugConnectionStore: store,
       baseUrl: 'http://gateway.local',
       authToken: 'token',
       requestTimeoutMs: 5_000
@@ -271,58 +225,28 @@ describe('ConnectionGatewayDebugRuntimeManager', () => {
 
   it('does not abort the gateway fetch signal on normal stream end', async () => {
     let streamFetchSignal: AbortSignal | undefined;
+    const store = await makeActiveStore('debug:tmbId:tmb-1', 'conn-normal');
 
     vi.spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(
-        jsonResponse({
-          data: {
-            session: {
-              id: 'session-normal',
-              consumerType: 'plugin-debug',
-              generation: 0,
-              status: 'connected'
-            },
-            ownerAlive: true
-          }
-        })
-      )
+      .mockResolvedValueOnce(jsonResponse(makeConnectionStatus('conn-normal')))
       .mockImplementationOnce(async (_url, init) => {
         streamFetchSignal = init?.signal ?? undefined;
         return ndjsonResponse([
           {
-            protocol: 'connection-gateway.v1',
-            sessionId: 'session-normal',
-            generation: 0,
-            requestId: 'invoke-normal',
-            type: 'stream',
-            consumerType: 'plugin-debug',
-            capability: 'invoke',
-            createdAt: Date.now(),
-            payload: {
-              kind: 'plugin-debug.stream',
-              event: 'chunk',
-              data: { type: 'response', data: { ok: true } }
-            }
+            type: 'data',
+            streamId: 'invoke-normal',
+            payload: { type: 'response', data: { ok: true } }
           },
           {
-            protocol: 'connection-gateway.v1',
-            sessionId: 'session-normal',
-            generation: 0,
-            requestId: 'invoke-normal',
-            type: 'stream',
-            consumerType: 'plugin-debug',
-            capability: 'invoke',
-            createdAt: Date.now(),
-            payload: {
-              kind: 'plugin-debug.stream',
-              event: 'end'
-            }
+            type: 'end',
+            streamId: 'invoke-normal'
           }
         ]);
       });
 
     const manager = new ConnectionGatewayDebugRuntimeManager({
       enabled: true,
+      debugConnectionStore: store,
       baseUrl: 'http://gateway.local',
       authToken: 'token',
       requestTimeoutMs: 5_000
@@ -354,6 +278,21 @@ describe('ConnectionGatewayDebugRuntimeManager', () => {
     expect(streamFetchSignal?.aborted).toBe(false);
   });
 });
+
+function makeConnectionStatus(connId: string) {
+  return {
+    data: {
+      connId,
+      namespace: 'plugin-debug',
+      nodeId: 'node-a',
+      podAddr: 'http://100.64.0.1:3010',
+      connected: true,
+      connectedAt: 1000,
+      lastSeenAt: 2000,
+      expiresAt: 17000
+    }
+  };
+}
 
 function jsonResponse(payload: unknown): Response {
   return new Response(JSON.stringify(payload), {

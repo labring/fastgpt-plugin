@@ -1,20 +1,32 @@
 import { randomUUID } from 'node:crypto';
 
 import {
-  type ConnectionGatewayEnvelope,
-  type ConnectionGatewaySession,
-  type ConnectionGatewayWsServerMessage,
-  ConnectionGatewayWsServerMessageSchema
-} from '@domain/value-objects/connection-gateway.vo';
+  GATEWAY_WS_PROTOCOL,
+  GatewayProtocolErrorCode,
+  GatewayWsCloseCode,
+  type GatewayWsServerMessage,
+  GatewayWsServerMessageSchema
+} from '@fastgpt-plugin/connection-gateway-protocol';
+
+import { ConnectionGatewayPluginDebugRequestPayloadSchema } from '@domain/value-objects/connection-gateway-debug.vo';
 import {
-  CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
-  ConnectionGatewayPluginDebugCancelPayloadSchema,
-  ConnectionGatewayPluginDebugRequestPayloadSchema
-} from '@domain/value-objects/connection-gateway-debug.vo';
-import { PluginStreamMessageSchema, type PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
+  PluginStreamMessageSchema,
+  type PluginStreamMessageType
+} from '@domain/value-objects/plugin-stream.vo';
 
 import type { LocalDebugRuntime } from './runtime';
 import { type DebugPluginSnapshot, runDebugPlugin } from './session';
+
+export type DebugGatewaySession = {
+  id: string;
+  connId: string;
+  namespace: string;
+  nodeId: string;
+  source?: string;
+  sessionScope: {
+    source?: string;
+  };
+};
 
 export type DebugGatewayClientOptions = {
   gatewayUrl: string;
@@ -40,15 +52,22 @@ export type DebugGatewayTarget = {
 };
 
 export type DebugGatewayClient = {
-  session: ConnectionGatewaySession;
+  session: DebugGatewaySession;
   updateTargets(targets: DebugGatewayTarget[]): void;
   reconnect?(): void;
   close(): void;
   closed: Promise<void>;
 };
 
-const GATEWAY_DUPLICATE_CONNECTION_CODE = 'connection_gateway.session_already_bound';
-const GATEWAY_HEARTBEAT_INTERVAL_MS = 5_000;
+const NON_RETRYABLE_ERROR_CODES = new Set<string>([
+  GatewayProtocolErrorCode.connectionAlreadyExists,
+  GatewayProtocolErrorCode.unsupportedProtocol
+]);
+const NON_RETRYABLE_CLOSE_CODES = new Set<number>([
+  GatewayWsCloseCode.replacedByNewConnection,
+  GatewayWsCloseCode.revoked
+]);
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 5_000;
 
 export async function connectDebugGateway({
   targets,
@@ -59,7 +78,7 @@ export async function connectDebugGateway({
   targets: DebugGatewayTarget[];
   options: DebugGatewayClientOptions;
   onLog?: (message: string) => void;
-  onReconnect?: (session: ConnectionGatewaySession) => void;
+  onReconnect?: (session: DebugGatewaySession) => void;
 }): Promise<DebugGatewayClient> {
   if (targets.length === 0) {
     throw new Error('Gateway debug targets cannot be empty');
@@ -81,11 +100,11 @@ async function connectReconnectingDebugGateway({
   targets: DebugGatewayTarget[];
   options: DebugGatewayClientOptions;
   onLog?: (message: string) => void;
-  onReconnect?: (session: ConnectionGatewaySession) => void;
+  onReconnect?: (session: DebugGatewaySession) => void;
 }): Promise<DebugGatewayClient> {
   let closed = false;
   let current: DebugGatewayClient | null = null;
-  let currentSession: ConnectionGatewaySession | null = null;
+  let currentSession: DebugGatewaySession | null = null;
   let latestTargets = targets;
   let hasAttemptedConnection = false;
   let currentOptions = options;
@@ -119,7 +138,7 @@ async function connectReconnectingDebugGateway({
           return;
         }
 
-        if (isDuplicateConnectionError(error)) {
+        if (isNonRetryableGatewayError(error)) {
           closed = true;
           throw error;
         }
@@ -146,9 +165,9 @@ async function connectReconnectingDebugGateway({
 
   return {
     session: currentSession,
-    updateTargets(targets) {
-      latestTargets = targets;
-      current?.updateTargets(targets);
+    updateTargets(nextTargets) {
+      latestTargets = nextTargets;
+      current?.updateTargets(nextTargets);
     },
     reconnect() {
       current?.close();
@@ -174,25 +193,39 @@ async function connectSingleDebugGateway({
   let targetsByPluginId = createTargetsByPluginId(targets);
   const activeRequests = new Map<string, (reason?: string) => void>();
   let closed = false;
-  let session: ConnectionGatewaySession | null = null;
+  let session: DebugGatewaySession | null = null;
   let stopHeartbeat: () => void = () => undefined;
-  let boundResolve: (session: ConnectionGatewaySession) => void;
-  let boundReject: (error: Error) => void;
-  const bound = new Promise<ConnectionGatewaySession>((resolve, reject) => {
-    boundResolve = resolve;
-    boundReject = reject;
-  });
+  let authedResolve: (result: { session: DebugGatewaySession; heartbeatIntervalMs: number }) => void;
+  let authedReject: (error: Error) => void;
+  const authed = new Promise<{ session: DebugGatewaySession; heartbeatIntervalMs: number }>(
+    (resolve, reject) => {
+      authedResolve = resolve;
+      authedReject = reject;
+    }
+  );
 
-  const closedPromise = new Promise<void>((resolve) => {
-    socket.addEventListener('close', () => {
+  const closedPromise = new Promise<void>((resolve, reject) => {
+    socket.addEventListener('close', (event) => {
       closed = true;
       stopHeartbeat();
       for (const cancel of activeRequests.values()) {
-        cancel();
+        cancel('gateway_disconnected');
       }
       activeRequests.clear();
       for (const target of targetsByPluginId.values()) {
         target.invokeBridge?.abortAll?.();
+      }
+      const closeCode = typeof event === 'object' && event && 'code' in event ? Number(event.code) : 1000;
+      if (NON_RETRYABLE_CLOSE_CODES.has(closeCode)) {
+        const err = createGatewayError(
+          GatewayProtocolErrorCode.connectionAlreadyExists,
+          `Connection closed by server (code=${closeCode})`
+        );
+        if (!session) {
+          authedReject(err);
+        }
+        reject(err);
+        return;
       }
       resolve();
     });
@@ -203,9 +236,22 @@ async function connectSingleDebugGateway({
 
   socket.addEventListener('message', (event) => {
     const message = parseWsServerMessage(event.data);
-    if (message.type === 'bound') {
-      session = message.session;
-      boundResolve(message.session);
+
+    if (message.type === 'authed') {
+      session = {
+        id: message.connId,
+        connId: message.connId,
+        namespace: message.namespace,
+        nodeId: message.nodeId,
+        source: options.source,
+        sessionScope: {
+          source: options.source
+        }
+      };
+      authedResolve({
+        session,
+        heartbeatIntervalMs: message.heartbeatIntervalMs
+      });
       return;
     }
 
@@ -213,68 +259,90 @@ async function connectSingleDebugGateway({
       return;
     }
 
+    if (message.type === 'frame.ack') {
+      if (!message.ok) {
+        onLog?.(
+          `Connection Gateway 业务帧确认失败 (${message.frameId}): ${message.message ?? 'unknown'}`
+        );
+      }
+      return;
+    }
+
     if (message.type === 'error') {
       const error = createGatewayError(message.code, message.message);
       if (!session) {
-        boundReject(error);
+        authedReject(error);
       }
       onLog?.(`Connection Gateway 错误: ${message.code} ${message.message}`);
       return;
     }
 
-    if (message.type === 'envelope') {
-      const envelope = message.envelope;
+    if (message.type === 'stream.cancel') {
+      const cancel = activeRequests.get(message.streamId);
+      if (cancel) {
+        onLog?.(`收到远程调试取消请求: ${message.streamId}`);
+        cancel(message.reason);
+      }
+      return;
+    }
+
+    if (message.type === 'stream.open') {
       if (!session) {
-        boundReject(new Error('Gateway envelope received before session bound'));
+        authedReject(new Error('Gateway stream.open received before auth completed'));
         return;
       }
-      void handleGatewayEnvelope({
+
+      void handleStreamOpen({
         socket,
         session,
         targetsByPluginId,
         activeRequests,
-        envelope,
+        streamId: message.streamId,
+        payload: message.payload,
         onLog
       }).catch(async (error) => {
-        if (
-          session &&
-          envelope.type === 'request' &&
-          !closed &&
-          socket.readyState === WebSocket.OPEN
-        ) {
-          await sendEnvelope(socket, makeErrorEnvelope(session, envelope, error)).catch(() => {});
+        if (!closed && socket.readyState === WebSocket.OPEN) {
+          await sendMessage(socket, {
+            protocol: GATEWAY_WS_PROTOCOL,
+            type: 'stream.error',
+            streamId: message.streamId,
+            message: formatErrorMessage(error)
+          }).catch(() => {});
         }
       });
     }
   });
 
   await sendMessage(socket, {
-    protocol: 'connection-gateway.ws.v1',
-    type: 'bind',
+    protocol: GATEWAY_WS_PROTOCOL,
+    type: 'auth',
     requestId: randomUUID(),
-    token: options.connectToken,
-    metadata: makePluginDebugMetadata(targets, options.source)
+    token: options.connectToken
   }).catch(async (error) => {
     socket.close();
     throw error;
   });
 
-  const boundSession = await bound;
-  stopHeartbeat = startGatewayHeartbeat(socket);
-  onLog?.(`已连接 Connection Gateway session: ${boundSession.id}`);
+  const { session: authedSession, heartbeatIntervalMs } = await authed;
+  await sendMetadataFrame({ socket, targets, source: options.source, onLog });
+  stopHeartbeat = startGatewayHeartbeat(
+    socket,
+    heartbeatIntervalMs || DEFAULT_HEARTBEAT_INTERVAL_MS
+  );
+  onLog?.(`已连接 Connection Gateway connId: ${authedSession.connId}`);
 
   return {
-    session: boundSession,
-    updateTargets(targets) {
-      targetsByPluginId = createTargetsByPluginId(targets);
-      void updateGatewayMetadata({
+    session: authedSession,
+    updateTargets(nextTargets) {
+      targetsByPluginId = createTargetsByPluginId(nextTargets);
+      void sendMetadataFrame({
         socket,
-        targets,
-        options,
+        targets: nextTargets,
+        source: options.source,
         onLog
       });
       onLog?.(
-        `已热更新本地调试插件: ${targets.map((target) => target.snapshot.pluginId).join(', ')}`
+        `已热更新本地调试插件: ${nextTargets.map((target) => target.snapshot.pluginId).join(', ')}`
       );
     },
     close() {
@@ -287,39 +355,42 @@ async function connectSingleDebugGateway({
   };
 }
 
-async function updateGatewayMetadata({
+async function sendMetadataFrame({
   socket,
   targets,
-  options,
+  source,
   onLog
 }: {
   socket: WebSocket;
   targets: DebugGatewayTarget[];
-  options: DebugGatewayClientOptions;
+  source?: string;
   onLog?: (message: string) => void;
 }): Promise<void> {
   try {
     await sendMessage(socket, {
-      protocol: 'connection-gateway.ws.v1',
-      type: 'metadata',
-      requestId: randomUUID(),
-      metadata: makePluginDebugMetadata(targets, options.source)
+      protocol: GATEWAY_WS_PROTOCOL,
+      type: 'frame',
+      frameId: randomUUID(),
+      payload: {
+        kind: 'plugin-debug.metadata',
+        targets: makePluginDebugMetadataTargets(targets, source)
+      }
     });
   } catch (error) {
-    onLog?.(`Connection Gateway metadata 更新失败: ${formatErrorMessage(error)}`);
+    onLog?.(`Connection Gateway metadata 帧发送失败: ${formatErrorMessage(error)}`);
   }
 }
 
-function startGatewayHeartbeat(socket: WebSocket): () => void {
+function startGatewayHeartbeat(socket: WebSocket, intervalMs: number): () => void {
   const timer = setInterval(() => {
     void sendMessage(socket, {
-      protocol: 'connection-gateway.ws.v1',
+      protocol: GATEWAY_WS_PROTOCOL,
       type: 'heartbeat',
       ts: Date.now()
     }).catch(() => {
       socket.close();
     });
-  }, GATEWAY_HEARTBEAT_INTERVAL_MS);
+  }, intervalMs);
 
   if (typeof timer === 'object' && timer && 'unref' in timer) {
     (timer as { unref(): void }).unref();
@@ -334,32 +405,25 @@ function createTargetsByPluginId(targets: DebugGatewayTarget[]): Map<string, Deb
   return new Map(targets.map((target) => [target.snapshot.pluginId, target]));
 }
 
-async function handleGatewayEnvelope({
+async function handleStreamOpen({
   socket,
   session,
   targetsByPluginId,
   activeRequests,
-  envelope,
+  streamId,
+  payload,
   onLog
 }: {
   socket: WebSocket;
-  session: ConnectionGatewaySession;
+  session: DebugGatewaySession;
   targetsByPluginId: Map<string, DebugGatewayTarget>;
   activeRequests: Map<string, (reason?: string) => void>;
-  envelope: ConnectionGatewayEnvelope;
+  streamId: string;
+  payload: unknown;
   onLog?: (message: string) => void;
 }): Promise<void> {
-  if (envelope.type === 'event') {
-    handleCancelEvent(envelope, activeRequests, onLog);
-    return;
-  }
-
-  if (envelope.type !== 'request') {
-    return;
-  }
-
-  const request = ConnectionGatewayPluginDebugRequestPayloadSchema.parse(envelope.payload);
-  const source = request.payload.source ?? session.sessionScope.source;
+  const request = ConnectionGatewayPluginDebugRequestPayloadSchema.parse(payload);
+  const source = request.payload.source ?? session.source;
   if (!source) {
     throw new Error('Gateway debug request missing source');
   }
@@ -371,37 +435,18 @@ async function handleGatewayEnvelope({
   if (!target) {
     throw new Error(`Gateway debug target not found: ${source} ${pluginId}`);
   }
-  const requestId = requiredRequestId(envelope);
-  const traceId = envelope.traceId ?? requestId;
-  onLog?.(`收到远程调试请求: ${source} ${pluginId} ${envelope.requestId ?? '-'}`);
+
+  const traceId = streamId;
+  onLog?.(`收到远程调试请求: ${source} ${pluginId} ${streamId}`);
 
   const abortController = new AbortController();
   const cancelRequest = (reason?: string) => {
     abortController.abort(reason);
     target.invokeBridge?.release(traceId);
   };
-  activeRequests.set(requestId, cancelRequest);
+  activeRequests.set(streamId, cancelRequest);
 
   try {
-    await sendEnvelope(socket, {
-      protocol: 'connection-gateway.v1',
-      sessionId: session.id,
-      generation: session.generation,
-      requestId,
-      type: 'response',
-      consumerType: session.consumerType,
-      capability: CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
-      traceId: envelope.traceId,
-      createdAt: Date.now(),
-      payload: {
-        kind: 'plugin-debug.accepted'
-      }
-    });
-
-    if (abortController.signal.aborted) {
-      return;
-    }
-
     target.invokeBridge?.bind(traceId, {
       invokeToken: request.payload.systemVar.invokeToken
     });
@@ -414,14 +459,19 @@ async function handleGatewayEnvelope({
       input: request.payload.input,
       secrets: request.payload.secrets,
       systemVar: request.payload.systemVar,
-      requestId,
+      requestId: streamId,
       traceId,
       signal: abortController.signal,
-      onStreamMessage: async (message) => {
+      onStreamMessage: async (message: PluginStreamMessageType) => {
         if (abortController.signal.aborted) {
           return;
         }
-        await sendStreamChunk(socket, session, envelope, message);
+        await sendMessage(socket, {
+          protocol: GATEWAY_WS_PROTOCOL,
+          type: 'stream.data',
+          streamId,
+          payload: PluginStreamMessageSchema.parse(message)
+        });
       }
     });
 
@@ -429,20 +479,10 @@ async function handleGatewayEnvelope({
       return;
     }
 
-    await sendEnvelope(socket, {
-      protocol: 'connection-gateway.v1',
-      sessionId: session.id,
-      generation: session.generation,
-      requestId,
-      type: 'stream',
-      consumerType: session.consumerType,
-      capability: CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
-      traceId: envelope.traceId,
-      createdAt: Date.now(),
-      payload: {
-        kind: 'plugin-debug.stream',
-        event: 'end'
-      }
+    await sendMessage(socket, {
+      protocol: GATEWAY_WS_PROTOCOL,
+      type: 'stream.end',
+      streamId
     });
   } catch (error) {
     if (abortController.signal.aborted) {
@@ -450,98 +490,27 @@ async function handleGatewayEnvelope({
     }
     throw error;
   } finally {
-    activeRequests.delete(requestId);
+    activeRequests.delete(streamId);
     target.invokeBridge?.release(traceId);
   }
 }
 
-function handleCancelEvent(
-  envelope: ConnectionGatewayEnvelope,
-  activeRequests: Map<string, (reason?: string) => void>,
-  onLog?: (message: string) => void
-): void {
-  const cancelPayload = ConnectionGatewayPluginDebugCancelPayloadSchema.safeParse(envelope.payload);
-  if (!cancelPayload.success || !envelope.requestId) {
-    return;
-  }
-
-  const cancel = activeRequests.get(envelope.requestId);
-  if (cancel) {
-    onLog?.(`收到远程调试取消请求: ${envelope.requestId}`);
-    cancel(cancelPayload.data.reason);
-  }
-}
-
-async function sendStreamChunk(
-  socket: WebSocket,
-  session: ConnectionGatewaySession,
-  request: ConnectionGatewayEnvelope,
-  message: PluginStreamMessageType
-): Promise<void> {
-  await sendEnvelope(socket, {
-    protocol: 'connection-gateway.v1',
-    sessionId: session.id,
-    generation: session.generation,
-    requestId: requiredRequestId(request),
-    type: 'stream',
-    consumerType: session.consumerType,
-    capability: CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
-    traceId: request.traceId,
-    createdAt: Date.now(),
-    payload: {
-      kind: 'plugin-debug.stream',
-      event: 'chunk',
-      data: PluginStreamMessageSchema.parse(message)
-    }
-  });
-}
-
-function makeErrorEnvelope(
-  session: ConnectionGatewaySession,
-  request: ConnectionGatewayEnvelope,
-  error: unknown
-): ConnectionGatewayEnvelope {
-  return {
-    protocol: 'connection-gateway.v1',
-    sessionId: session.id,
-    generation: session.generation,
-    requestId: request.requestId,
-    type: 'stream',
-    consumerType: session.consumerType,
-    capability: CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
-    traceId: request.traceId,
-    createdAt: Date.now(),
-    payload: {
-      kind: 'plugin-debug.stream',
-      event: 'error',
-      message: error instanceof Error ? error.message : String(error)
-    }
-  };
-}
-
-function makePluginDebugMetadata(
-  targets: DebugGatewayTarget[],
-  source?: string
-): Record<string, unknown> {
-  return {
-    pluginDebug: {
-      targets: targets.map((target) => ({
-        source,
-        pluginId: target.snapshot.pluginId,
-        version: target.snapshot.version,
-        type: target.snapshot.type,
-        name: target.snapshot.name,
-        description: target.snapshot.description,
-        author: target.snapshot.author,
-        tags: target.snapshot.tags,
-        permissions: target.snapshot.permissions,
-        secretSchema: target.snapshot.secretSchema,
-        ...(target.snapshot.meta ? { meta: target.snapshot.meta } : {}),
-        isToolSet: target.snapshot.isToolSet,
-        tools: target.snapshot.tools
-      }))
-    }
-  };
+function makePluginDebugMetadataTargets(targets: DebugGatewayTarget[], source?: string) {
+  return targets.map((target) => ({
+    source,
+    pluginId: target.snapshot.pluginId,
+    version: target.snapshot.version,
+    type: target.snapshot.type,
+    name: target.snapshot.name,
+    description: target.snapshot.description,
+    author: target.snapshot.author,
+    tags: target.snapshot.tags,
+    permissions: target.snapshot.permissions,
+    secretSchema: target.snapshot.secretSchema,
+    ...(target.snapshot.meta ? { meta: target.snapshot.meta } : {}),
+    isToolSet: target.snapshot.isToolSet,
+    tools: target.snapshot.tools
+  }));
 }
 
 async function openWebSocket(url: string): Promise<WebSocket> {
@@ -564,28 +533,12 @@ async function openWebSocket(url: string): Promise<WebSocket> {
   });
 }
 
-async function sendEnvelope(socket: WebSocket, envelope: ConnectionGatewayEnvelope): Promise<void> {
-  await sendMessage(socket, {
-    protocol: 'connection-gateway.ws.v1',
-    type: 'envelope',
-    envelope
-  });
-}
-
 async function sendMessage(socket: WebSocket, message: unknown): Promise<void> {
   if (socket.readyState !== WebSocket.OPEN) {
     throw new Error('Connection Gateway WebSocket is not open');
   }
 
   socket.send(JSON.stringify(message));
-}
-
-function requiredRequestId(envelope: ConnectionGatewayEnvelope): string {
-  if (!envelope.requestId) {
-    throw new Error('Gateway request envelope missing requestId');
-  }
-
-  return envelope.requestId;
 }
 
 function delay(ms: number): Promise<void> {
@@ -604,14 +557,15 @@ function createGatewayError(code: string, message: string): Error {
   return error;
 }
 
-function isDuplicateConnectionError(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    ('code' in error ? (error as Error & { code?: string }).code === GATEWAY_DUPLICATE_CONNECTION_CODE : false)
-  );
+function isNonRetryableGatewayError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  const code = 'code' in error ? (error as Error & { code?: string }).code : undefined;
+  return typeof code === 'string' && NON_RETRYABLE_ERROR_CODES.has(code);
 }
 
-function parseWsServerMessage(data: unknown): ConnectionGatewayWsServerMessage {
+function parseWsServerMessage(data: unknown): GatewayWsServerMessage {
   const text =
     typeof data === 'string'
       ? data
@@ -621,5 +575,6 @@ function parseWsServerMessage(data: unknown): ConnectionGatewayWsServerMessage {
           ? Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('utf8')
           : String(data);
 
-  return ConnectionGatewayWsServerMessageSchema.parse(JSON.parse(text));
+  return GatewayWsServerMessageSchema.parse(JSON.parse(text));
 }
+

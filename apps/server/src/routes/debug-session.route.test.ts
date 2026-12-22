@@ -4,6 +4,7 @@ import { createError } from '@domain/value-objects/error.vo';
 import { successResult } from '@domain/value-objects/result.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 import { getLogger, mod } from '@infrastructure/logger';
+import { InMemoryPluginDebugConnectionStore } from '@infrastructure/plugin/debug-connection.store';
 
 import { makeDebugSessionRoute } from './debug-session.route';
 
@@ -12,19 +13,17 @@ describe('debug session route', () => {
     vi.restoreAllMocks();
   });
 
-  it('does not expose debug plugins when gateway status is not owner alive', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      jsonResponse({
-        data: {
-          session: {
-            id: 'gateway-session-a',
-            status: 'connected'
-          },
-          ownerAlive: false,
-          mailboxLag: 0
-        }
-      })
-    );
+  it('does not expose debug plugins when gateway connection is not alive', async () => {
+    const store = new InMemoryPluginDebugConnectionStore();
+    await store.registerPending({
+      connId: 'gateway-conn-a',
+      tmbId: 'tmb-1',
+      source: 'debug:tmbId:tmb-1',
+      ttlMs: 60_000
+    });
+    await store.activate({ connId: 'gateway-conn-a' });
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('not found', { status: 404 }));
     const pluginList = vi.fn(async () =>
       successResult([
         {
@@ -44,6 +43,7 @@ describe('debug session route', () => {
       remoteDebugEnabled: true,
       gatewayBaseUrl: 'http://localhost:3010',
       gatewayAuthToken: 'token',
+      pluginDebugConnectionStore: store,
       pluginDebugSessionRepo: {
         get: vi.fn(async () => ({
           tmbId: 'tmb-1',
@@ -71,35 +71,34 @@ describe('debug session route', () => {
         status: 'enabled',
         plugins: [],
         gateway: {
-          sessionId: 'gateway-session-a',
-          ownerAlive: false
+          sessionId: 'gateway-conn-a',
+          ownerAlive: false,
+          mailboxLag: 0
         }
       }
     });
   });
 
-  it('closes existing gateway session before exchanging a connection key', async () => {
+  it('closes existing gateway connection and registers pending connId before exchanging a connection key', async () => {
+    const store = new InMemoryPluginDebugConnectionStore();
+    await store.registerPending({
+      connId: 'gateway-conn-old',
+      tmbId: 'tmb-1',
+      source: 'debug:tmbId:tmb-1',
+      ttlMs: 60_000
+    });
+    await store.activate({ connId: 'gateway-conn-old' });
+
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(
-        jsonResponse({
-          data: {
-            session: {
-              id: 'gateway-session-a',
-              status: 'connected'
-            },
-            ownerAlive: true,
-            mailboxLag: 0
-          }
-        })
-      )
-      .mockResolvedValueOnce(jsonResponse({ data: { deleted: true } }));
+      .mockResolvedValueOnce(jsonResponse({ data: { closed: true } }));
     const app = makeDebugSessionRoute({
       remoteDebugEnabled: true,
       gatewayBaseUrl: 'http://localhost:3010',
       gatewayPublicUrl: 'ws://localhost:3011/connection-gateway/v1',
       gatewayAuthToken: 'token',
       jwtSecret: 'test-secret',
+      pluginDebugConnectionStore: store,
       pluginDebugSessionRepo: {
         exchangeConnectionKey: vi.fn(async () => ({
           session: {
@@ -130,23 +129,14 @@ describe('debug session route', () => {
     });
 
     expect(response.status).toBe(200);
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      1,
-      'http://localhost:3010/internal/sessions/by-source/debug%3AtmbId%3Atmb-1/status',
-      expect.objectContaining({
-        headers: {
-          Authorization: 'Bearer token'
-        }
-      })
-    );
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
-      'http://localhost:3010/internal/sessions/gateway-session-a',
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:3010/internal/connections/gateway-conn-old',
       expect.objectContaining({
         method: 'DELETE',
-        headers: {
+        headers: expect.objectContaining({
           Authorization: 'Bearer token'
-        }
+        })
       })
     );
   });
@@ -156,6 +146,7 @@ describe('debug session route', () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch');
     const app = makeDebugSessionRoute({
       remoteDebugEnabled: false,
+      pluginDebugConnectionStore: new InMemoryPluginDebugConnectionStore(),
       pluginDebugSessionRepo: {
         create
       } as never,
@@ -200,6 +191,7 @@ describe('debug session route', () => {
       gatewayPublicUrl: 'ws://localhost:3011/connection-gateway/v1',
       gatewayAuthToken: 'token',
       jwtSecret: 'test-secret',
+      pluginDebugConnectionStore: new InMemoryPluginDebugConnectionStore(),
       pluginDebugSessionRepo: {
         exchangeConnectionKey: vi.fn(async () => {
           throw createError(code);
@@ -239,6 +231,7 @@ describe('debug session route', () => {
       gatewayPublicUrl: 'ws://localhost:3011/connection-gateway/v1',
       gatewayAuthToken: 'token',
       jwtSecret: 'test-secret',
+      pluginDebugConnectionStore: new InMemoryPluginDebugConnectionStore(),
       pluginDebugSessionRepo: {
         exchangeConnectionKey: vi.fn(async () => {
           throw new Error('Redis connection refused');

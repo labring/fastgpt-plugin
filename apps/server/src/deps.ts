@@ -1,7 +1,10 @@
+import { ConnectionGatewayClient } from '@fastgpt-plugin/connection-gateway-protocol';
+
 import { serverEnv } from '@infrastructure/env';
 import { LocalFileStorageRepo } from '@infrastructure/file-storage/local-file-storage.repo';
 import { RemoteFileStorageRepo } from '@infrastructure/file-storage/remote-file-storage.repo';
 import { FileTTLManager } from '@infrastructure/file-ttl/file-ttl.impl';
+import { RedisPluginDebugConnectionStore } from '@infrastructure/plugin/debug-connection.store';
 import { DebugPluginRepoOverlay } from '@infrastructure/plugin/debug-plugin.repo';
 import { RedisPluginDebugSessionRepo } from '@infrastructure/plugin/debug-session.repo';
 import { ModerationManager } from '@infrastructure/plugin/moderation.impl';
@@ -38,6 +41,17 @@ export const fileTTLManager = new FileTTLManager({
   publicRemoteFileStorageRepo
 });
 
+export const redisClient = RedisClient.getInstance();
+
+export const pluginDebugConnectionStore = new RedisPluginDebugConnectionStore(redisClient.getClient);
+
+export const gatewayClient = serverEnv.CONNECTION_GATEWAY_BASE_URL
+  ? new ConnectionGatewayClient({
+      baseUrl: serverEnv.CONNECTION_GATEWAY_BASE_URL,
+      authToken: serverEnv.CONNECTION_GATEWAY_AUTH_TOKEN ?? ''
+    })
+  : undefined;
+
 const mongoPluginRepo = PluginRepo.getInstance({
   localFileStorageRepo,
   mongoClient,
@@ -48,6 +62,8 @@ const mongoPluginRepo = PluginRepo.getInstance({
 
 export const pluginRepo = new DebugPluginRepoOverlay({
   fallback: mongoPluginRepo,
+  debugConnectionStore: pluginDebugConnectionStore,
+  gatewayClient,
   gatewayBaseUrl: serverEnv.CONNECTION_GATEWAY_BASE_URL,
   authToken: serverEnv.CONNECTION_GATEWAY_AUTH_TOKEN ?? '',
   remoteDebugEnabled: serverEnv.REMOTE_DEBUG_ENABLED
@@ -58,7 +74,6 @@ export const pluginPKGFileResolver = new PluginPKFFileResolver({
 });
 
 export const urlFileFetcher = new URLFileFetcher();
-export const redisClient = RedisClient.getInstance();
 
 const localPoolPluginRuntimeManager = LocalPoolPluginRuntimeManager.getInstance({
   pluginRepo,
@@ -67,6 +82,8 @@ const localPoolPluginRuntimeManager = LocalPoolPluginRuntimeManager.getInstance(
 });
 const connectionGatewayDebugRuntimeManager = new ConnectionGatewayDebugRuntimeManager({
   enabled: serverEnv.REMOTE_DEBUG_ENABLED,
+  debugConnectionStore: pluginDebugConnectionStore,
+  gatewayClient,
   baseUrl: serverEnv.CONNECTION_GATEWAY_BASE_URL,
   authToken: serverEnv.CONNECTION_GATEWAY_AUTH_TOKEN ?? '',
   requestTimeoutMs: serverEnv.CONNECTION_GATEWAY_DEBUG_REQUEST_TIMEOUT_MS
@@ -105,7 +122,9 @@ const deps = {
   toolManager,
   moderationManager,
   pluginRuntimeManager,
-  pluginDebugSessionRepo
+  pluginDebugSessionRepo,
+  pluginDebugConnectionStore,
+  gatewayClient
 };
 
 export default deps;

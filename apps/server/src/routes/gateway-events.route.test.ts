@@ -1,0 +1,134 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { PluginTypeEnum } from '@domain/entities/plugin.entity';
+import { InMemoryPluginDebugConnectionStore } from '@infrastructure/plugin/debug-connection.store';
+
+import { makeGatewayEventsRoute } from './gateway-events.route';
+
+describe('gateway-events.route', () => {
+  it('activates pending connections, evicts previous connId, stores metadata, and deactivates on disconnect', async () => {
+    const store = new InMemoryPluginDebugConnectionStore();
+    const closeMock = vi.fn(async () => ({ closed: true }));
+    const app = makeGatewayEventsRoute({
+      pluginDebugConnectionStore: store,
+      gatewayClient: { close: closeMock },
+      gatewayAuthToken: 'gw-secret'
+    });
+
+    const source = 'debug:tmbId:tmb-1';
+    await store.registerPending({ connId: 'conn-1', tmbId: 'tmb-1', source, ttlMs: 60_000 });
+
+    // Unauthorized request rejected
+    const unauth = await app.request('/internal/connection-gateway/events', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'e1',
+        kind: 'inbound.connected',
+        namespace: 'plugin-debug',
+        connectionId: 'conn-1',
+        nodeId: 'node-a',
+        timestamp: Date.now()
+      })
+    });
+    expect(unauth.status).toBe(401);
+
+    // Connect conn-1
+    const conn1Res = await app.request('/internal/connection-gateway/events', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer gw-secret',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        id: 'e1',
+        kind: 'inbound.connected',
+        namespace: 'plugin-debug',
+        connectionId: 'conn-1',
+        nodeId: 'node-a',
+        timestamp: Date.now()
+      })
+    });
+    expect(conn1Res.status).toBe(200);
+
+    // Sync metadata via normal uplink frame
+    const metaRes = await app.request('/internal/connection-gateway/events', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer gw-secret',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        id: 'e2',
+        kind: 'inbound.frame',
+        namespace: 'plugin-debug',
+        connectionId: 'conn-1',
+        nodeId: 'node-a',
+        timestamp: Date.now(),
+        payload: {
+          kind: 'plugin-debug.metadata',
+          targets: [
+            {
+              source,
+              pluginId: 'getTime',
+              version: '0.1.0',
+              type: PluginTypeEnum.tool,
+              name: 'Get Time',
+              description: 'desc',
+              isToolSet: false,
+              tools: [
+                {
+                  id: 'getTime',
+                  name: 'Get Time',
+                  description: 'desc',
+                  inputSchema: {},
+                  outputSchema: {}
+                }
+              ]
+            }
+          ]
+        }
+      })
+    });
+    expect(metaRes.status).toBe(200);
+    expect((await store.getActiveBySource(source))?.metadata?.targets[0]?.pluginId).toBe('getTime');
+
+    // Connect conn-2 evicts conn-1
+    await store.registerPending({ connId: 'conn-2', tmbId: 'tmb-1', source, ttlMs: 60_000 });
+    const conn2Res = await app.request('/internal/connection-gateway/events', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer gw-secret',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        id: 'e3',
+        kind: 'inbound.connected',
+        namespace: 'plugin-debug',
+        connectionId: 'conn-2',
+        nodeId: 'node-b',
+        timestamp: Date.now()
+      })
+    });
+    expect(conn2Res.status).toBe(200);
+    expect(closeMock).toHaveBeenCalledWith('conn-1', 'replaced_by_new_connection');
+
+    // Unregistered connection rejected with 403
+    const badRes = await app.request('/internal/connection-gateway/events', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer gw-secret',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        id: 'e4',
+        kind: 'inbound.connected',
+        namespace: 'plugin-debug',
+        connectionId: 'conn-unapproved',
+        nodeId: 'node-b',
+        timestamp: Date.now()
+      })
+    });
+    expect(badRes.status).toBe(403);
+  });
+});
