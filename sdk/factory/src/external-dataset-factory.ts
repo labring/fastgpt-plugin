@@ -4,6 +4,10 @@ import type { ExternalDatasetEventNameType } from '@domain/entities/external-dat
 import { PluginTypeEnum, type PluginTypeType } from '@domain/entities/plugin-base.entity';
 import type { InvokePort } from '@domain/ports/invoke.port';
 import {
+  type ExternalDatasetGetDocumentInputType,
+  ExternalDatasetGetDocumentPayloadSchema,
+  ExternalDatasetGetDocumentResultSchema,
+  type ExternalDatasetGetDocumentResultType,
   type ExternalDatasetListDatasetsInputType,
   ExternalDatasetListDatasetsPayloadSchema,
   ExternalDatasetListDatasetsResultSchema,
@@ -54,6 +58,11 @@ export type ExternalDatasetProvider<TSecret extends ExternalDatasetSecretSchema 
     input: ExternalDatasetListDatasetsInputType,
     ctx: ExternalDatasetProviderContext<TSecret>
   ) => Promise<ExternalDatasetListDatasetsResultType>;
+  /** 可选：按需读取命中引用对应的原文（分块上下文、纯文本/Markdown 或安全预览链接） */
+  getDocument?: (
+    input: ExternalDatasetGetDocumentInputType,
+    ctx: ExternalDatasetProviderContext<TSecret>
+  ) => Promise<ExternalDatasetGetDocumentResultType>;
 };
 
 const defaultExternalDatasetInputSchema = z.object({
@@ -87,6 +96,11 @@ export class ExternalDatasetFactory extends PluginFactory {
         if (msg.params.eventName === 'listDatasets') {
           return this.getChannel().createReply(undefined, {
             output: this.handleListDatasets(msg.params.payload, msg.traceId)
+          });
+        }
+        if (msg.params.eventName === 'getDocument') {
+          return this.getChannel().createReply(undefined, {
+            output: this.handleGetDocument(msg.params.payload, msg.traceId)
           });
         }
         return;
@@ -139,6 +153,9 @@ export class ExternalDatasetFactory extends PluginFactory {
     }
     if (typeof this.provider.listDatasets === 'function') {
       events.push('listDatasets');
+    }
+    if (typeof this.provider.getDocument === 'function') {
+      events.push('getDocument');
     }
     return events;
   }
@@ -297,6 +314,57 @@ export class ExternalDatasetFactory extends PluginFactory {
         output.send({
           type: 'error',
           data: getErrText(err, 'Unknown error during externalDataset listDatasets')
+        });
+      } finally {
+        output.end();
+      }
+    })();
+
+    return output;
+  }
+
+  private handleGetDocument(
+    payload: unknown,
+    traceId?: string
+  ): StreamData<PluginStreamMessageType> {
+    const output = StreamData.create<PluginStreamMessageType>();
+
+    void (async () => {
+      try {
+        if (!this.provider.getDocument) {
+          output.send({
+            type: 'error',
+            data: 'This externalDataset plugin does not implement getDocument'
+          });
+          return;
+        }
+
+        const parsed = ExternalDatasetGetDocumentPayloadSchema.safeParse(payload);
+        if (!parsed.success) {
+          output.send({ type: 'error', data: JSON.stringify(parsed.error.issues) });
+          return;
+        }
+
+        const { input, remoteDatasetId, secrets, systemVar } = parsed.data;
+        const resolvedSecrets = this.parseSecrets(secrets);
+        if (!resolvedSecrets.ok) {
+          output.send({ type: 'error', data: resolvedSecrets.error });
+          return;
+        }
+
+        const raw = await this.provider.getDocument(input, {
+          secrets: resolvedSecrets.data,
+          remoteDatasetId,
+          systemVar,
+          invoke: new InvokeClient(this.getChannel(), { invocationId: traceId })
+        });
+
+        const result = ExternalDatasetGetDocumentResultSchema.parse(raw);
+        output.send({ type: 'response', data: result });
+      } catch (err) {
+        output.send({
+          type: 'error',
+          data: getErrText(err, 'Unknown error during externalDataset getDocument')
         });
       } finally {
         output.end();

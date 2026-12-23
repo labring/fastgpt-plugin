@@ -1,3 +1,5 @@
+import type z from 'zod';
+
 import type {
   ExternalDatasetEventNameType,
   ExternalDatasetType
@@ -11,6 +13,10 @@ import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
 import { createError } from '@domain/value-objects/error.vo';
 import {
+  type ExternalDatasetGetDocumentPayloadType,
+  ExternalDatasetGetDocumentResultSchema,
+  type ExternalDatasetGetDocumentResultType,
+  type ExternalDatasetGetDocumentRunInputType,
   type ExternalDatasetListDatasetsPayloadType,
   ExternalDatasetListDatasetsResultSchema,
   type ExternalDatasetListDatasetsResultType,
@@ -224,33 +230,43 @@ export class ExternalDatasetManager implements ExternalDatasetManagerPort {
     );
   }
 
-  async search(
-    input: ExternalDatasetSearchRunInputType,
-    requestOptions?: { signal?: AbortSignal }
-  ): Promise<Result<ExternalDatasetSearchResultType>> {
-    const normalizedSource = input.source ?? 'system';
+  private async invokeEvent<TPayload extends Record<string, unknown>, TResult>({
+    pluginId,
+    source,
+    version,
+    systemVar,
+    eventName,
+    payload,
+    schema,
+    errorInput,
+    signal
+  }: {
+    pluginId: string;
+    source?: PluginSourceType;
+    version?: string;
+    systemVar: ExternalDatasetSearchRunInputType['systemVar'];
+    eventName: ExternalDatasetEventNameType;
+    payload: TPayload;
+    schema: z.ZodType<TResult>;
+    errorInput: Record<string, unknown>;
+    signal?: AbortSignal;
+  }): Promise<Result<TResult>> {
+    const normalizedSource = source ?? 'system';
     const [plugin, resolveErr] = await this.resolveActiveExternalDatasetPlugin({
-      pluginId: input.pluginId,
+      pluginId,
       source: normalizedSource,
-      version: input.version,
-      requiredEvent: 'search'
+      version,
+      requiredEvent: eventName
     });
     if (resolveErr) return failureResult(resolveErr);
 
-    const payload = {
-      input: input.input,
-      ...(input.remoteDatasetId ? { remoteDatasetId: input.remoteDatasetId } : {}),
-      secrets: input.secrets,
-      systemVar: input.systemVar
-    } satisfies ExternalDatasetSearchPayloadType;
-
     const options = {
       ...createPluginInvokeOptions({
-        systemVar: input.systemVar,
-        source: input.source,
+        systemVar,
+        source,
         fastgptBaseUrl: this.deps.fastgptBaseUrl
       }),
-      ...(requestOptions?.signal ? { signal: requestOptions.signal } : {})
+      ...(signal ? { signal } : {})
     };
 
     const [stream, invokeErr] = await this.deps.pluginRuntimeManager.invoke<
@@ -262,7 +278,7 @@ export class ExternalDatasetManager implements ExternalDatasetManagerPort {
         pluginId: plugin.pluginId,
         version: plugin.version
       },
-      eventName: 'search',
+      eventName,
       payload,
       returnStream: true,
       options
@@ -271,13 +287,7 @@ export class ExternalDatasetManager implements ExternalDatasetManagerPort {
     if (invokeErr) {
       return failureResult(
         toPluginInvokeError(invokeErr.error, {
-          input: {
-            queryLength: input.input.query.length,
-            topK: input.input.topK,
-            maxTokens: input.input.maxTokens,
-            hasFilter: Boolean(input.input.filter),
-            imageCount: input.input.imageUrls?.length ?? 0
-          },
+          input: errorInput,
           pluginId: plugin.pluginId,
           source: normalizedSource,
           version: plugin.version
@@ -287,13 +297,41 @@ export class ExternalDatasetManager implements ExternalDatasetManagerPort {
 
     return consumePluginResult({
       stream,
-      schema: ExternalDatasetSearchResultSchema,
+      schema,
       context: {
         pluginId: plugin.pluginId,
         source: normalizedSource,
         version: plugin.version,
-        eventName: 'search'
+        eventName
       }
+    });
+  }
+
+  async search(
+    input: ExternalDatasetSearchRunInputType,
+    requestOptions?: { signal?: AbortSignal }
+  ): Promise<Result<ExternalDatasetSearchResultType>> {
+    return this.invokeEvent({
+      pluginId: input.pluginId,
+      source: input.source,
+      version: input.version,
+      systemVar: input.systemVar,
+      eventName: 'search',
+      payload: {
+        input: input.input,
+        ...(input.remoteDatasetId ? { remoteDatasetId: input.remoteDatasetId } : {}),
+        secrets: input.secrets,
+        systemVar: input.systemVar
+      } satisfies ExternalDatasetSearchPayloadType,
+      schema: ExternalDatasetSearchResultSchema,
+      errorInput: {
+        queryLength: input.input.query.length,
+        topK: input.input.topK,
+        maxTokens: input.input.maxTokens,
+        hasFilter: Boolean(input.input.filter),
+        imageCount: input.input.imageUrls?.length ?? 0
+      },
+      signal: requestOptions?.signal
     });
   }
 
@@ -301,67 +339,22 @@ export class ExternalDatasetManager implements ExternalDatasetManagerPort {
     input: ExternalDatasetValidateRunInputType,
     requestOptions?: { signal?: AbortSignal }
   ): Promise<Result<ExternalDatasetValidateResultType>> {
-    const normalizedSource = input.source ?? 'system';
-    const [plugin, resolveErr] = await this.resolveActiveExternalDatasetPlugin({
+    return this.invokeEvent({
       pluginId: input.pluginId,
-      source: normalizedSource,
+      source: input.source,
       version: input.version,
-      requiredEvent: 'validate'
-    });
-    if (resolveErr) return failureResult(resolveErr);
-
-    const payload = {
-      ...(input.remoteDatasetId ? { remoteDatasetId: input.remoteDatasetId } : {}),
-      secrets: input.secrets,
-      systemVar: input.systemVar
-    } satisfies ExternalDatasetValidatePayloadType;
-
-    const options = {
-      ...createPluginInvokeOptions({
-        systemVar: input.systemVar,
-        source: input.source,
-        fastgptBaseUrl: this.deps.fastgptBaseUrl
-      }),
-      ...(requestOptions?.signal ? { signal: requestOptions.signal } : {})
-    };
-
-    const [stream, invokeErr] = await this.deps.pluginRuntimeManager.invoke<
-      PluginStreamMessageType,
-      true
-    >({
-      uniqueId: {
-        etag: plugin.etag,
-        pluginId: plugin.pluginId,
-        version: plugin.version
-      },
+      systemVar: input.systemVar,
       eventName: 'validate',
-      payload,
-      returnStream: true,
-      options
-    });
-
-    if (invokeErr) {
-      return failureResult(
-        toPluginInvokeError(invokeErr.error, {
-          input: {
-            hasRemoteDatasetId: Boolean(input.remoteDatasetId)
-          },
-          pluginId: plugin.pluginId,
-          source: normalizedSource,
-          version: plugin.version
-        })
-      );
-    }
-
-    return consumePluginResult({
-      stream,
+      payload: {
+        ...(input.remoteDatasetId ? { remoteDatasetId: input.remoteDatasetId } : {}),
+        secrets: input.secrets,
+        systemVar: input.systemVar
+      } satisfies ExternalDatasetValidatePayloadType,
       schema: ExternalDatasetValidateResultSchema,
-      context: {
-        pluginId: plugin.pluginId,
-        source: normalizedSource,
-        version: plugin.version,
-        eventName: 'validate'
-      }
+      errorInput: {
+        hasRemoteDatasetId: Boolean(input.remoteDatasetId)
+      },
+      signal: requestOptions?.signal
     });
   }
 
@@ -369,69 +362,51 @@ export class ExternalDatasetManager implements ExternalDatasetManagerPort {
     input: ExternalDatasetListDatasetsRunInputType,
     requestOptions?: { signal?: AbortSignal }
   ): Promise<Result<ExternalDatasetListDatasetsResultType>> {
-    const normalizedSource = input.source ?? 'system';
-    const [plugin, resolveErr] = await this.resolveActiveExternalDatasetPlugin({
+    return this.invokeEvent({
       pluginId: input.pluginId,
-      source: normalizedSource,
+      source: input.source,
       version: input.version,
-      requiredEvent: 'listDatasets'
-    });
-    if (resolveErr) return failureResult(resolveErr);
-
-    const payload = {
-      ...(input.input ? { input: input.input } : {}),
-      secrets: input.secrets,
-      systemVar: input.systemVar
-    } satisfies ExternalDatasetListDatasetsPayloadType;
-
-    const options = {
-      ...createPluginInvokeOptions({
-        systemVar: input.systemVar,
-        source: input.source,
-        fastgptBaseUrl: this.deps.fastgptBaseUrl
-      }),
-      ...(requestOptions?.signal ? { signal: requestOptions.signal } : {})
-    };
-
-    const [stream, invokeErr] = await this.deps.pluginRuntimeManager.invoke<
-      PluginStreamMessageType,
-      true
-    >({
-      uniqueId: {
-        etag: plugin.etag,
-        pluginId: plugin.pluginId,
-        version: plugin.version
-      },
+      systemVar: input.systemVar,
       eventName: 'listDatasets',
-      payload,
-      returnStream: true,
-      options
-    });
-
-    if (invokeErr) {
-      return failureResult(
-        toPluginInvokeError(invokeErr.error, {
-          input: {
-            page: input.input?.page,
-            pageSize: input.input?.pageSize,
-            hasKeyword: Boolean(input.input?.keyword)
-          },
-          pluginId: plugin.pluginId,
-          source: normalizedSource,
-          version: plugin.version
-        })
-      );
-    }
-
-    return consumePluginResult({
-      stream,
+      payload: {
+        ...(input.input ? { input: input.input } : {}),
+        secrets: input.secrets,
+        systemVar: input.systemVar
+      } satisfies ExternalDatasetListDatasetsPayloadType,
       schema: ExternalDatasetListDatasetsResultSchema,
-      context: {
-        pluginId: plugin.pluginId,
-        source: normalizedSource,
-        version: plugin.version,
-        eventName: 'listDatasets'
-      }
+      errorInput: {
+        page: input.input?.page,
+        pageSize: input.input?.pageSize,
+        hasKeyword: Boolean(input.input?.keyword)
+      },
+      signal: requestOptions?.signal
+    });
+  }
+
+  async getDocument(
+    input: ExternalDatasetGetDocumentRunInputType,
+    requestOptions?: { signal?: AbortSignal }
+  ): Promise<Result<ExternalDatasetGetDocumentResultType>> {
+    return this.invokeEvent({
+      pluginId: input.pluginId,
+      source: input.source,
+      version: input.version,
+      systemVar: input.systemVar,
+      eventName: 'getDocument',
+      payload: {
+        input: input.input,
+        ...(input.remoteDatasetId ? { remoteDatasetId: input.remoteDatasetId } : {}),
+        secrets: input.secrets,
+        systemVar: input.systemVar
+      } satisfies ExternalDatasetGetDocumentPayloadType,
+      schema: ExternalDatasetGetDocumentResultSchema,
+      errorInput: {
+        hasRemoteDatasetId: Boolean(input.remoteDatasetId),
+        hasDocumentId: Boolean(input.input.documentId),
+        page: input.input.page,
+        pageSize: input.input.pageSize
+      },
+      signal: requestOptions?.signal
     });
   }
 }

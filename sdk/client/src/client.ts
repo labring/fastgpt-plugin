@@ -1,4 +1,5 @@
 import {
+  ExternalDatasetGetDocumentInputDTOSchema,
   ExternalDatasetGetParamsDTOSchema,
   ExternalDatasetListDatasetsInputDTOSchema,
   ExternalDatasetSearchInputDTOSchema,
@@ -46,6 +47,8 @@ import { ClientTransport } from './transport';
 import type {
   ClientRequestOptions,
   ExternalDatasetDetailType,
+  ExternalDatasetGetDocumentParamsType,
+  ExternalDatasetGetDocumentResultType,
   ExternalDatasetGetParamsType,
   ExternalDatasetListDatasetsParamsType,
   ExternalDatasetListDatasetsResultType,
@@ -232,6 +235,20 @@ export class FastGPTPluginClient {
     return this.transport.requestData<ExternalDatasetListDatasetsResultType>({
       path: this.withApiPath(ExternalDatasetContract.ListDatasets.meta.path),
       method: ExternalDatasetContract.ListDatasets.meta.method,
+      body,
+      signal: requestOptions?.signal
+    });
+  }
+
+  async getExternalDatasetDocument(
+    params: ExternalDatasetGetDocumentParamsType,
+    requestOptions?: ClientRequestOptions
+  ): Promise<ExternalDatasetGetDocumentResultType> {
+    const body = ExternalDatasetGetDocumentInputDTOSchema.parse(params);
+
+    return this.transport.requestData<ExternalDatasetGetDocumentResultType>({
+      path: this.withApiPath(ExternalDatasetContract.GetDocument.meta.path),
+      method: ExternalDatasetContract.GetDocument.meta.method,
       body,
       signal: requestOptions?.signal
     });

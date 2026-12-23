@@ -14,7 +14,12 @@ import { externalDatasetPluginCodec } from './codec/external-dataset.codec';
 import { ExternalDatasetManager } from './external-dataset.impl';
 
 const makeExternalDatasetPlugin = (
-  supportedEvents: ('search' | 'validate' | 'listDatasets')[] = ['search', 'validate', 'listDatasets']
+  supportedEvents: ('search' | 'validate' | 'listDatasets' | 'getDocument')[] = [
+    'search',
+    'validate',
+    'listDatasets',
+    'getDocument'
+  ]
 ) =>
   ExternalDatasetSchema.parse({
     pluginId: 'dify-dataset',
@@ -31,15 +36,22 @@ const makeExternalDatasetPlugin = (
   });
 
 describe('externalDataset codec & event gates', () => {
-  it('registers search, validate, listDatasets in PluginTypeEventNames', () => {
-    expect(PluginTypeEventNames.externalDataset).toEqual(['search', 'validate', 'listDatasets']);
+  it('registers search, validate, listDatasets, getDocument in PluginTypeEventNames', () => {
+    expect(PluginTypeEventNames.externalDataset).toEqual([
+      'search',
+      'validate',
+      'listDatasets',
+      'getDocument'
+    ]);
     expect(isPluginEventSupported('externalDataset', 'search')).toBe(true);
     expect(isPluginEventSupported('externalDataset', 'validate')).toBe(true);
     expect(isPluginEventSupported('externalDataset', 'listDatasets')).toBe(true);
+    expect(isPluginEventSupported('externalDataset', 'getDocument')).toBe(true);
     expect(isPluginEventSupported('externalDataset', 'run')).toBe(false);
     expect(isPluginEventSupported('tool', 'search')).toBe(false);
     expect(isKnownPluginEvent('search')).toBe(true);
     expect(isKnownPluginEvent('listDatasets')).toBe(true);
+    expect(isKnownPluginEvent('getDocument')).toBe(true);
   });
 
   it('roundtrips externalDataset entity through codec', () => {
@@ -101,7 +113,12 @@ describe('ExternalDatasetManager', () => {
 
     const [detail, err] = await manager.detail({ pluginId: 'dify-dataset' });
     expect(err).toBeNull();
-    expect(detail?.supportedEvents).toEqual(['search', 'validate', 'listDatasets']);
+    expect(detail?.supportedEvents).toEqual([
+      'search',
+      'validate',
+      'listDatasets',
+      'getDocument'
+    ]);
     expect(detail?.isLatestVersion).toBe(true);
 
     pluginRepo.getPluginByUserPluginId.mockResolvedValueOnce(
@@ -146,6 +163,51 @@ describe('ExternalDatasetManager', () => {
       systemVar
     });
     expect(listErr).not.toBeNull();
+
+    const [, docErr] = await manager.getDocument({
+      pluginId: 'dify-dataset',
+      remoteDatasetId: 'remote-1',
+      input: { documentId: 'doc-1' },
+      secrets: { apiKey: 'sk-test' },
+      systemVar
+    });
+    expect(docErr).not.toBeNull();
+  });
+
+  it('invokes getDocument when supported and validates discriminated union output', async () => {
+    const plugin = makeExternalDatasetPlugin(['search', 'getDocument']);
+    const { manager, pluginRuntimeManager } = createManager(plugin, {
+      kind: 'chunks',
+      documentId: 'doc-1',
+      title: 'Guide.md',
+      chunks: [{ id: 'seg-1', content: 'Full paragraph', chunkIndex: 0 }],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+      hasMore: false
+    });
+
+    const [docRes, docErr] = await manager.getDocument({
+      pluginId: 'dify-dataset',
+      remoteDatasetId: 'remote-1',
+      input: { documentId: 'doc-1', chunkId: 'seg-1', page: 1, pageSize: 20 },
+      secrets: { apiKey: 'sk-test' },
+      systemVar
+    });
+    expect(docErr).toBeNull();
+    expect(docRes?.kind).toBe('chunks');
+    if (docRes?.kind === 'chunks') {
+      expect(docRes.chunks).toHaveLength(1);
+    }
+    expect(pluginRuntimeManager.invoke).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventName: 'getDocument',
+        payload: expect.objectContaining({
+          remoteDatasetId: 'remote-1',
+          input: expect.objectContaining({ documentId: 'doc-1' })
+        })
+      })
+    );
   });
 
   it('returns error when plugin is not found', async () => {

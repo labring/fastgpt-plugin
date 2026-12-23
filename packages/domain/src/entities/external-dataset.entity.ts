@@ -2,7 +2,12 @@ import z from 'zod';
 
 import { PluginBaseSchema, PluginTypeEnum } from './plugin-base.entity';
 
-export const ExternalDatasetEventNameSchema = z.enum(['search', 'validate', 'listDatasets']);
+export const ExternalDatasetEventNameSchema = z.enum([
+  'search',
+  'validate',
+  'listDatasets',
+  'getDocument'
+]);
 export type ExternalDatasetEventNameType = z.infer<typeof ExternalDatasetEventNameSchema>;
 
 export const ExternalDatasetMetaSchema = z

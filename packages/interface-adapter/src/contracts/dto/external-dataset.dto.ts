@@ -2,6 +2,8 @@ import { z } from 'zod';
 
 import { ExternalDatasetDetailSchema } from '@domain/ports/plugin/external-dataset.port';
 import {
+  ExternalDatasetGetDocumentInputSchema,
+  ExternalDatasetGetDocumentResultSchema,
   ExternalDatasetListDatasetsInputSchema,
   ExternalDatasetListDatasetsResultSchema,
   ExternalDatasetSearchInputSchema,
@@ -79,4 +81,24 @@ export type ExternalDatasetListDatasetsInputDTOType = z.infer<
 export const ExternalDatasetListDatasetsResultDTOSchema = ExternalDatasetListDatasetsResultSchema;
 export type ExternalDatasetListDatasetsResultDTOType = z.infer<
   typeof ExternalDatasetListDatasetsResultDTOSchema
+>;
+
+export const ExternalDatasetGetDocumentInputDTOSchema = z
+  .object({
+    pluginId: z.string(),
+    version: z.string().optional(),
+    source: PluginSourceDTOSchema.optional(),
+    remoteDatasetId: z.string().optional(),
+    secrets: z.record(z.string(), z.unknown()).optional(),
+    systemVar: SystemVarDTOSchema,
+    input: ExternalDatasetGetDocumentInputSchema
+  })
+  .strict();
+export type ExternalDatasetGetDocumentInputDTOType = z.infer<
+  typeof ExternalDatasetGetDocumentInputDTOSchema
+>;
+
+export const ExternalDatasetGetDocumentResultDTOSchema = ExternalDatasetGetDocumentResultSchema;
+export type ExternalDatasetGetDocumentResultDTOType = z.infer<
+  typeof ExternalDatasetGetDocumentResultDTOSchema
 >;

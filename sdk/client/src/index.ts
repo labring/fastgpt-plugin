@@ -6,7 +6,11 @@ export type {
   EmbeddingModelItemType,
   ExternalDatasetChunkType,
   ExternalDatasetDetailType,
+  ExternalDatasetDocumentChunkType,
   ExternalDatasetEventNameType,
+  ExternalDatasetGetDocumentInputType,
+  ExternalDatasetGetDocumentParamsType,
+  ExternalDatasetGetDocumentResultType,
   ExternalDatasetGetParamsType,
   ExternalDatasetListDatasetsInputType,
   ExternalDatasetListDatasetsParamsType,
@@ -120,6 +124,11 @@ export {
 export { ExternalDatasetDetailSchema } from '@domain/ports/plugin/external-dataset.port';
 export {
   ExternalDatasetChunkSchema,
+  ExternalDatasetDocumentChunkSchema,
+  ExternalDatasetGetDocumentInputSchema,
+  ExternalDatasetGetDocumentPayloadSchema,
+  ExternalDatasetGetDocumentResultSchema,
+  ExternalDatasetGetDocumentRunInputSchema,
   ExternalDatasetListDatasetsInputSchema,
   ExternalDatasetListDatasetsPayloadSchema,
   ExternalDatasetListDatasetsResultSchema,

@@ -26,6 +26,7 @@ export type ExternalDatasetSearchInputType = z.infer<typeof ExternalDatasetSearc
 
 export const ExternalDatasetChunkSchema = z.object({
   id: z.string().optional(),
+  documentId: z.string().min(1).optional(),
   content: z.string(),
   title: z.string().optional(),
   sourceName: z.string().optional(),
@@ -80,6 +81,67 @@ export type ExternalDatasetListDatasetsResultType = z.infer<
   typeof ExternalDatasetListDatasetsResultSchema
 >;
 
+export const ExternalDatasetGetDocumentInputSchema = z
+  .object({
+    documentId: z.string().min(1),
+    chunkId: z.string().min(1).optional(),
+    chunkIndex: z.number().int().nonnegative().optional(),
+    page: z.number().int().positive().optional(),
+    pageSize: z.number().int().positive().max(100).optional()
+  })
+  .strict();
+
+export type ExternalDatasetGetDocumentInputType = z.infer<
+  typeof ExternalDatasetGetDocumentInputSchema
+>;
+
+export const ExternalDatasetDocumentChunkSchema = z.object({
+  id: z.string().optional(),
+  content: z.string(),
+  chunkIndex: z.number().int().optional(),
+  title: z.string().optional(),
+  metadata: z.record(z.string(), z.unknown()).optional()
+});
+
+export type ExternalDatasetDocumentChunkType = z.infer<typeof ExternalDatasetDocumentChunkSchema>;
+
+export const ExternalDatasetGetDocumentResultSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('chunks'),
+    documentId: z.string().min(1),
+    title: z.string().optional(),
+    sourceUrl: z.string().optional(),
+    chunks: z.array(ExternalDatasetDocumentChunkSchema),
+    total: z.number().int().nonnegative().optional(),
+    page: z.number().int().positive().optional(),
+    pageSize: z.number().int().positive().optional(),
+    hasMore: z.boolean().optional()
+  }),
+  z.object({
+    kind: z.literal('text'),
+    documentId: z.string().min(1),
+    title: z.string().optional(),
+    sourceUrl: z.string().optional(),
+    content: z.string().max(2 * 1024 * 1024),
+    mimeType: z.enum(['text/plain', 'text/markdown']).optional()
+  }),
+  z.object({
+    kind: z.literal('url'),
+    documentId: z.string().min(1),
+    title: z.string().optional(),
+    url: z
+      .string()
+      .url()
+      .refine((val) => /^https?:\/\//i.test(val.trim()), {
+        message: 'Only http(s) URLs are allowed'
+      })
+  })
+]);
+
+export type ExternalDatasetGetDocumentResultType = z.infer<
+  typeof ExternalDatasetGetDocumentResultSchema
+>;
+
 /* ------------ Runtime event payloads (PluginRuntimeManager -> PluginFactory) -------------- */
 
 export const ExternalDatasetSearchPayloadSchema = z.object({
@@ -106,6 +168,16 @@ export const ExternalDatasetListDatasetsPayloadSchema = z.object({
 });
 export type ExternalDatasetListDatasetsPayloadType = z.infer<
   typeof ExternalDatasetListDatasetsPayloadSchema
+>;
+
+export const ExternalDatasetGetDocumentPayloadSchema = z.object({
+  input: ExternalDatasetGetDocumentInputSchema,
+  remoteDatasetId: z.string().optional(),
+  secrets: z.record(z.string(), z.unknown()).optional(),
+  systemVar: SystemVarSchema
+});
+export type ExternalDatasetGetDocumentPayloadType = z.infer<
+  typeof ExternalDatasetGetDocumentPayloadSchema
 >;
 
 /* ------------ Manager / HTTP run inputs -------------- */
@@ -145,4 +217,17 @@ export const ExternalDatasetListDatasetsRunInputSchema = z.object({
 });
 export type ExternalDatasetListDatasetsRunInputType = z.infer<
   typeof ExternalDatasetListDatasetsRunInputSchema
+>;
+
+export const ExternalDatasetGetDocumentRunInputSchema = z.object({
+  pluginId: z.string(),
+  version: z.preprocess(emptyToUndefined, z.string().optional()),
+  source: PluginSourceSchema.optional(),
+  remoteDatasetId: z.preprocess(emptyToUndefined, z.string().optional()),
+  input: ExternalDatasetGetDocumentInputSchema,
+  secrets: z.record(z.string(), z.unknown()).optional(),
+  systemVar: SystemVarSchema
+});
+export type ExternalDatasetGetDocumentRunInputType = z.infer<
+  typeof ExternalDatasetGetDocumentRunInputSchema
 >;
