@@ -1,32 +1,34 @@
 import {
   type ConnectionGatewayClient,
-  GATEWAY_SIGNATURE_HEADER,
-  GATEWAY_TIMESTAMP_HEADER,
-  GatewayUplinkEventSchema,
-  verifyGatewayWebhookSignature
+  GatewayUplinkEventSchema
 } from '@fastgpt-plugin/connection-gateway-protocol';
 import { GatewayEventsContract } from '@interface-adapter/contracts/route/gateway-events.contract';
-import { HTTPException } from 'hono/http-exception';
-import type z from 'zod';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
 
 import type { PluginDebugConnectionPort } from '@domain/ports/plugin/plugin-debug-connection.port';
-import { makeHandleGatewayUplinkEventUC } from '@usecase/plugin/handle-gateway-uplink-event.uc';
+import {
+  GatewayUplinkEventErrorCode,
+  makeHandleGatewayUplinkEventUC
+} from '@usecase/plugin/handle-gateway-uplink-event.uc';
 import { serverEnv } from '@infrastructure/env';
 import { createBearerHonoAuthMiddleware } from '@infrastructure/hono/middleware/auth';
-import { createOpenAPIHono, createRoute, R } from '@infrastructure/hono/utils/response';
+import {
+  createOpenAPIHono,
+  createRoute,
+  jsonResponse,
+  R
+} from '@infrastructure/hono/utils/response';
 import { getLogger, mod } from '@infrastructure/logger';
 
 export type GatewayEventsRouteDeps = {
   pluginDebugConnectionStore: PluginDebugConnectionPort;
   gatewayClient?: Pick<ConnectionGatewayClient, 'close'>;
   gatewayAuthToken?: string;
-  gatewayWebhookHmacSecret?: string;
 };
 
 /**
  * 接收 Connection Gateway HttpUplinkSink 推送的上行事件：
- * - 强制要求合法 Bearer Token（CONNECTION_GATEWAY_AUTH_TOKEN，未配置时 fail-closed 拒绝）；
- * - 若配置了 gatewayWebhookHmacSecret，同时校验 HMAC-SHA256 签名与时间戳窗口。
+ * 强制要求合法 Bearer Token（CONNECTION_GATEWAY_AUTH_TOKEN，未配置时 fail-closed 拒绝）。
  */
 export const makeGatewayEventsRoute = (deps: GatewayEventsRouteDeps) => {
   const route = createOpenAPIHono();
@@ -39,23 +41,6 @@ export const makeGatewayEventsRoute = (deps: GatewayEventsRouteDeps) => {
   });
 
   route.use('/internal/connection-gateway/*', createBearerHonoAuthMiddleware(authToken));
-
-  if (deps.gatewayWebhookHmacSecret) {
-    const hmacSecret = deps.gatewayWebhookHmacSecret;
-    route.use('/internal/connection-gateway/*', async (c, next) => {
-      const rawBody = await c.req.raw.clone().text();
-      const valid = verifyGatewayWebhookSignature({
-        secret: hmacSecret,
-        timestamp: c.req.header(GATEWAY_TIMESTAMP_HEADER),
-        rawBody,
-        signature: c.req.header(GATEWAY_SIGNATURE_HEADER)
-      });
-      if (!valid) {
-        throw new HTTPException(401, { message: 'Invalid gateway webhook signature' });
-      }
-      await next();
-    });
-  }
 
   route.openapi(
     createRoute({
@@ -79,25 +64,25 @@ export const makeGatewayEventsRoute = (deps: GatewayEventsRouteDeps) => {
     }),
     async (c) => {
       const event = c.req.valid('json');
-      const result = await handleEventUC(event);
-      if (!result.accepted) {
-        return R.fail(c, result.status, result.message);
+      const [result, err] = await handleEventUC(event);
+      if (err) {
+        return R.fail(c, mapUplinkErrorStatus(err.code), err.message ?? err.error.message);
       }
 
-      return R.success(c, { accepted: true });
+      return R.success(c, result);
     }
   );
 
   return route;
 };
 
-function jsonResponse(schema: z.ZodType) {
-  return {
-    description: 'JSON response',
-    content: {
-      'application/json': {
-        schema
-      }
-    }
-  };
+const UPLINK_ERROR_STATUS_MAP: Record<string, ContentfulStatusCode> = {
+  [GatewayUplinkEventErrorCode.unsupportedNamespace]: 400,
+  [GatewayUplinkEventErrorCode.unsupportedPayload]: 400,
+  [GatewayUplinkEventErrorCode.connectionNotAuthorized]: 403,
+  [GatewayUplinkEventErrorCode.activeConnectionNotFound]: 404
+};
+
+function mapUplinkErrorStatus(code: string | undefined): ContentfulStatusCode {
+  return (code ? UPLINK_ERROR_STATUS_MAP[code] : undefined) ?? 400;
 }

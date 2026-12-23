@@ -1,8 +1,3 @@
-import {
-  GATEWAY_SIGNATURE_HEADER,
-  GATEWAY_TIMESTAMP_HEADER,
-  signGatewayWebhookPayload
-} from '@fastgpt-plugin/connection-gateway-protocol';
 import { describe, expect, it, vi } from 'vitest';
 
 import { PluginTypeEnum } from '@domain/entities/plugin.entity';
@@ -138,7 +133,7 @@ describe('gateway-events.route', () => {
     expect(badRes.status).toBe(403);
   });
 
-  it('fails closed (401) when gatewayAuthToken is empty and supports optional HMAC verification', async () => {
+  it('fails closed (401) when gatewayAuthToken is empty', async () => {
     const store = new InMemoryPluginDebugConnectionStore();
     const unconfiguredApp = makeGatewayEventsRoute({
       pluginDebugConnectionStore: store,
@@ -163,37 +158,6 @@ describe('gateway-events.route', () => {
       body
     });
     expect(noTokenRes.status).toBe(401);
-
-    const hmacSecret = 'webhook-signing-secret-32-chars-min';
-    const hmacApp = makeGatewayEventsRoute({
-      pluginDebugConnectionStore: store,
-      gatewayAuthToken: 'gw-secret',
-      gatewayWebhookHmacSecret: hmacSecret
-    });
-
-    const missingSigRes = await hmacApp.request('/internal/connection-gateway/events', {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer gw-secret',
-        'Content-Type': 'application/json'
-      },
-      body
-    });
-    expect(missingSigRes.status).toBe(401);
-
-    const ts = Date.now();
-    const sig = signGatewayWebhookPayload(hmacSecret, ts, body);
-    const validSigRes = await hmacApp.request('/internal/connection-gateway/events', {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer gw-secret',
-        'Content-Type': 'application/json',
-        [GATEWAY_TIMESTAMP_HEADER]: String(ts),
-        [GATEWAY_SIGNATURE_HEADER]: sig
-      },
-      body
-    });
-    expect(validSigRes.status).toBe(200);
   });
 
   it('authenticates with CONNECTION_GATEWAY_AUTH_TOKEN even when mounted behind global app AUTH_TOKEN middleware', async () => {

@@ -46,7 +46,10 @@ export const fileTTLManager = new FileTTLManager({
 
 export const redisClient = RedisClient.getInstance();
 
-export const pluginDebugConnectionStore = new RedisPluginDebugConnectionStore(redisClient.getClient);
+export const pluginDebugConnectionStore = new RedisPluginDebugConnectionStore(
+  redisClient.getClient,
+  serverEnv.CONNECTION_GATEWAY_DEBUG_SESSION_TTL_MS
+);
 
 export const gatewayClient = serverEnv.CONNECTION_GATEWAY_BASE_URL
   ? new ConnectionGatewayClient({

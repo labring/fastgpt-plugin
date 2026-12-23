@@ -35,3 +35,42 @@ export interface PluginDebugConnectionPort {
 
   clearBySource(source: string): Promise<{ previousConnId?: string }>;
 }
+
+export type DebugConnectionLivenessChecker = (
+  connId: string,
+  signal?: AbortSignal
+) => Promise<{ connected: boolean } | null>;
+
+export type ResolvedDebugConnection = {
+  active: PluginDebugActiveConnection;
+  ownerAlive: boolean;
+};
+
+/**
+ * 统一查询调试源的活跃连接并通过 Gateway 探测实时存活态，供状态接口、插件叠加仓库与运行时复用。
+ */
+export async function resolveDebugConnectionState(input: {
+  source: string;
+  debugConnectionStore: Pick<PluginDebugConnectionPort, 'getActiveBySource'>;
+  getConnection?: DebugConnectionLivenessChecker;
+  signal?: AbortSignal;
+  swallowGatewayError?: boolean;
+}): Promise<ResolvedDebugConnection | null> {
+  const active = await input.debugConnectionStore.getActiveBySource(input.source);
+  if (!active) {
+    return null;
+  }
+
+  if (!input.getConnection) {
+    return { active, ownerAlive: false };
+  }
+
+  const status = input.swallowGatewayError
+    ? await input.getConnection(active.connId, input.signal).catch(() => null)
+    : await input.getConnection(active.connId, input.signal);
+
+  return {
+    active,
+    ownerAlive: status?.connected === true
+  };
+}

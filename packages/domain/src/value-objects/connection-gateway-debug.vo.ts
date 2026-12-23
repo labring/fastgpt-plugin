@@ -4,13 +4,9 @@ import { PluginTypeEnum } from '../entities/plugin.entity';
 import { PluginInvokeEventnameSchema } from '../ports/plugin/plugin-runtime-manager.port';
 
 import { I18nStringSchema } from './i18n-string.vo';
-import { PluginStreamMessageSchema } from './plugin-stream.vo';
 import { SystemVarSchema } from './system-var.vo';
 
 export const CONNECTION_GATEWAY_PLUGIN_DEBUG_NAMESPACE = 'plugin-debug';
-export const CONNECTION_GATEWAY_PLUGIN_DEBUG_CONSUMER_TYPE = 'plugin-debug';
-export const CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY = 'invoke';
-export const CONNECTION_GATEWAY_BIND_CAPABILITY = 'gateway.bind';
 
 const DebugTextSchema = z.union([z.string(), I18nStringSchema]);
 
@@ -67,56 +63,4 @@ export const ConnectionGatewayPluginDebugRequestPayloadSchema = z.object({
 });
 export type ConnectionGatewayPluginDebugRequestPayload = z.infer<
   typeof ConnectionGatewayPluginDebugRequestPayloadSchema
->;
-
-export const ConnectionGatewayPluginDebugCancelPayloadSchema = z.object({
-  kind: z.literal('plugin-debug.cancel'),
-  reason: z.string().optional()
-});
-export type ConnectionGatewayPluginDebugCancelPayload = z.infer<
-  typeof ConnectionGatewayPluginDebugCancelPayloadSchema
->;
-
-export function createPluginDebugCancelPayload(
-  reason?: string
-): ConnectionGatewayPluginDebugCancelPayload {
-  return {
-    kind: 'plugin-debug.cancel',
-    ...(reason ? { reason } : {})
-  };
-}
-
-export const ConnectionGatewayPluginDebugResponsePayloadSchema = z.discriminatedUnion('kind', [
-  z.object({
-    kind: z.literal('plugin-debug.accepted')
-  }),
-  z.object({
-    kind: z.literal('plugin-debug.error'),
-    message: z.string(),
-    code: z.string().optional(),
-    data: z.unknown().optional()
-  })
-]);
-export type ConnectionGatewayPluginDebugResponsePayload = z.infer<
-  typeof ConnectionGatewayPluginDebugResponsePayloadSchema
->;
-
-export const ConnectionGatewayPluginDebugStreamPayloadSchema = z.discriminatedUnion('event', [
-  z.object({
-    kind: z.literal('plugin-debug.stream'),
-    event: z.literal('chunk'),
-    data: PluginStreamMessageSchema
-  }),
-  z.object({
-    kind: z.literal('plugin-debug.stream'),
-    event: z.literal('end')
-  }),
-  z.object({
-    kind: z.literal('plugin-debug.stream'),
-    event: z.literal('error'),
-    message: z.string()
-  })
-]);
-export type ConnectionGatewayPluginDebugStreamPayload = z.infer<
-  typeof ConnectionGatewayPluginDebugStreamPayloadSchema
 >;

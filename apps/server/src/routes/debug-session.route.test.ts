@@ -107,6 +107,7 @@ describe('debug session route', () => {
       }),
       gatewayTokenSigner: new HmacGatewayConnectToken('test-secret'),
       gatewayPublicUrl: 'ws://localhost:3011/connection-gateway/v1',
+      debugTicketTtlMs: 90_000,
       pluginDebugConnectionStore: store,
       pluginDebugSessionRepo: {
         exchangeConnectionKey: vi.fn(async () => ({
@@ -138,6 +139,10 @@ describe('debug session route', () => {
     });
 
     expect(response.status).toBe(200);
+    const payload = (await response.json()) as { data: { expiresAt: number } };
+    const remainingMs = payload.data.expiresAt - Date.now();
+    expect(remainingMs).toBeGreaterThan(80_000);
+    expect(remainingMs).toBeLessThanOrEqual(90_000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith(
       'http://localhost:3010/internal/connections/gateway-conn-old',

@@ -8,7 +8,10 @@ import {
 import { ModerationSchema } from '@domain/entities/moderation.entity';
 import { type PluginType, PluginTypeEnum } from '@domain/entities/plugin.entity';
 import { ToolSchema } from '@domain/entities/tool.entity';
-import type { PluginDebugConnectionPort } from '@domain/ports/plugin/plugin-debug-connection.port';
+import {
+  type PluginDebugConnectionPort,
+  resolveDebugConnectionState
+} from '@domain/ports/plugin/plugin-debug-connection.port';
 import type {
   PluginListInputType,
   PluginListOutputType,
@@ -271,8 +274,14 @@ export class DebugPluginRepoOverlay implements PluginRepoPort {
     }
 
     try {
-      const active = await this.deps.debugConnectionStore.getActiveBySource(source);
-      if (!active) {
+      const resolved = await resolveDebugConnectionState({
+        source,
+        debugConnectionStore: this.deps.debugConnectionStore,
+        getConnection: this.deps.gatewayClient
+          ? (connId, signal) => this.deps.gatewayClient!.getConnection(connId, signal)
+          : undefined
+      });
+      if (!resolved) {
         return failureResult(
           createError(ErrorCode.connectionGatewaySessionNotFound, {
             message: `Debug plugin session is not connected: ${source}`,
@@ -287,27 +296,24 @@ export class DebugPluginRepoOverlay implements PluginRepoPort {
         );
       }
 
-      if (this.deps.gatewayClient) {
-        const live = await this.deps.gatewayClient.getConnection(active.connId);
-        if (!live || !live.connected) {
-          return failureResult(
-            createError(ErrorCode.connectionGatewaySessionNotFound, {
-              message: `Debug plugin session is not connected: ${source}`,
-              reason: {
-                en: `Debug plugin session is not connected: ${source}`,
-                'zh-CN': `调试插件会话未连接: ${source}`
-              },
-              data: {
-                source,
-                connId: active.connId,
-                ownerAlive: false
-              }
-            })
-          );
-        }
+      if (this.deps.gatewayClient && !resolved.ownerAlive) {
+        return failureResult(
+          createError(ErrorCode.connectionGatewaySessionNotFound, {
+            message: `Debug plugin session is not connected: ${source}`,
+            reason: {
+              en: `Debug plugin session is not connected: ${source}`,
+              'zh-CN': `调试插件会话未连接: ${source}`
+            },
+            data: {
+              source,
+              connId: resolved.active.connId,
+              ownerAlive: false
+            }
+          })
+        );
       }
 
-      return successResult(active.metadata);
+      return successResult(resolved.active.metadata);
     } catch (error) {
       if (error instanceof ConnectionGatewayHttpError) {
         const code =

@@ -306,6 +306,48 @@ describe('connectDebugGateway (gw.ws.v2)', () => {
       code: GatewayProtocolErrorCode.connectionAlreadyExists
     });
   });
+
+  it('propagates the original non-retryable error on initial connect without unhandled rejection', async () => {
+    const socket = new FakeWebSocket();
+    vi.stubGlobal('WebSocket', makeWebSocketConstructor(socket));
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      const clientPromise = connectDebugGateway({
+        targets: [makeTarget()],
+        options: {
+          ...makeOptions(),
+          reconnect: true,
+          reconnectIntervalMs: 100
+        }
+      });
+
+      socket.open();
+      await vi.waitFor(() => expect(socket.sent).toHaveLength(1));
+      socket.receive({
+        protocol: GATEWAY_WS_PROTOCOL,
+        type: 'error',
+        requestId: (socket.sent[0] as { requestId: string }).requestId,
+        code: GatewayProtocolErrorCode.unsupportedProtocol,
+        message: 'Upgrade to gw.ws.v2'
+      });
+
+      await expect(clientPromise).rejects.toMatchObject({
+        code: GatewayProtocolErrorCode.unsupportedProtocol,
+        message: 'Upgrade to gw.ws.v2'
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });
 
 class FakeWebSocket {

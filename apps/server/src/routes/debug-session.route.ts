@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto';
-
 import {
   type ConnectionGatewayClient,
   type HmacGatewayConnectToken
@@ -11,17 +9,26 @@ import {
   PluginDebugSessionRevokeRequestDTOSchema
 } from '@interface-adapter/contracts/dto/plugin-debug-session.dto';
 import { PluginDebugSessionContract } from '@interface-adapter/contracts/route/plugin-debug-session.contract';
-import z from 'zod';
 
 import type { PluginDebugConnectionPort } from '@domain/ports/plugin/plugin-debug-connection.port';
 import type { PluginDebugSessionPort } from '@domain/ports/plugin/plugin-debug-session.port';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
-import { CONNECTION_GATEWAY_PLUGIN_DEBUG_NAMESPACE } from '@domain/value-objects/connection-gateway-debug.vo';
 import { createError, isExpectedClientError } from '@domain/value-objects/error.vo';
 import type { PluginDebugSession } from '@domain/value-objects/plugin-debug-session.vo';
+import { makeExchangeDebugConnectionKeyUC } from '@usecase/plugin/debug-session-exchange.uc';
+import {
+  DebugChannelStatusErrorCode,
+  type GatewayStatusCompatView,
+  makeGetDebugChannelStatusUC
+} from '@usecase/plugin/debug-session-status.uc';
 import { serverEnv } from '@infrastructure/env';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
-import { createOpenAPIHono, createRoute, R } from '@infrastructure/hono/utils/response';
+import {
+  createOpenAPIHono,
+  createRoute,
+  jsonResponse,
+  R
+} from '@infrastructure/hono/utils/response';
 import { getLogger, mod } from '@infrastructure/logger';
 
 export type DebugSessionRouteDeps = {
@@ -32,17 +39,38 @@ export type DebugSessionRouteDeps = {
   gatewayTokenSigner?: Pick<HmacGatewayConnectToken, 'sign'>;
   remoteDebugEnabled?: boolean;
   gatewayPublicUrl?: string;
+  debugTicketTtlMs?: number;
 };
-
-const gatewayTokenTtlMs = 5 * 60_000;
 
 export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
   const route = createOpenAPIHono();
   const logger = getLogger(mod.plugin);
   const remoteDebugEnabled = deps.remoteDebugEnabled ?? serverEnv.REMOTE_DEBUG_ENABLED;
   const gatewayPublicUrl = deps.gatewayPublicUrl ?? serverEnv.CONNECTION_GATEWAY_PUBLIC_URL;
+  const debugTicketTtlMs =
+    deps.debugTicketTtlMs ?? serverEnv.CONNECTION_GATEWAY_DEBUG_TICKET_TTL_MS;
   const gatewayClient = deps.gatewayClient;
   const gatewayTokenSigner = deps.gatewayTokenSigner;
+
+  const exchangeConnectionKeyUC = makeExchangeDebugConnectionKeyUC({
+    pluginDebugSessionRepo: deps.pluginDebugSessionRepo,
+    pluginDebugConnectionStore: deps.pluginDebugConnectionStore,
+    gatewayCloser: gatewayClient,
+    gatewayTokenSigner,
+    gatewayPublicUrl,
+    fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL,
+    ticketTtlMs: debugTicketTtlMs,
+    logger
+  });
+  const getChannelStatusUC = makeGetDebugChannelStatusUC({
+    pluginDebugSessionRepo: deps.pluginDebugSessionRepo,
+    pluginDebugConnectionStore: deps.pluginDebugConnectionStore,
+    pluginRepo: deps.pluginRepo,
+    getGatewayConnection: gatewayClient
+      ? (connId, signal) => gatewayClient.getConnection(connId, signal)
+      : undefined,
+    logger
+  });
 
   const closeActiveConnectionBySource = async (source: string, reason: string) => {
     const { previousConnId } = await deps.pluginDebugConnectionStore.clearBySource(source);
@@ -154,60 +182,21 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
       const disabledResponse = failIfRemoteDebugDisabled(c, remoteDebugEnabled);
       if (disabledResponse) return disabledResponse;
 
-      try {
-        const body = c.req.valid('json');
-        const { session } = await deps.pluginDebugSessionRepo.exchangeConnectionKey(
-          body.connectionKey
-        );
-        await closeActiveConnectionBySource(session.source, 'replaced_by_new_connection').catch(
-          (error) => {
-            logger.warn('Close existing debug gateway connection before exchange failed', {
-              tmbId: session.tmbId,
-              source: session.source,
-              error
-            });
-          }
-        );
-
-        const now = Date.now();
-        const expiresAt = now + gatewayTokenTtlMs;
-        const connId = randomUUID();
-        await deps.pluginDebugConnectionStore.registerPending({
-          connId,
-          tmbId: session.tmbId,
-          source: session.source,
-          ttlMs: gatewayTokenTtlMs,
-          now
-        });
-
-        if (!gatewayTokenSigner) {
-          throw new Error('Gateway connect token signer is not configured');
+      const body = c.req.valid('json');
+      const [result, err] = await exchangeConnectionKeyUC({
+        connectionKey: body.connectionKey
+      });
+      if (err) {
+        if (isExpectedClientError(err.error) && err.error.httpStatus === 404) {
+          logger.warn('Exchange debug channel connection key failed', { error: err.error });
+          return R.fail(c, 404, err.error);
         }
 
-        const connectToken = gatewayTokenSigner.sign({
-          connId,
-          namespace: CONNECTION_GATEWAY_PLUGIN_DEBUG_NAMESPACE,
-          issuedAt: now,
-          expiresAt
-        });
-
-        return R.success(c, {
-          gatewayUrl: gatewayPublicUrl,
-          transport: 'websocket',
-          source: session.source,
-          connectToken,
-          fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL,
-          expiresAt
-        });
-      } catch (error) {
-        if (isExpectedClientError(error) && error.httpStatus === 404) {
-          logger.warn('Exchange debug channel connection key failed', { error });
-          return R.fail(c, 404, error);
-        }
-
-        logger.error('Exchange debug channel connection key failed', { error });
-        return R.fail(c, 500, error instanceof Error ? error : String(error));
+        logger.error('Exchange debug channel connection key failed', { error: err.error });
+        return R.fail(c, 500, err.error);
       }
+
+      return R.success(c, result);
     }
   );
 
@@ -225,29 +214,18 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
       if (disabledResponse) return disabledResponse;
 
       const tmbId = requiredParam(c.req.param('tmbId'));
-      const session = await deps.pluginDebugSessionRepo.get({ tmbId });
-      if (!session) {
-        return R.fail(c, 404, 'Debug channel not found');
+      const [result, err] = await getChannelStatusUC({ tmbId });
+      if (err) {
+        if (err.code === DebugChannelStatusErrorCode.notFound) {
+          return R.fail(c, 404, 'Debug channel not found');
+        }
+        return R.fail(c, 400, err.error);
       }
 
-      const active = await deps.pluginDebugConnectionStore.getActiveBySource(session.source);
-      const liveStatus =
-        active && gatewayClient
-          ? await gatewayClient.getConnection(active.connId).catch(() => null)
-          : null;
-      const ownerAlive = Boolean(liveStatus?.connected === true);
-      const gatewayView: GatewayStatusCompatView | null = active
-        ? {
-            sessionId: active.connId,
-            ownerAlive,
-            // 过渡期兼容 FastGPT GetPluginDebugChannelResponseSchema，固定返回 0。
-            mailboxLag: 0
-          }
-        : null;
-
-      const plugins = ownerAlive ? await listDebugPlugins(deps.pluginRepo, session.source, logger) : [];
-
-      return R.success(c, toDebugChannelStatusResponse(session, gatewayView, plugins));
+      return R.success(
+        c,
+        toDebugChannelStatusResponse(result.session, result.gatewayView, result.plugins)
+      );
     }
   );
 
@@ -300,12 +278,6 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
   return route;
 };
 
-type GatewayStatusCompatView = {
-  sessionId: string;
-  ownerAlive: boolean;
-  mailboxLag: number;
-};
-
 function toDebugChannelResponse(session: PluginDebugSession, connectionKey?: string) {
   return {
     tmbId: session.tmbId,
@@ -341,20 +313,6 @@ function toDebugChannelStatusResponse(
     refreshedAt: session.refreshedAt,
     revokedAt: session.revokedAt
   };
-}
-
-async function listDebugPlugins(
-  pluginRepo: PluginRepoPort,
-  source: string,
-  logger: ReturnType<typeof getLogger>
-): Promise<PluginListItemDTOType[]> {
-  const [plugins, error] = await pluginRepo.list({ sources: [source] });
-  if (error) {
-    logger.warn('List debug channel plugins failed', { source, error });
-    return [];
-  }
-
-  return plugins;
 }
 
 function failIfRemoteDebugDisabled(
@@ -393,16 +351,5 @@ function toDebugSessionStatus(
   }
 
   return 'enabled';
-}
-
-function jsonResponse(schema: z.ZodType) {
-  return {
-    description: 'JSON response',
-    content: {
-      'application/json': {
-        schema
-      }
-    }
-  };
 }
 

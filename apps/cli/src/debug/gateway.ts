@@ -108,6 +108,13 @@ async function connectReconnectingDebugGateway({
   let latestTargets = targets;
   let hasAttemptedConnection = false;
   let currentOptions = options;
+  let initialSettled = false;
+  let resolveInitial!: (session: DebugGatewaySession) => void;
+  let rejectInitial!: (error: unknown) => void;
+  const initialConnectPromise = new Promise<DebugGatewaySession>((resolve, reject) => {
+    resolveInitial = resolve;
+    rejectInitial = reject;
+  });
   const resolveReconnectOptions = options.resolveReconnectOptions;
   const intervalMs = Math.max(100, options.reconnectIntervalMs ?? 2_000);
 
@@ -132,6 +139,10 @@ async function connectReconnectingDebugGateway({
           onReconnect?.(current.session);
         }
         currentSession = current.session;
+        if (!initialSettled) {
+          initialSettled = true;
+          resolveInitial(current.session);
+        }
         await current.closed;
       } catch (error) {
         if (closed) {
@@ -140,6 +151,12 @@ async function connectReconnectingDebugGateway({
 
         if (isNonRetryableGatewayError(error)) {
           closed = true;
+          // 首次建连即遇不可重试错误：通过 initialConnectPromise 透传原始异常，避免 closedPromise 产生 UnhandledRejection。
+          if (!initialSettled) {
+            initialSettled = true;
+            rejectInitial(error);
+            return;
+          }
           throw error;
         }
 
@@ -153,18 +170,17 @@ async function connectReconnectingDebugGateway({
         await delay(intervalMs);
       }
     }
+
+    if (!initialSettled) {
+      initialSettled = true;
+      rejectInitial(new Error('Connection Gateway debug session was closed before connecting'));
+    }
   })();
 
-  while (!currentSession && !closed) {
-    await delay(10);
-  }
-
-  if (!currentSession) {
-    throw new Error('Connection Gateway debug session was closed before connecting');
-  }
+  const initialSession = await initialConnectPromise;
 
   return {
-    session: currentSession,
+    session: initialSession,
     updateTargets(nextTargets) {
       latestTargets = nextTargets;
       current?.updateTargets(nextTargets);

@@ -3,7 +3,17 @@ import {
   CONNECTION_GATEWAY_PLUGIN_DEBUG_NAMESPACE,
   PluginDebugMetadataFrameSchema
 } from '@domain/value-objects/connection-gateway-debug.vo';
+import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import type { UsecaseLogger } from '@usecase/logger.port';
+
+export const GatewayUplinkEventErrorCode = {
+  unsupportedNamespace: 'gateway_uplink.unsupported_namespace',
+  connectionNotAuthorized: 'gateway_uplink.connection_not_authorized',
+  unsupportedPayload: 'gateway_uplink.unsupported_payload',
+  activeConnectionNotFound: 'gateway_uplink.active_connection_not_found'
+} as const;
+export type GatewayUplinkEventErrorCode =
+  (typeof GatewayUplinkEventErrorCode)[keyof typeof GatewayUplinkEventErrorCode];
 
 export type HandleGatewayUplinkEventInput = {
   id: string;
@@ -22,9 +32,7 @@ export type HandleGatewayUplinkEventInput = {
   meta?: Record<string, string>;
 };
 
-export type HandleGatewayUplinkEventOutput =
-  | { accepted: true }
-  | { accepted: false; status: 400 | 403 | 404; message: string };
+export type HandleGatewayUplinkEventOutput = { accepted: true };
 
 type Deps = {
   pluginDebugConnectionStore: PluginDebugConnectionPort;
@@ -42,13 +50,12 @@ type Deps = {
  */
 export const makeHandleGatewayUplinkEventUC =
   ({ pluginDebugConnectionStore, gatewayCloser, logger }: Deps) =>
-  async (event: HandleGatewayUplinkEventInput): Promise<HandleGatewayUplinkEventOutput> => {
+  async (event: HandleGatewayUplinkEventInput): Promise<Result<HandleGatewayUplinkEventOutput>> => {
     if (event.namespace !== CONNECTION_GATEWAY_PLUGIN_DEBUG_NAMESPACE) {
-      return {
-        accepted: false,
-        status: 400,
-        message: `Unsupported gateway event namespace: ${event.namespace}`
-      };
+      return createUplinkFailure(
+        GatewayUplinkEventErrorCode.unsupportedNamespace,
+        `Unsupported gateway event namespace: ${event.namespace}`
+      );
     }
 
     if (event.kind === 'inbound.connected') {
@@ -62,11 +69,10 @@ export const makeHandleGatewayUplinkEventUC =
           connId: event.connectionId,
           nodeId: event.nodeId
         });
-        return {
-          accepted: false,
-          status: 403,
-          message: 'Connection is not authorized for plugin-debug'
-        };
+        return createUplinkFailure(
+          GatewayUplinkEventErrorCode.connectionNotAuthorized,
+          'Connection is not authorized for plugin-debug'
+        );
       }
 
       if (result.previousConnId && gatewayCloser) {
@@ -81,17 +87,16 @@ export const makeHandleGatewayUplinkEventUC =
           });
       }
 
-      return { accepted: true };
+      return successResult({ accepted: true });
     }
 
     if (event.kind === 'inbound.frame') {
       const parsedFrame = PluginDebugMetadataFrameSchema.safeParse(event.payload);
       if (!parsedFrame.success) {
-        return {
-          accepted: false,
-          status: 400,
-          message: 'Unsupported plugin-debug uplink frame payload'
-        };
+        return createUplinkFailure(
+          GatewayUplinkEventErrorCode.unsupportedPayload,
+          'Unsupported plugin-debug uplink frame payload'
+        );
       }
 
       const updated = await pluginDebugConnectionStore.updateMetadata({
@@ -103,22 +108,25 @@ export const makeHandleGatewayUplinkEventUC =
       });
 
       if (!updated) {
-        return {
-          accepted: false,
-          status: 404,
-          message: 'Active debug connection not found for metadata update'
-        };
+        return createUplinkFailure(
+          GatewayUplinkEventErrorCode.activeConnectionNotFound,
+          'Active debug connection not found for metadata update'
+        );
       }
 
-      return { accepted: true };
+      return successResult({ accepted: true });
     }
 
     if (event.kind === 'inbound.disconnected') {
       await pluginDebugConnectionStore.deactivate({
         connId: event.connectionId
       });
-      return { accepted: true };
+      return successResult({ accepted: true });
     }
 
-    return { accepted: true };
+    return successResult({ accepted: true });
   };
+
+function createUplinkFailure(code: GatewayUplinkEventErrorCode, message: string) {
+  return failureResult(Object.assign(new Error(message), { code }));
+}

@@ -4,7 +4,10 @@ import type {
 } from '@fastgpt-plugin/connection-gateway-protocol';
 
 import type { PluginRuntimeConfigType } from '@domain/entities/plugin.entity';
-import type { PluginDebugConnectionPort } from '@domain/ports/plugin/plugin-debug-connection.port';
+import {
+  type PluginDebugConnectionPort,
+  resolveDebugConnectionState
+} from '@domain/ports/plugin/plugin-debug-connection.port';
 import {
   isKnownPluginEvent,
   type PluginInvokeEventNameType,
@@ -183,25 +186,30 @@ export class ConnectionGatewayDebugRuntimeManager
   }
 
   private async resolveLiveConnId(source: string, signal?: AbortSignal): Promise<string> {
-    const active = await this.options.debugConnectionStore.getActiveBySource(source);
-    if (!active) {
+    const resolved = await resolveDebugConnectionState({
+      source,
+      debugConnectionStore: this.options.debugConnectionStore,
+      getConnection: (connId, abortSignal) =>
+        this.options.gatewayClient!.getConnection(connId, abortSignal),
+      signal
+    });
+    if (!resolved) {
       throw createError(ErrorCode.connectionGatewaySessionNotFound, {
         data: { source }
       });
     }
 
-    const status = await this.options.gatewayClient!.getConnection(active.connId, signal);
-    if (!status || !status.connected) {
+    if (!resolved.ownerAlive) {
       throw createError(ErrorCode.connectionGatewaySessionNotFound, {
         data: {
           source,
-          connId: active.connId,
+          connId: resolved.active.connId,
           ownerAlive: false
         }
       });
     }
 
-    return active.connId;
+    return resolved.active.connId;
   }
 
   private resolveSource(debug: ConnectionGatewayDebugRuntimeInvokeOptions['debug']): string | null {
