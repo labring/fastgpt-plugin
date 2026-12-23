@@ -3,11 +3,14 @@ import path from 'node:path';
 import type { Readable } from 'node:stream';
 
 import type { PluginType } from '@domain/entities/plugin.entity';
+import { createError } from '@domain/value-objects/error.vo';
 import { detectFileMimeType, type MIMEType } from '@domain/value-objects/file/MIME.vo';
 import type { I18nLangType } from '@domain/value-objects/i18n-string.vo';
 import { validatePluginReadmeFilenames } from '@domain/value-objects/plugin/readme-filenames.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import { bufferToReadable } from '@shared/utils/buffer';
+
+import { ErrorCode } from '../../errors/error.registry';
 
 import { iterZipEntries } from './pkg';
 import { loadPlugin } from './plugin-loader';
@@ -28,10 +31,16 @@ const README_FILE_LOCALE_BY_NAME: Record<string, I18nLangType> = {
 const validateReadmeFilenames = (files: PkgFileEntry[]): Result => {
   const validation = validatePluginReadmeFilenames(files.map(({ filename }) => filename));
   if (!validation.valid) {
-    return failureResult({
+    const reason = {
       en: validation.error,
       'zh-CN': `插件包中的 README 文件名无效: ${validation.error}`
-    });
+    };
+    return failureResult(
+      createError(ErrorCode.badRequest, {
+        message: reason.en,
+        reason
+      })
+    );
   }
   return successResult(undefined);
 };
@@ -115,22 +124,30 @@ export const parsePkg = async ({
           buffer
         });
       } catch (bufferErr) {
+        const reason = {
+          en: `Failed to read extracted file: ${entry.filename}`,
+          'zh-CN': `读取解压文件失败: ${entry.filename}`
+        };
         return failureResult(
-          {
-            en: `Failed to read extracted file: ${entry.filename}`,
-            'zh-CN': `读取解压文件失败: ${entry.filename}`
-          },
-          bufferErr
+          createError(ErrorCode.badRequest, {
+            message: reason.en,
+            reason,
+            cause: bufferErr
+          })
         );
       }
     }
   } catch (error) {
+    const reason = {
+      en: 'Failed to read plugin package',
+      'zh-CN': '读取插件包失败'
+    };
     return failureResult(
-      {
-        en: 'Failed to read plugin package',
-        'zh-CN': '读取插件包失败'
-      },
-      error
+      createError(ErrorCode.badRequest, {
+        message: reason.en,
+        reason,
+        cause: error
+      })
     );
   }
 
@@ -190,17 +207,29 @@ export const parsePkg = async ({
   }
 
   if (!index) {
-    return failureResult({
+    const reason = {
       en: 'Missing index.js in plugin package',
       'zh-CN': '插件包缺少 index.js'
-    });
+    };
+    return failureResult(
+      createError(ErrorCode.badRequest, {
+        message: reason.en,
+        reason
+      })
+    );
   }
 
   if (!manifest) {
-    return failureResult({
+    const reason = {
       en: 'Missing manifest.json in plugin package',
       'zh-CN': '插件包缺少 manifest.json'
-    });
+    };
+    return failureResult(
+      createError(ErrorCode.badRequest, {
+        message: reason.en,
+        reason
+      })
+    );
   }
 
   const [info, infoErr] = await loadPlugin({
@@ -219,13 +248,23 @@ export const parsePkg = async ({
   });
 
   if (infoErr) {
-    return failureResult(
-      {
-        en: 'Can not load plugin',
-        'zh-CN': '无法加载插件'
-      },
-      infoErr
-    );
+    const reason = {
+      en: 'Can not load plugin',
+      'zh-CN': '无法加载插件'
+    };
+    if (
+      infoErr.code === ErrorCode.validationFailed ||
+      infoErr.code === ErrorCode.badRequest
+    ) {
+      return failureResult(
+        createError(infoErr.code, {
+          message: reason.en,
+          reason,
+          cause: infoErr
+        })
+      );
+    }
+    return failureResult(reason, infoErr);
   }
 
   return successResult({

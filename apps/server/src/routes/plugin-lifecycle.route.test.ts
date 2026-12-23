@@ -10,6 +10,7 @@ function setup() {
   const repo = {
     listActive: vi.fn().mockResolvedValue(successResult([])),
     disableUnreferencedPlugins: vi.fn().mockResolvedValue(successResult({ plugins: [] })),
+    getPluginMetaById: vi.fn().mockResolvedValue(successResult({ ...identity, type: 'moderation' })),
     getPluginById: vi.fn().mockResolvedValue(successResult({ info: { ...identity, type: 'moderation' } })),
     confirmPlugin: vi.fn().mockResolvedValue(successResult({ ...identity, type: 'moderation', runtimeRegistrationRequired: true })),
     list: vi.fn().mockResolvedValue(successResult([]))
@@ -33,13 +34,11 @@ describe('plugin lifecycle routes', () => {
   });
   it('returns the bilingual compatibility reason instead of a generic 500 message when restore is rejected', async () => {
     const { app, repo, runtime } = setup();
-    repo.getPluginById.mockResolvedValue(
+    repo.getPluginMetaById.mockResolvedValue(
       successResult({
-        info: {
-          ...identity,
-          type: 'moderation',
-          engines: { pluginServer: '>=1.5.0' }
-        }
+        ...identity,
+        type: 'moderation',
+        engines: { pluginServer: '>=1.5.0' }
       })
     );
 
@@ -61,6 +60,7 @@ describe('plugin lifecycle routes', () => {
         }
       }
     });
+    expect(repo.getPluginById).not.toHaveBeenCalled();
     expect(repo.confirmPlugin).not.toHaveBeenCalled();
     expect(runtime.register).not.toHaveBeenCalled();
   });

@@ -110,12 +110,13 @@ describe('plugin engine compatibility enforcement in usecases', () => {
     expect(pluginRepo.createPlugin).not.toHaveBeenCalled();
   });
 
-  it('blocks incompatible plugin on restore in makePluginConfirmUC before mutating state', async () => {
+  it('blocks incompatible plugin on restore in makePluginConfirmUC before mutating state or fetching index.js', async () => {
     const plugin = createToolPlugin({ engines: { pluginServer: '>=1.4.0' } });
     const uniqueId = { pluginId: plugin.pluginId, version: plugin.version, etag: plugin.etag };
     const pluginRepo = {
       listActive: vi.fn().mockResolvedValue(successResult([])),
-      getPluginById: vi.fn().mockResolvedValue(successResult({ info: plugin })),
+      getPluginMetaById: vi.fn().mockResolvedValue(successResult(plugin)),
+      getPluginById: vi.fn(),
       confirmPlugin: vi.fn()
     } as unknown as PluginRepoPort;
     const pluginRuntimeManager = {
@@ -136,16 +137,19 @@ describe('plugin engine compatibility enforcement in usecases', () => {
     expect(result?.confirmed).toEqual([]);
     expect(result?.failed).toHaveLength(1);
     expect(result?.failed[0]?.reason.en).toContain('>=1.4.0');
+    expect(pluginRepo.getPluginMetaById).toHaveBeenCalledWith(uniqueId);
+    expect(pluginRepo.getPluginById).not.toHaveBeenCalled();
     expect(pluginRepo.confirmPlugin).not.toHaveBeenCalled();
     expect(pluginRuntimeManager.register).not.toHaveBeenCalled();
   });
 
-  it('blocks incompatible pending confirm before mutating DB after server downgrade in makePluginConfirmUC', async () => {
+  it('blocks incompatible pending confirm before mutating DB or fetching index.js after server downgrade', async () => {
     const plugin = createToolPlugin({ engines: { pluginServer: '>=1.4.0' } });
     const uniqueId = { pluginId: plugin.pluginId, version: plugin.version, etag: plugin.etag };
     const pluginRepo = {
       listActive: vi.fn().mockResolvedValue(successResult([])),
-      getPluginById: vi.fn().mockResolvedValue(successResult({ info: plugin })),
+      getPluginMetaById: vi.fn().mockResolvedValue(successResult(plugin)),
+      getPluginById: vi.fn(),
       confirmPlugin: vi.fn(),
       rollbackPluginActivation: vi.fn()
     } as unknown as PluginRepoPort;
@@ -166,19 +170,22 @@ describe('plugin engine compatibility enforcement in usecases', () => {
     expect(result?.confirmed).toEqual([]);
     expect(result?.failed).toHaveLength(1);
     expect(result?.failed[0]?.reason.en).toContain('>=1.4.0');
+    expect(pluginRepo.getPluginMetaById).toHaveBeenCalledWith(uniqueId);
+    expect(pluginRepo.getPluginById).not.toHaveBeenCalled();
     expect(pluginRepo.confirmPlugin).not.toHaveBeenCalled();
     expect(pluginRepo.rollbackPluginActivation).not.toHaveBeenCalled();
     expect(pluginRuntimeManager.register).not.toHaveBeenCalled();
   });
 
-  it('fails closed without calling confirmPlugin when getPluginById errors during pending confirm', async () => {
+  it('fails closed without calling confirmPlugin when getPluginMetaById errors during pending confirm', async () => {
     const plugin = createToolPlugin({ engines: { pluginServer: '>=1.4.0' } });
     const uniqueId = { pluginId: plugin.pluginId, version: plugin.version, etag: plugin.etag };
     const pluginRepo = {
       listActive: vi.fn().mockResolvedValue(successResult([])),
-      getPluginById: vi.fn().mockResolvedValue(
+      getPluginMetaById: vi.fn().mockResolvedValue(
         failureResult({ en: 'Failed to read plugin', 'zh-CN': '读取插件失败' })
       ),
+      getPluginById: vi.fn(),
       confirmPlugin: vi.fn()
     } as unknown as PluginRepoPort;
     const pluginRuntimeManager = {
@@ -198,6 +205,7 @@ describe('plugin engine compatibility enforcement in usecases', () => {
     expect(result?.confirmed).toEqual([]);
     expect(result?.failed).toHaveLength(1);
     expect(result?.failed[0]?.reason.en).toBe('Failed to read plugin');
+    expect(pluginRepo.getPluginById).not.toHaveBeenCalled();
     expect(pluginRepo.confirmPlugin).not.toHaveBeenCalled();
     expect(pluginRuntimeManager.register).not.toHaveBeenCalled();
   });

@@ -1470,9 +1470,7 @@ export class PluginRepo implements PluginRepoPort {
     );
   }
 
-  async getPluginById(
-    uniqueId: PluginUniqueIdType
-  ): Promise<Result<{ info: PluginType; indexFile: FileObject; entryFilePath: string }>> {
+  async getPluginMetaById(uniqueId: PluginUniqueIdType): Promise<Result<PluginType>> {
     try {
       const model = this.deps.mongoClient.getModel('plugin');
       const result = await model
@@ -1488,7 +1486,26 @@ export class PluginRepo implements PluginRepoPort {
         });
       }
 
-      const info = this.toDomainPlugin(result);
+      return successResult(this.toDomainPlugin(result));
+    } catch (error) {
+      return failureResult(
+        {
+          en: 'Failed to get plugin by id',
+          'zh-CN': '根据插件ID获取插件失败'
+        },
+        error
+      );
+    }
+  }
+
+  async getPluginById(
+    uniqueId: PluginUniqueIdType
+  ): Promise<Result<{ info: PluginType; indexFile: FileObject; entryFilePath: string }>> {
+    try {
+      const [info, metaErr] = await this.getPluginMetaById(uniqueId);
+      if (metaErr) {
+        return failureResult(metaErr);
+      }
 
       const remoteIndexFileKey = this.getFileKey(uniqueId, ['index.js'], false);
       const localIndexFileKey = this.getLocalPluginRuntimeFileKey(uniqueId, ['index.js']);

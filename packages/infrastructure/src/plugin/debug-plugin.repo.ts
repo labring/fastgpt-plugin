@@ -124,6 +124,10 @@ export class DebugPluginRepoOverlay implements PluginRepoPort {
     return this.deps.fallback.deletePluginInstallation(input);
   }
 
+  getPluginMetaById(uniqueId: PluginUniqueIdType): Promise<Result<PluginType>> {
+    return this.deps.fallback.getPluginMetaById(uniqueId);
+  }
+
   getPluginById(
     uniqueId: PluginUniqueIdType
   ): Promise<Result<{ info: PluginType; indexFile: FileObject; entryFilePath: string }>> {
