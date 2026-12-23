@@ -2,7 +2,9 @@ import { ErrorResponseDTOSchema } from '@interface-adapter/contracts/dto/common.
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import z from 'zod';
 
-import { isGatewayError } from '@infrastructure/connection-gateway/gateway-error';
+import { isGatewayError, normalizeError } from '@infrastructure/connection-gateway/gateway-error';
+
+export { normalizeError };
 
 export function isForwardedRequest(header: string | undefined): boolean {
   return header === '1' || header?.toLowerCase() === 'true';
@@ -40,10 +42,6 @@ export function errorResponse() {
       }
     }
   };
-}
-
-export function normalizeError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
 }
 
 export function statusFromError(error: unknown): ContentfulStatusCode {

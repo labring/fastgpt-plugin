@@ -20,6 +20,7 @@ export type ConnectionGatewayClientOptions = {
   baseUrl: string;
   authToken: string;
   fetchImpl?: typeof fetch;
+  defaultHeaders?: Record<string, string>;
 };
 
 export class ConnectionGatewayHttpError extends Error {
@@ -88,11 +89,11 @@ export class ConnectionGatewayClient {
     return { accepted: true };
   }
 
-  async *stream(
+  async openStream(
     connId: string,
     input: GatewayOpenStreamRequest,
     signal?: AbortSignal
-  ): AsyncIterable<GatewayStreamChunk> {
+  ): Promise<AsyncIterable<GatewayStreamChunk>> {
     const response = await this.fetchImpl(
       `${this.baseUrl}/internal/connections/${encodeURIComponent(connId)}/stream`,
       {
@@ -111,7 +112,15 @@ export class ConnectionGatewayClient {
       throw new ConnectionGatewayHttpError(response.status, text);
     }
 
-    yield* readGatewayNdjsonStream(response.body, signal);
+    return readGatewayNdjsonStream(response.body, signal);
+  }
+
+  async *stream(
+    connId: string,
+    input: GatewayOpenStreamRequest,
+    signal?: AbortSignal
+  ): AsyncIterable<GatewayStreamChunk> {
+    yield* await this.openStream(connId, input, signal);
   }
 
   async close(
@@ -217,6 +226,7 @@ export class ConnectionGatewayClient {
 
   private authHeaders(): Record<string, string> {
     return {
+      ...this.options.defaultHeaders,
       Authorization: `Bearer ${this.options.authToken}`
     };
   }

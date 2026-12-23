@@ -153,29 +153,21 @@ export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
     async (c) => {
       try {
         const connId = requiredParam(c.req.param('connId'));
-        const target = await resolveConnectionTarget(deps, connId, {
-          forwarded: isForwardedRequest(c.req.header(GATEWAY_FORWARDED_HEADER)),
-          targetNode: c.req.header(GATEWAY_TARGET_NODE_HEADER)
+        return await executeConnectionRoute(deps, connId, extractForwardHeaders(c), {
+          onMiss: (miss) => R.fail(c, 404, miss.message),
+          onLocal: async () => {
+            const local = deps.inboundPool?.getLocalConnectionStatus(connId);
+            return local ? R.success(c, local) : R.fail(c, 404, 'Gateway connection not found');
+          },
+          onPeer: async (route) => {
+            const remoteStatus = await deps.peerTransport.getConnection(route, c.req.raw.signal);
+            if (!remoteStatus) {
+              await deps.clusterState.deleteConnectionRoute(connId, route.nodeId).catch(() => {});
+              return R.fail(c, 404, 'Gateway connection not found');
+            }
+            return R.success(c, remoteStatus);
+          }
         });
-
-        if (target.kind === 'miss') {
-          return R.fail(c, 404, target.message);
-        }
-
-        if (target.kind === 'local') {
-          const local = deps.inboundPool?.getLocalConnectionStatus(connId);
-          return local ? R.success(c, local) : R.fail(c, 404, 'Gateway connection not found');
-        }
-
-        const remoteStatus = await deps.peerTransport.getConnection(target.route, c.req.raw.signal);
-        if (!remoteStatus) {
-          await deps.clusterState
-            .deleteConnectionRoute(connId, target.route.nodeId)
-            .catch(() => {});
-          return R.fail(c, 404, 'Gateway connection not found');
-        }
-
-        return R.success(c, remoteStatus);
       } catch (error) {
         return R.fail(c, statusFromError(error), normalizeError(error));
       }
@@ -204,31 +196,17 @@ export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
       try {
         const connId = requiredParam(c.req.param('connId'));
         const body = GatewaySendFrameRequestSchema.parse(c.req.valid('json'));
-        const target = await resolveConnectionTarget(deps, connId, {
-          forwarded: isForwardedRequest(c.req.header(GATEWAY_FORWARDED_HEADER)),
-          targetNode: c.req.header(GATEWAY_TARGET_NODE_HEADER)
-        });
-
-        if (target.kind === 'miss') {
-          return R.fail(c, 404, target.message);
-        }
-
-        if (target.kind === 'local') {
-          await deps.inboundPool!.sendFrame(connId, body);
-          return c.json({ data: { accepted: true as const } }, 202);
-        }
-
-        try {
-          await deps.peerTransport.send(target.route, body, c.req.raw.signal);
-          return c.json({ data: { accepted: true as const } }, 202);
-        } catch (error) {
-          if (isConnectionNotFoundError(error)) {
-            await deps.clusterState
-              .deleteConnectionRoute(connId, target.route.nodeId)
-              .catch(() => {});
+        return await executeConnectionRoute(deps, connId, extractForwardHeaders(c), {
+          onMiss: (miss) => R.fail(c, 404, miss.message),
+          onLocal: async () => {
+            await deps.inboundPool!.sendFrame(connId, body);
+            return c.json({ data: { accepted: true as const } }, 202);
+          },
+          onPeer: async (route) => {
+            await deps.peerTransport.send(route, body, c.req.raw.signal);
+            return c.json({ data: { accepted: true as const } }, 202);
           }
-          throw error;
-        }
+        });
       } catch (error) {
         return R.fail(c, statusFromError(error), normalizeError(error));
       }
@@ -274,58 +252,62 @@ export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
           return createClientClosedResponse();
         }
 
-        const target = await resolveConnectionTarget(deps, connId, {
-          forwarded: isForwardedRequest(c.req.header(GATEWAY_FORWARDED_HEADER)),
-          targetNode: c.req.header(GATEWAY_TARGET_NODE_HEADER)
-        });
-        if (target.kind === 'miss') {
-          return R.fail(c, 404, target.message);
-        }
-
         const abortController = new AbortController();
         const cleanupAbortListener = bindAbortListener(requestSignal, () => {
           abortController.abort(requestSignal?.reason);
         });
 
-        let chunks: AsyncIterable<GatewayStreamChunk>;
-        try {
-          if (target.kind === 'local') {
-            const opened = await deps.inboundPool!.openStream(connId, {
-              ...body,
-              signal: abortController.signal
-            });
-            chunks = opened.chunks;
-          } else {
-            try {
-              chunks = await deps.peerTransport.stream(target.route, body, abortController.signal);
-            } catch (error) {
-              if (isConnectionNotFoundError(error)) {
-                await deps.clusterState
-                  .deleteConnectionRoute(connId, target.route.nodeId)
-                  .catch(() => {});
+        const streamOutcome = await (async () => {
+          try {
+            return await executeConnectionRoute(deps, connId, extractForwardHeaders(c), {
+              onMiss: (miss) => ({
+                kind: 'miss' as const,
+                response: R.fail(c, 404, miss.message)
+              }),
+              onLocal: async () => {
+                const opened = await deps.inboundPool!.openStream(connId, {
+                  ...body,
+                  signal: abortController.signal
+                });
+                return { kind: 'stream' as const, chunks: opened.chunks };
+              },
+              onPeer: async (route) => {
+                const peerChunks = await deps.peerTransport.stream(
+                  route,
+                  body,
+                  abortController.signal
+                );
+                return { kind: 'stream' as const, chunks: peerChunks };
               }
-              throw error;
+            });
+          } catch (error) {
+            cleanupAbortListener();
+            if (abortController.signal.aborted) {
+              return { kind: 'aborted' as const };
             }
+            throw error;
           }
-        } catch (error) {
-          cleanupAbortListener();
-          if (abortController.signal.aborted) {
-            return createClientClosedResponse();
-          }
-          throw error;
-        }
+        })();
 
+        if (streamOutcome.kind === 'aborted') {
+          return createClientClosedResponse();
+        }
+        if (streamOutcome.kind === 'miss') {
+          cleanupAbortListener();
+          return streamOutcome.response;
+        }
         if (abortController.signal.aborted) {
           cleanupAbortListener();
           return createClientClosedResponse();
         }
 
+        const activeChunks: AsyncIterable<GatewayStreamChunk> = streamOutcome.chunks;
         const encoder = new TextEncoder();
         return new Response(
           createAbortableByteStream({
             signal: abortController.signal,
             start: async ({ enqueue, isClosed }) => {
-              for await (const chunk of chunks) {
+              for await (const chunk of activeChunks) {
                 if (isClosed()) {
                   return;
                 }
@@ -367,39 +349,34 @@ export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
     async (c) => {
       try {
         const connId = requiredParam(c.req.param('connId'));
-        const forwarded = isForwardedRequest(c.req.header(GATEWAY_FORWARDED_HEADER));
-        const targetNode = c.req.header(GATEWAY_TARGET_NODE_HEADER);
         const rawBody = await c.req.json().catch(() => undefined);
         const parsedBody = GatewayCloseConnectionRequestSchema.safeParse(rawBody);
         const reason = parsedBody.success ? parsedBody.data?.reason : undefined;
 
-        const target = await resolveConnectionTarget(deps, connId, { forwarded, targetNode });
-        if (target.kind === 'miss') {
-          if (target.reason === 'target_mismatch' || target.reason === 'forwarded_miss') {
-            return R.fail(c, 404, target.message);
-          }
-          return R.success(c, { closed: false });
-        }
-
-        if (target.kind === 'local') {
-          const closed = await deps.inboundPool!.closeLocalConnection(connId, reason);
-          return R.success(c, { closed });
-        }
-
-        const remote = await deps.peerTransport
-          .close(target.route, reason, c.req.raw.signal)
-          .catch(async (error) => {
-            if (isConnectionNotFoundError(error)) {
-              return { closed: false };
+        return await executeConnectionRoute(deps, connId, extractForwardHeaders(c), {
+          onMiss: (miss) =>
+            miss.reason === 'target_mismatch' || miss.reason === 'forwarded_miss'
+              ? R.fail(c, 404, miss.message)
+              : R.success(c, { closed: false }),
+          onLocal: async () => {
+            const closed = await deps.inboundPool!.closeLocalConnection(connId, reason);
+            return R.success(c, { closed });
+          },
+          onPeer: async (route) => {
+            const remote = await deps.peerTransport
+              .close(route, reason, c.req.raw.signal)
+              .catch((error) => {
+                if (isConnectionNotFoundError(error)) {
+                  return { closed: false };
+                }
+                throw error;
+              });
+            if (!remote.closed) {
+              await deps.clusterState.deleteConnectionRoute(connId, route.nodeId).catch(() => {});
             }
-            throw error;
-          });
-        if (!remote.closed) {
-          await deps.clusterState
-            .deleteConnectionRoute(connId, target.route.nodeId)
-            .catch(() => {});
-        }
-        return R.success(c, remote);
+            return R.success(c, remote);
+          }
+        });
       } catch (error) {
         return R.fail(c, statusFromError(error), normalizeError(error));
       }
@@ -419,6 +396,47 @@ type ConnectionRouteResolution =
       reason: 'target_mismatch' | 'forwarded_miss' | 'not_found';
       message: string;
     };
+
+function extractForwardHeaders(c: {
+  req: { header: (name: string) => string | undefined };
+}): { forwarded: boolean; targetNode: string | undefined } {
+  return {
+    forwarded: isForwardedRequest(c.req.header(GATEWAY_FORWARDED_HEADER)),
+    targetNode: c.req.header(GATEWAY_TARGET_NODE_HEADER)
+  };
+}
+
+/**
+ * 统一调度本机 / 跨 Pod 转发，并在目标 Pod 返回 404/connectionNotFound 时自动清理失效路由。
+ */
+async function executeConnectionRoute<TL, TP, TM>(
+  deps: Pick<ConnectionGatewayAppDeps, 'nodeId' | 'inboundPool' | 'clusterState'>,
+  connId: string,
+  headers: { forwarded: boolean; targetNode: string | undefined },
+  handlers: {
+    onLocal: () => Promise<TL>;
+    onPeer: (route: GatewayConnectionRoute) => Promise<TP>;
+    onMiss: (miss: Extract<ConnectionRouteResolution, { kind: 'miss' }>) => TM;
+  }
+): Promise<TL | TP | TM> {
+  const target = await resolveConnectionTarget(deps, connId, headers);
+  if (target.kind === 'miss') {
+    return handlers.onMiss(target);
+  }
+
+  if (target.kind === 'local') {
+    return handlers.onLocal();
+  }
+
+  try {
+    return await handlers.onPeer(target.route);
+  } catch (error) {
+    if (isConnectionNotFoundError(error)) {
+      await deps.clusterState.deleteConnectionRoute(connId, target.route.nodeId).catch(() => {});
+    }
+    throw error;
+  }
+}
 
 /**
  * 统一解析连接归属节点：校验 targetNode 防 IP 复用串台、O(1) 本机命中、防环检查与失效本机路由清理。

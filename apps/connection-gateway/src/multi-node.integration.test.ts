@@ -4,13 +4,17 @@ import http from 'node:http';
 import {
   ConnectionGatewayClient,
   GATEWAY_WS_PROTOCOL,
+  type GatewayResourceLimits,
+  GatewayWsCloseCode,
   HmacGatewayConnectToken
 } from '@fastgpt-plugin/connection-gateway-protocol';
 import { serve } from '@hono/node-server';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { WebSocket as WsClient } from 'ws';
 
 import { InMemoryClusterState } from '@infrastructure/connection-gateway/memory-cluster-state';
+import { MockOutboundDriver } from '@infrastructure/connection-gateway/mock-outbound.driver';
+import type { OutboundDriver } from '@infrastructure/connection-gateway/outbound-driver.port';
 import { RedisOutboundEndpointStore } from '@infrastructure/connection-gateway/outbound-endpoint.store';
 import {
   createGatewayRedisClient,
@@ -90,6 +94,10 @@ async function startGatewayPod(options: {
   nodeId: string;
   clusterState: RedisClusterState | InMemoryClusterState;
   outboundEndpointStore?: RedisOutboundEndpointStore;
+  outboundDrivers?: OutboundDriver[];
+  leaseTtlMs?: number;
+  outboundReconcileIntervalMs?: number;
+  limits?: Partial<GatewayResourceLimits>;
 }) {
   const httpPort = await getFreePort();
   const podAddr = `http://127.0.0.1:${httpPort}`;
@@ -104,8 +112,11 @@ async function startGatewayPod(options: {
     ...(options.outboundEndpointStore
       ? { outboundEndpointStore: options.outboundEndpointStore }
       : {}),
+    ...(options.outboundDrivers ? { outboundDrivers: options.outboundDrivers } : {}),
+    ...(options.leaseTtlMs ? { leaseTtlMs: options.leaseTtlMs } : {}),
+    ...(options.limits ? { limits: options.limits } : {}),
     wsPath: '/connection-gateway/v1',
-    outboundReconcileIntervalMs: 60_000
+    outboundReconcileIntervalMs: options.outboundReconcileIntervalMs ?? 60_000
   });
 
   const app = createConnectionGatewayApp(deps);
@@ -360,6 +371,220 @@ describe.skipIf(!HAS_REAL_REDIS)(
       // Active c-2 deactivate cleans up cleanly
       expect(await store.deactivate({ connId: 'c-2' })).toBe(true);
       expect(await store.getActiveBySource(source)).toBeNull();
+    });
+
+    it('supports cross-pod stream abort, cross-pod DELETE eviction, and slow-consumer disconnect over real Redis', async () => {
+      const prefix = `gw-ops-${Date.now()}:`;
+      const redisA = createGatewayRedisClient(redisUrl);
+      const redisB = createGatewayRedisClient(redisUrl);
+      cleanups.push(async () => {
+        await redisA.quit().catch(() => {});
+        await redisB.quit().catch(() => {});
+      });
+
+      const stateA = new RedisClusterState(redisA, { prefix });
+      const stateB = new RedisClusterState(redisB, { prefix });
+      const podA = await startGatewayPod({
+        nodeId: 'redis-ops-a',
+        clusterState: stateA,
+        outboundEndpointStore: new RedisOutboundEndpointStore(redisA, prefix),
+        limits: {
+          slowConsumerBufferBytes: 1_024
+        }
+      });
+      const podB = await startGatewayPod({
+        nodeId: 'redis-ops-b',
+        clusterState: stateB,
+        outboundEndpointStore: new RedisOutboundEndpointStore(redisB, prefix)
+      });
+      cleanups.push(podA.close, podB.close);
+
+      const signer = new HmacGatewayConnectToken(JWT_SECRET);
+      const now = Date.now();
+      const cancelReasons: string[] = [];
+
+      // 1. Cross-pod stream abort: WS lives on Pod A, stream opened & aborted via Pod B
+      const abortToken = signer.sign({
+        connId: 'conn-abort-redis',
+        namespace: 'plugin-debug',
+        issuedAt: now,
+        expiresAt: now + 60_000
+      });
+      const abortWs = await connectAndAuthWs(podA.wsUrl, abortToken, (ws, streamId) => {
+        ws.send(
+          JSON.stringify({
+            protocol: GATEWAY_WS_PROTOCOL,
+            type: 'stream.data',
+            streamId,
+            payload: { seq: 1 }
+          })
+        );
+      });
+      abortWs.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString('utf8')) as { type: string; reason?: string };
+        if (msg.type === 'stream.cancel') {
+          cancelReasons.push(msg.reason ?? '');
+        }
+      });
+      cleanups.push(async () => {
+        abortWs.terminate();
+      });
+
+      const clientViaPodB = new ConnectionGatewayClient({
+        baseUrl: podB.podAddr,
+        authToken: AUTH_TOKEN
+      });
+      const abortController = new AbortController();
+      const received: unknown[] = [];
+      for await (const chunk of clientViaPodB.stream(
+        'conn-abort-redis',
+        {
+          streamId: 's-redis-abort',
+          cancelReason: 'caller_cancelled',
+          payload: { work: true }
+        },
+        abortController.signal
+      )) {
+        received.push(chunk);
+        abortController.abort();
+        break;
+      }
+
+      expect(received).toHaveLength(1);
+      await vi.waitFor(() => {
+        expect(cancelReasons).toContain('caller_cancelled');
+      });
+
+      // 2. Cross-pod DELETE eviction: close conn on Pod A via Pod B
+      const closedPromise = new Promise<number>((resolve) => {
+        abortWs.once('close', (code) => resolve(code));
+      });
+      const closeRes = await clientViaPodB.close('conn-abort-redis', 'kicked_by_admin');
+      expect(closeRes).toEqual({ closed: true });
+      expect(await closedPromise).toBe(GatewayWsCloseCode.revoked);
+      await vi.waitFor(async () => {
+        expect(await stateA.getConnectionRoute('conn-abort-redis')).toBeNull();
+      });
+
+      // 3. Slow consumer eviction under real Redis (pause client socket & flood via Pod B)
+      const slowToken = signer.sign({
+        connId: 'conn-slow-redis',
+        namespace: 'plugin-debug',
+        issuedAt: now,
+        expiresAt: now + 60_000
+      });
+      const slowWs = await connectAndAuthWs(podA.wsUrl, slowToken);
+      cleanups.push(async () => {
+        slowWs.terminate();
+      });
+
+      const slowCloseCode = new Promise<number>((resolve) => {
+        slowWs.once('close', (code) => resolve(code));
+      });
+      // Pause client socket reads to induce TCP backpressure on Pod A's server socket
+      (slowWs as unknown as { _socket?: { pause?: () => void } })._socket?.pause?.();
+
+      const bigPayload = 'x'.repeat(256 * 1024);
+      for (let i = 0; i < 40; i += 1) {
+        const closedAlready = await Promise.race([
+          slowCloseCode.then(() => true),
+          Promise.resolve(false)
+        ]);
+        if (closedAlready) {
+          break;
+        }
+        await clientViaPodB.send('conn-slow-redis', { payload: { i, data: bigPayload } }).catch(() => {});
+      }
+
+      // Resume so WS close frame is processed by client
+      (slowWs as unknown as { _socket?: { resume?: () => void } })._socket?.resume?.();
+      expect(await slowCloseCode).toBe(GatewayWsCloseCode.slowConsumer);
+      await vi.waitFor(async () => {
+        expect(await stateA.getConnectionRoute('conn-slow-redis')).toBeNull();
+      });
+    });
+
+    it('increments outbound endpoint versions atomically and fails over outbound leases across pods over real Redis', async () => {
+      const prefix = `gw-out-${Date.now()}:`;
+      const redisA = createGatewayRedisClient(redisUrl);
+      const redisB = createGatewayRedisClient(redisUrl);
+      cleanups.push(async () => {
+        await redisA.quit().catch(() => {});
+        await redisB.quit().catch(() => {});
+      });
+
+      const storeA = new RedisOutboundEndpointStore(redisA, prefix);
+      const storeB = new RedisOutboundEndpointStore(redisB, prefix);
+
+      // 1. Concurrent atomic Lua version increments + empty array preservation
+      const concurrent = await Promise.all(
+        Array.from({ length: 8 }, (_, idx) =>
+          storeA.upsert('ep-concurrent', {
+            namespace: 'im-feishu',
+            driver: 'mock',
+            enabled: true,
+            config: { attempt: idx, emptyList: [] },
+            meta: { tag: `v${idx}` }
+          })
+        )
+      );
+      const versions = concurrent.map((r) => r.version).sort((a, b) => a - b);
+      expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      expect((await storeB.get('ep-concurrent'))?.config).toMatchObject({ emptyList: [] });
+      await storeA.remove('ep-concurrent');
+
+      // 2. Dual-pod outbound scheduling + failover drift over real Redis
+      const sharedDriver = new MockOutboundDriver();
+      const stateA = new RedisClusterState(redisA, { prefix });
+      const stateB = new RedisClusterState(redisB, { prefix });
+
+      const podA = await startGatewayPod({
+        nodeId: 'redis-out-a',
+        clusterState: stateA,
+        outboundEndpointStore: storeA,
+        outboundDrivers: [sharedDriver],
+        leaseTtlMs: 5_000,
+        outboundReconcileIntervalMs: 60_000
+      });
+      const podB = await startGatewayPod({
+        nodeId: 'redis-out-b',
+        clusterState: stateB,
+        outboundEndpointStore: storeB,
+        outboundDrivers: [sharedDriver],
+        leaseTtlMs: 5_000,
+        outboundReconcileIntervalMs: 60_000
+      });
+      cleanups.push(podB.close);
+
+      const clientA = new ConnectionGatewayClient({ baseUrl: podA.podAddr, authToken: AUTH_TOKEN });
+      const endpointIds = Array.from({ length: 6 }, (_, i) => `redis-bot-${i}`);
+      for (const id of endpointIds) {
+        await clientA.upsertOutboundEndpoint(id, {
+          namespace: 'im-feishu',
+          driver: 'mock',
+          enabled: true,
+          config: { appId: id }
+        });
+      }
+
+      await vi.waitFor(() => {
+        expect(sharedDriver.getTotalActiveCount()).toBe(6);
+      });
+      for (const id of endpointIds) {
+        expect(sharedDriver.maxConcurrentByEndpoint.get(id)).toBe(1);
+      }
+
+      // Stop Pod A -> Pod A disconnects & releases leases -> Pod B takes over all 6 with zero split-brain
+      await podA.close();
+      await podB.deps.outboundScheduler?.reconcile();
+
+      await vi.waitFor(() => {
+        expect(podB.deps.outboundScheduler?.getOwnedEndpointIds()).toHaveLength(6);
+        expect(sharedDriver.getTotalActiveCount()).toBe(6);
+      });
+      for (const id of endpointIds) {
+        expect(sharedDriver.maxConcurrentByEndpoint.get(id)).toBe(1);
+      }
     });
   }
 );

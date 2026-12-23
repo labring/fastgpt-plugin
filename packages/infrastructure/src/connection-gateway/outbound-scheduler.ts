@@ -1,6 +1,7 @@
 import type { OutboundEndpointRecord } from '@fastgpt-plugin/connection-gateway-protocol';
 
 import type { ClusterStatePort } from './cluster-state.port';
+import { normalizeError } from './gateway-error';
 import type { OutboundEndpointStorePort } from './outbound-endpoint.store';
 import { selectOwnedEndpoints } from './rendezvous-hash';
 
@@ -33,7 +34,8 @@ export class OutboundShardScheduler {
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
   private leaseRenewTimer: ReturnType<typeof setInterval> | null = null;
   private unsubscribeBroadcast: (() => Promise<void>) | null = null;
-  private reconciling = false;
+  private reconcilePromise: Promise<void> | null = null;
+  private renewPromise: Promise<void> | null = null;
   private reconcilePending = false;
   private stopped = false;
 
@@ -76,28 +78,36 @@ export class OutboundShardScheduler {
       return;
     }
 
-    if (this.reconciling) {
+    if (this.reconcilePromise) {
       this.reconcilePending = true;
-      return;
+      return this.reconcilePromise;
     }
 
-    this.reconciling = true;
-    try {
-      do {
-        this.reconcilePending = false;
-        await this.runReconcilePass();
-      } while (this.reconcilePending && !this.stopped);
-    } catch (error) {
-      this.options.onError?.(error instanceof Error ? error : new Error(String(error)), {
-        phase: 'reconcile'
-      });
-    } finally {
-      this.reconciling = false;
-    }
+    let run: Promise<void> | null = null;
+    run = (async () => {
+      try {
+        do {
+          this.reconcilePending = false;
+          await this.runReconcilePass();
+        } while (this.reconcilePending && !this.stopped);
+      } catch (error) {
+        this.options.onError?.(normalizeError(error), {
+          phase: 'reconcile'
+        });
+      } finally {
+        if (this.reconcilePromise === run) {
+          this.reconcilePromise = null;
+        }
+      }
+    })();
+
+    this.reconcilePromise = run;
+    return run;
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.reconcilePending = false;
     if (this.reconcileTimer) {
       clearInterval(this.reconcileTimer);
       this.reconcileTimer = null;
@@ -111,6 +121,12 @@ export class OutboundShardScheduler {
       this.unsubscribeBroadcast = null;
       await unsub().catch(() => {});
     }
+
+    // 等待在途对账与续租全部收尾，避免 stop 返回后仍有新租约被抢占或未释放。
+    await Promise.all([
+      this.reconcilePromise?.catch(() => {}),
+      this.renewPromise?.catch(() => {})
+    ]);
 
     // 优雅退出：先断开外部连接，再释放租约，防止 peer 节点在旧连接未关时双连。
     for (const endpointId of [...this.leasedVersions.keys()]) {
@@ -160,6 +176,9 @@ export class OutboundShardScheduler {
           await this.releaseOwnedEndpoint(endpointId, false);
           continue;
         }
+        if (this.stopped) {
+          return;
+        }
         if (currentVersion !== record.version) {
           this.leasedVersions.set(endpointId, record.version);
           await this.options.onUpdate(record);
@@ -176,11 +195,19 @@ export class OutboundShardScheduler {
         continue;
       }
 
+      // 若在等待抢占租约期间触发了 stop()，立刻归还租约且不再建连。
+      if (this.stopped) {
+        await this.options.clusterState
+          .releaseLease(makeOutboundLeaseKey(endpointId), this.options.nodeId)
+          .catch(() => {});
+        return;
+      }
+
       this.leasedVersions.set(endpointId, record.version);
       try {
         await this.options.onAcquire(record);
       } catch (error) {
-        this.options.onError?.(error instanceof Error ? error : new Error(String(error)), {
+        this.options.onError?.(normalizeError(error), {
           endpointId,
           phase: 'onAcquire'
         });
@@ -190,29 +217,44 @@ export class OutboundShardScheduler {
   }
 
   private async renewOwnedLeases(): Promise<void> {
-    if (this.stopped) {
+    if (this.stopped || this.renewPromise) {
       return;
     }
 
-    for (const endpointId of [...this.leasedVersions.keys()]) {
-      const renewed = await this.options.clusterState
-        .renewLease(
-          makeOutboundLeaseKey(endpointId),
-          this.options.nodeId,
-          this.options.leaseTtlMs
-        )
-        .catch(() => false);
+    let run: Promise<void> | null = null;
+    run = (async () => {
+      try {
+        for (const endpointId of [...this.leasedVersions.keys()]) {
+          if (this.stopped) {
+            return;
+          }
+          const renewed = await this.options.clusterState
+            .renewLease(
+              makeOutboundLeaseKey(endpointId),
+              this.options.nodeId,
+              this.options.leaseTtlMs
+            )
+            .catch(() => false);
 
-      if (!renewed) {
-        await this.releaseOwnedEndpoint(endpointId, false);
+          if (!renewed && !this.stopped) {
+            await this.releaseOwnedEndpoint(endpointId, false);
+          }
+        }
+      } finally {
+        if (this.renewPromise === run) {
+          this.renewPromise = null;
+        }
       }
-    }
+    })();
+
+    this.renewPromise = run;
+    await run;
   }
 
   private async releaseOwnedEndpoint(endpointId: string, releaseRedisLease = true): Promise<void> {
     this.leasedVersions.delete(endpointId);
     await this.options.onRelease(endpointId).catch((error) => {
-      this.options.onError?.(error instanceof Error ? error : new Error(String(error)), {
+      this.options.onError?.(normalizeError(error), {
         endpointId,
         phase: 'onRelease'
       });

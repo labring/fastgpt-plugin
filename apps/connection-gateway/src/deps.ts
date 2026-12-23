@@ -1,4 +1,5 @@
 import {
+  type GatewayResourceLimits,
   GatewayResourceLimitsSchema,
   type GatewayRole,
   HmacGatewayConnectToken
@@ -47,6 +48,7 @@ export type MakeConnectionGatewayDepsOverrides = {
   nodeHeartbeatTtlMs?: number;
   leaseTtlMs?: number;
   outboundReconcileIntervalMs?: number;
+  limits?: Partial<GatewayResourceLimits>;
 };
 
 export function makeConnectionGatewayDeps(overrides: MakeConnectionGatewayDepsOverrides = {}) {
@@ -72,10 +74,14 @@ export function makeConnectionGatewayDeps(overrides: MakeConnectionGatewayDepsOv
     gatewayEnv.CONNECTION_GATEWAY_OUTBOUND_RECONCILE_INTERVAL_MS;
 
   const limits = GatewayResourceLimitsSchema.parse({
-    maxConnections: gatewayEnv.CONNECTION_GATEWAY_MAX_CONNECTIONS,
-    maxInFlightPerConnection: gatewayEnv.CONNECTION_GATEWAY_MAX_IN_FLIGHT_PER_CONNECTION,
-    maxFrameBytes: gatewayEnv.CONNECTION_GATEWAY_MAX_FRAME_BYTES,
-    slowConsumerBufferBytes: gatewayEnv.CONNECTION_GATEWAY_SLOW_CONSUMER_BUFFER_BYTES
+    maxConnections: overrides.limits?.maxConnections ?? gatewayEnv.CONNECTION_GATEWAY_MAX_CONNECTIONS,
+    maxInFlightPerConnection:
+      overrides.limits?.maxInFlightPerConnection ??
+      gatewayEnv.CONNECTION_GATEWAY_MAX_IN_FLIGHT_PER_CONNECTION,
+    maxFrameBytes: overrides.limits?.maxFrameBytes ?? gatewayEnv.CONNECTION_GATEWAY_MAX_FRAME_BYTES,
+    slowConsumerBufferBytes:
+      overrides.limits?.slowConsumerBufferBytes ??
+      gatewayEnv.CONNECTION_GATEWAY_SLOW_CONSUMER_BUFFER_BYTES
   });
 
   const metrics = new InMemoryConnectionGatewayMetrics(nodeId, roles, limits);
@@ -96,7 +102,10 @@ export function makeConnectionGatewayDeps(overrides: MakeConnectionGatewayDepsOv
           });
           return new RedisClusterState(rawRedis, {
             prefix: gatewayEnv.CONNECTION_GATEWAY_REDIS_PREFIX,
-            onRoundTrip: (ms) => metrics.recordRedisRoundTrip(ms)
+            onRoundTrip: (ms) => metrics.recordRedisRoundTrip(ms),
+            onError: (error) => {
+              logger.error('Connection Gateway Redis subscriber error', { error });
+            }
           });
         })());
 

@@ -14,7 +14,7 @@ import {
 
 import type { GatewayTransportConnection, GatewayTransportRawMessage } from './transports/transport';
 import type { ClusterStatePort } from './cluster-state.port';
-import { GatewayError } from './gateway-error';
+import { GatewayError, normalizeError } from './gateway-error';
 import type { InMemoryConnectionGatewayMetrics } from './metrics';
 import { ConnectionGatewayResourceLimiter } from './resource-limiter';
 import type { UplinkSinkRegistry } from './uplink-sink.registry';
@@ -66,6 +66,9 @@ export type InboundPoolManagerOptions = {
 export class InboundPoolManager {
   private readonly liveByConnId = new Map<string, LiveInboundConnection>();
   private readonly connIdByTransportId = new Map<string, string>();
+  private readonly authenticatingTransportIds = new Set<string>();
+  private readonly authenticatingConnIds = new Set<string>();
+  private readonly closedDuringAuthTransportIds = new Set<string>();
   private readonly defaultStreamTimeoutMs: number;
 
   constructor(private readonly options: InboundPoolManagerOptions) {
@@ -239,6 +242,11 @@ export class InboundPoolManager {
     code: number,
     reason: string
   ): Promise<void> {
+    if (this.authenticatingTransportIds.has(transport.id)) {
+      this.closedDuringAuthTransportIds.add(transport.id);
+      return;
+    }
+
     const connId = this.connIdByTransportId.get(transport.id);
     if (!connId) {
       return;
@@ -451,16 +459,37 @@ export class InboundPoolManager {
     requestId: string,
     token: string
   ): Promise<void> {
+    // 已完成鉴权或正在鉴权的同一传输连接不允许重复 auth，避免覆盖映射导致旧 connId 泄漏。
+    if (
+      this.connIdByTransportId.has(transport.id) ||
+      this.authenticatingTransportIds.has(transport.id)
+    ) {
+      await this.safeSendError(
+        transport,
+        requestId,
+        GatewayProtocolErrorCode.connectionAlreadyExists,
+        'Transport is already authenticated'
+      );
+      return;
+    }
+
+    let claimedConnId: string | null = null;
+    this.authenticatingTransportIds.add(transport.id);
+    this.closedDuringAuthTransportIds.delete(transport.id);
+
     try {
       const claims = this.options.tokenVerifier.verify(token);
       const existing = this.liveByConnId.get(claims.connId);
-      if (existing && !existing.closed) {
+      if ((existing && !existing.closed) || this.authenticatingConnIds.has(claims.connId)) {
         throw new GatewayError(
           GatewayProtocolErrorCode.connectionAlreadyExists,
           409,
           `Connection ${claims.connId} is already active on this node`
         );
       }
+
+      claimedConnId = claims.connId;
+      this.authenticatingConnIds.add(claims.connId);
 
       const now = Date.now();
       const expiresAt = now + this.options.leaseTtlMs;
@@ -476,9 +505,8 @@ export class InboundPoolManager {
         closed: false
       };
 
-      this.liveByConnId.set(claims.connId, live);
-      this.connIdByTransportId.set(transport.id, claims.connId);
-
+      // 先落 Redis 路由再投递 inbound.connected，成功后再写入内存连接表；
+      // 这样 Redis 写入或上层拒连失败时，transport.close 不会误发 inbound.disconnected。
       await this.options.clusterState.setConnectionRoute(
         {
           connId: claims.connId,
@@ -506,8 +534,6 @@ export class InboundPoolManager {
           { ignoreMissing: true }
         );
       } catch (error) {
-        this.liveByConnId.delete(claims.connId);
-        this.connIdByTransportId.delete(transport.id);
         await this.options.clusterState
           .deleteConnectionRoute(claims.connId, this.options.nodeId)
           .catch(() => {});
@@ -517,6 +543,31 @@ export class InboundPoolManager {
           error instanceof Error ? error.message : 'Upstream rejected connection'
         );
       }
+
+      // 若在等待 Redis / uplink 期间底层 WS 已断开，立刻回滚路由并补发 inbound.disconnected。
+      if (this.closedDuringAuthTransportIds.has(transport.id)) {
+        await this.options.clusterState
+          .deleteConnectionRoute(claims.connId, this.options.nodeId)
+          .catch(() => {});
+        await this.options.uplinkSinks
+          .deliver(
+            {
+              id: randomUUID(),
+              kind: 'inbound.disconnected',
+              namespace: claims.namespace,
+              connectionId: claims.connId,
+              nodeId: this.options.nodeId,
+              timestamp: Date.now(),
+              meta: { reason: 'closed_during_auth' }
+            },
+            { ignoreMissing: true }
+          )
+          .catch(() => {});
+        return;
+      }
+
+      this.liveByConnId.set(claims.connId, live);
+      this.connIdByTransportId.set(transport.id, claims.connId);
 
       await transport.sendMessage({
         protocol: GATEWAY_WS_PROTOCOL,
@@ -535,6 +586,12 @@ export class InboundPoolManager {
       const message = error instanceof Error ? error.message : String(error);
       await this.safeSendError(transport, requestId, code, message);
       transport.close(GatewayWsCloseCode.authFailed, message);
+    } finally {
+      this.authenticatingTransportIds.delete(transport.id);
+      this.closedDuringAuthTransportIds.delete(transport.id);
+      if (claimedConnId) {
+        this.authenticatingConnIds.delete(claimedConnId);
+      }
     }
   }
 
@@ -709,8 +766,4 @@ function createStreamChannel(): StreamChannel {
       }
     }
   };
-}
-
-function normalizeError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
 }

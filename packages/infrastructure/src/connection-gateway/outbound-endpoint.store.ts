@@ -71,19 +71,32 @@ export class RedisOutboundEndpointStore implements OutboundEndpointStorePort {
     now = Date.now()
   ): Promise<OutboundEndpointRecord> {
     const parsed = OutboundEndpointUpsertRequestSchema.parse(input);
-    const existing = await this.get(endpointId);
-    const record: OutboundEndpointRecord = {
+    // 原子递增 version 并持久化记录，避免并发 PUT 覆盖出相同版本号漏触发热重建。
+    const nextVersion = Number(
+      await this.redis.eval(
+        UPSERT_ENDPOINT_SCRIPT,
+        1,
+        this.hashKey,
+        endpointId,
+        parsed.namespace,
+        parsed.driver,
+        parsed.enabled ? '1' : '0',
+        JSON.stringify(parsed.config),
+        parsed.meta ? JSON.stringify(parsed.meta) : '',
+        String(now)
+      )
+    );
+
+    return {
       endpointId,
       namespace: parsed.namespace,
       driver: parsed.driver,
-      version: (existing?.version ?? 0) + 1,
+      version: nextVersion,
       enabled: parsed.enabled,
       config: parsed.config,
       ...(parsed.meta ? { meta: parsed.meta } : {}),
       updatedAt: now
     };
-    await this.redis.hset(this.hashKey, endpointId, JSON.stringify(record));
-    return record;
   }
 
   async remove(endpointId: string): Promise<boolean> {
@@ -117,3 +130,31 @@ export class RedisOutboundEndpointStore implements OutboundEndpointStorePort {
     return records.sort((a, b) => a.endpointId.localeCompare(b.endpointId));
   }
 }
+
+const UPSERT_ENDPOINT_SCRIPT = `
+local existingRaw = redis.call('HGET', KEYS[1], ARGV[1])
+local prevVersion = 0
+if existingRaw then
+  local ok, obj = pcall(cjson.decode, existingRaw)
+  if ok and type(obj) == 'table' and type(obj['version']) == 'number' then
+    prevVersion = obj['version']
+  end
+end
+local nextVersion = prevVersion + 1
+local enabledLiteral = ARGV[4] == '1' and 'true' or 'false'
+local metaFragment = ''
+if ARGV[6] ~= '' then
+  metaFragment = ',"meta":' .. ARGV[6]
+end
+-- 直接拼接已由 JS 序列化的 config/meta JSON，避免 Lua cjson 将空数组 [] 转为 {}。
+local payload = '{"endpointId":' .. cjson.encode(ARGV[1])
+  .. ',"namespace":' .. cjson.encode(ARGV[2])
+  .. ',"driver":' .. cjson.encode(ARGV[3])
+  .. ',"version":' .. tostring(nextVersion)
+  .. ',"enabled":' .. enabledLiteral
+  .. ',"config":' .. ARGV[5]
+  .. metaFragment
+  .. ',"updatedAt":' .. tostring(tonumber(ARGV[7])) .. '}'
+redis.call('HSET', KEYS[1], ARGV[1], payload)
+return nextVersion
+`;

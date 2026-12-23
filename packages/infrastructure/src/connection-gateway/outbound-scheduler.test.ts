@@ -124,4 +124,60 @@ describe('Rendezvous Hashing & OutboundShardScheduler', () => {
 
     await scheduler.stop();
   });
+
+  it('awaits in-flight reconcile during stop() and releases any lease acquired mid-stop without calling onAcquire', async () => {
+    const clusterState = new InMemoryClusterState();
+    const store = new InMemoryOutboundEndpointStore();
+    await clusterState.upsertNodeHeartbeat(
+      {
+        nodeId: 'node-stop',
+        podAddr: 'http://10.0.0.9:3010',
+        roles: ['outbound'],
+        startedAt: Date.now()
+      },
+      60_000
+    );
+    await store.upsert('ep-race', {
+      namespace: 'im-feishu',
+      driver: 'mock',
+      enabled: true,
+      config: {}
+    });
+
+    let releaseAcquireGate!: () => void;
+    const acquireGate = new Promise<void>((resolve) => {
+      releaseAcquireGate = resolve;
+    });
+    const origAcquire = clusterState.acquireLease.bind(clusterState);
+    vi.spyOn(clusterState, 'acquireLease').mockImplementation(async (key, owner, ttl) => {
+      await acquireGate;
+      return origAcquire(key, owner, ttl);
+    });
+
+    const onAcquire = vi.fn(async () => {});
+    const onRelease = vi.fn(async () => {});
+    const scheduler = new OutboundShardScheduler({
+      nodeId: 'node-stop',
+      clusterState,
+      endpointStore: store,
+      leaseTtlMs: 30_000,
+      reconcileIntervalMs: 60_000,
+      onAcquire,
+      onUpdate: vi.fn(async () => {}),
+      onRelease
+    });
+
+    const reconcilePromise = scheduler.reconcile();
+    await vi.waitFor(() => {
+      expect(clusterState.acquireLease).toHaveBeenCalledTimes(1);
+    });
+
+    const stopPromise = scheduler.stop();
+    releaseAcquireGate();
+    await Promise.all([reconcilePromise, stopPromise]);
+
+    // Stopped mid-acquire: must NOT open driver connection and MUST release Redis lease
+    expect(onAcquire).not.toHaveBeenCalled();
+    expect(await clusterState.getLeaseOwner(makeOutboundLeaseKey('ep-race'))).toBeNull();
+  });
 });

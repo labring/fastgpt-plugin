@@ -9,7 +9,7 @@ import {
 } from '@fastgpt-plugin/connection-gateway-protocol';
 import { type RawData, WebSocket, WebSocketServer } from 'ws';
 
-import { GatewayError } from '../gateway-error';
+import { GatewayError, normalizeError } from '../gateway-error';
 import { ConnectionGatewayResourceLimiter } from '../resource-limiter';
 
 import type { GatewayTransportConnection, GatewayTransportHandlers } from './transport';
@@ -244,9 +244,5 @@ function rawDataToBuffer(data: RawData): Buffer {
     return Buffer.concat(data);
   }
   return Buffer.from(data);
-}
-
-function normalizeError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
 }
 

@@ -85,10 +85,10 @@ describe('RedisClusterState', () => {
   it('uses ZSET + MGET without KEYS and reuses a single Pub/Sub subscriber per instance', async () => {
     const store = new Map<string, string>();
     const zset = new Map<string, Map<string, number>>();
-    const listeners = new Map<string, Array<(channel: string, message: string) => void>>();
+    const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
 
     const subscriberMock = {
-      on: vi.fn((event: string, cb: (channel: string, message: string) => void) => {
+      on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
         const list = listeners.get(event) ?? [];
         list.push(cb);
         listeners.set(event, list);
@@ -178,9 +178,11 @@ describe('RedisClusterState', () => {
     } as unknown as Redis;
 
     const rttSamples: number[] = [];
+    const subErrors: Error[] = [];
     const state = new RedisClusterState(redisMock, {
       prefix: 'custom:',
-      onRoundTrip: (ms) => rttSamples.push(ms)
+      onRoundTrip: (ms) => rttSamples.push(ms),
+      onError: (err) => subErrors.push(err)
     });
 
     await state.upsertNodeHeartbeat(
@@ -207,6 +209,13 @@ describe('RedisClusterState', () => {
     expect(msgsA).toEqual(['hello-a']);
     expect(msgsB).toEqual([]);
     expect(rttSamples.length).toBeGreaterThan(0);
+
+    // Subscriber must attach an error listener so disconnects never crash the process
+    const errorListeners = listeners.get('error') ?? [];
+    expect(errorListeners.length).toBeGreaterThan(0);
+    errorListeners[0]?.(new Error('redis sub disconnect'));
+    expect(subErrors).toHaveLength(1);
+    expect(subErrors[0]?.message).toBe('redis sub disconnect');
 
     await state.close();
     expect(subscriberMock.quit).toHaveBeenCalledTimes(1);

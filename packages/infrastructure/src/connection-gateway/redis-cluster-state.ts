@@ -8,6 +8,7 @@ import {
   type GatewayNodeInfo,
   GatewayNodeInfoSchema
 } from './cluster-state.port';
+import { normalizeError } from './gateway-error';
 
 /**
  * 创建不带业务 keyPrefix 的原生 Redis 客户端供 Connection Gateway 集群状态层使用。
@@ -30,6 +31,7 @@ export function createGatewayRedisClient(
 export type RedisClusterStateOptions = {
   prefix?: string;
   onRoundTrip?: (durationMs: number) => void;
+  onError?: (error: Error) => void;
 };
 
 /**
@@ -303,6 +305,10 @@ export class RedisClusterState implements ClusterStatePort {
 
     // 每 Pod 最多创建 1 条专用 Pub/Sub 订阅连接，供所有广播频道共享。
     const sub = this.redis.duplicate();
+    // 必须显式挂载 error 监听，避免 Redis 断连时 ioredis EventEmitter 抛出未捕获异常导致进程崩溃。
+    sub.on('error', (error: unknown) => {
+      this.options.onError?.(normalizeError(error));
+    });
     sub.on('message', (channel: string, message: string) => {
       const handlers = this.channelHandlers.get(channel);
       if (!handlers) {

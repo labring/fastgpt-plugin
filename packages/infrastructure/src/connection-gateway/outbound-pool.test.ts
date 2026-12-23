@@ -165,4 +165,63 @@ describe('OutboundShardScheduler & OutboundPoolManager', () => {
 
     await pool.stop();
   });
+
+  it('awaits in-flight driver.connect() during releaseEndpoint and closes the connection before returning', async () => {
+    const limits = {
+      maxConnections: 10,
+      maxInFlightPerConnection: 10,
+      maxFrameBytes: 64 * 1024,
+      slowConsumerBufferBytes: 1024 * 1024
+    };
+    const metrics = new InMemoryConnectionGatewayMetrics('node-a', ['outbound'], limits);
+    const pool = new OutboundPoolManager({
+      nodeId: 'node-a',
+      uplinkSinks: new UplinkSinkRegistry(),
+      metrics
+    });
+
+    let finishConnect!: () => void;
+    let closed = false;
+    const connectStarted = new Promise<void>((resolve) => {
+      pool.registerDriver({
+        name: 'slow-connect',
+        connect: async () => {
+          resolve();
+          await new Promise<void>((res) => {
+            finishConnect = res;
+          });
+          return {
+            close: async () => {
+              closed = true;
+            }
+          };
+        }
+      });
+    });
+
+    const acquirePromise = pool.acquireEndpoint({
+      endpointId: 'ep-slow',
+      namespace: 'im-feishu',
+      driver: 'slow-connect',
+      version: 1,
+      enabled: true,
+      config: {},
+      updatedAt: Date.now()
+    });
+    await connectStarted;
+
+    let releaseResolved = false;
+    const releasePromise = pool.releaseEndpoint('ep-slow').then(() => {
+      releaseResolved = true;
+    });
+
+    // releaseEndpoint must NOT resolve while driver.connect() is still in flight
+    await new Promise((r) => setTimeout(r, 20));
+    expect(releaseResolved).toBe(false);
+
+    finishConnect();
+    await Promise.all([acquirePromise, releasePromise]);
+    expect(releaseResolved).toBe(true);
+    expect(closed).toBe(true);
+  });
 });

@@ -277,4 +277,76 @@ describe('InboundPoolManager', () => {
     await pool.handleDisconnect(fake.conn, 1001, 'gateway shutting down');
     expect(events.filter((e) => e.kind === 'inbound.disconnected')).toHaveLength(1);
   });
+
+  it('rejects duplicate auth on an already-authenticated transport without leaking the original connId', async () => {
+    const { pool, tokenVerifier, clusterState } = makePool();
+    const fake = createFakeTransport('t-dup-auth');
+    const now = Date.now();
+    const token1 = tokenVerifier.sign({
+      connId: 'conn-original',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+    const token2 = tokenVerifier.sign({
+      connId: 'conn-reauth',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'r1', token: token1 })
+      )
+    });
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'r2', token: token2 })
+      )
+    });
+
+    expect(fake.sent.at(-1)).toMatchObject({
+      type: 'error',
+      requestId: 'r2',
+      code: GatewayProtocolErrorCode.connectionAlreadyExists
+    });
+    expect(pool.hasLocalConnection('conn-original')).toBe(true);
+    expect(pool.hasLocalConnection('conn-reauth')).toBe(false);
+
+    await pool.handleDisconnect(fake.conn, 1000, 'bye');
+    expect(pool.hasLocalConnection('conn-original')).toBe(false);
+    expect(await clusterState.getConnectionRoute('conn-original')).toBeNull();
+  });
+
+  it('does not emit inbound.disconnected when setConnectionRoute fails during auth', async () => {
+    const { pool, tokenVerifier, clusterState, events } = makePool();
+    const setRouteSpy = vi
+      .spyOn(clusterState, 'setConnectionRoute')
+      .mockRejectedValueOnce(new Error('redis write failed'));
+    const fake = createFakeTransport('t-redis-fail');
+    const now = Date.now();
+    const token = tokenVerifier.sign({
+      connId: 'conn-redis-fail',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'r-fail', token })
+      )
+    });
+    expect(setRouteSpy).toHaveBeenCalledTimes(1);
+    expect(fake.isClosed()).toBe(true);
+
+    // Transport close event fires after auth rejection: must NOT emit spurious inbound.disconnected
+    await pool.handleDisconnect(fake.conn, 4004, 'redis write failed');
+    expect(pool.hasLocalConnection('conn-redis-fail')).toBe(false);
+    expect(events.filter((e) => e.kind === 'inbound.disconnected')).toHaveLength(0);
+  });
 });

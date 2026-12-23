@@ -5,6 +5,7 @@ import type {
   OutboundEndpointState
 } from '@fastgpt-plugin/connection-gateway-protocol';
 
+import { normalizeError } from './gateway-error';
 import type { InMemoryConnectionGatewayMetrics } from './metrics';
 import type {
   OutboundDriver,
@@ -23,6 +24,7 @@ type EndpointRunner = {
   record: OutboundEndpointRecord;
   abortController: AbortController;
   connection: OutboundDriverConnection | null;
+  connectPromise: Promise<void> | null;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   attempt: number;
   stopped: boolean;
@@ -70,6 +72,7 @@ export class OutboundPoolManager {
       record,
       abortController: new AbortController(),
       connection: null,
+      connectPromise: null,
       reconnectTimer: null,
       attempt: 0,
       stopped: false,
@@ -102,6 +105,10 @@ export class OutboundPoolManager {
       clearTimeout(runner.reconnectTimer);
       runner.reconnectTimer = null;
     }
+    // 必须等待在途 driver.connect() 收尾并关闭其产出的连接，再允许上层释放 Redis 租约，消除双连窗口。
+    if (runner.connectPromise) {
+      await runner.connectPromise.catch(() => {});
+    }
     if (runner.connection) {
       const conn = runner.connection;
       runner.connection = null;
@@ -130,87 +137,97 @@ export class OutboundPoolManager {
     runner.runtime.state = runner.attempt === 0 ? 'connecting' : 'reconnecting';
     this.updateMetrics();
 
-    try {
-      const conn = await driver.connect({
-        record: runner.record,
-        signal: runner.abortController.signal,
-        onConnected: () => {
-          if (runner.stopped) return;
-          runner.attempt = 0;
-          runner.runtime.state = 'connected';
-          runner.runtime.lastConnectedAt = Date.now();
-          runner.runtime.lastError = null;
-          this.updateMetrics();
-          void this.options.uplinkSinks
-            .deliver(
-              {
-                id: randomUUID(),
-                kind: 'outbound.connected',
-                namespace: runner.record.namespace,
-                connectionId: runner.record.endpointId,
-                nodeId: this.options.nodeId,
-                timestamp: Date.now()
-              },
-              { ignoreMissing: true }
-            )
-            .catch(() => {});
-        },
-        onFrame: (frame) => this.handleIncomingFrame(runner, frame),
-        onError: (error) => {
-          if (runner.stopped) return;
-          runner.runtime.lastError = error.message;
-          this.options.onError?.(error, {
-            endpointId: runner.record.endpointId,
-            driver: runner.record.driver
-          });
-        },
-        onDisconnected: (reason) => {
-          if (runner.stopped) return;
-          runner.connection = null;
-          runner.runtime.state = 'reconnecting';
-          if (reason) {
-            runner.runtime.lastError = reason;
+    let attemptPromise: Promise<void> | null = null;
+    attemptPromise = (async () => {
+      try {
+        const conn = await driver.connect({
+          record: runner.record,
+          signal: runner.abortController.signal,
+          onConnected: () => {
+            if (runner.stopped) return;
+            runner.attempt = 0;
+            runner.runtime.state = 'connected';
+            runner.runtime.lastConnectedAt = Date.now();
+            runner.runtime.lastError = null;
+            this.updateMetrics();
+            void this.options.uplinkSinks
+              .deliver(
+                {
+                  id: randomUUID(),
+                  kind: 'outbound.connected',
+                  namespace: runner.record.namespace,
+                  connectionId: runner.record.endpointId,
+                  nodeId: this.options.nodeId,
+                  timestamp: Date.now()
+                },
+                { ignoreMissing: true }
+              )
+              .catch(() => {});
+          },
+          onFrame: (frame) => this.handleIncomingFrame(runner, frame),
+          onError: (error) => {
+            if (runner.stopped) return;
+            runner.runtime.lastError = error.message;
+            this.options.onError?.(error, {
+              endpointId: runner.record.endpointId,
+              driver: runner.record.driver
+            });
+          },
+          onDisconnected: (reason) => {
+            if (runner.stopped) return;
+            runner.connection = null;
+            runner.runtime.state = 'reconnecting';
+            if (reason) {
+              runner.runtime.lastError = reason;
+            }
+            this.updateMetrics();
+            void this.options.uplinkSinks
+              .deliver(
+                {
+                  id: randomUUID(),
+                  kind: 'outbound.disconnected',
+                  namespace: runner.record.namespace,
+                  connectionId: runner.record.endpointId,
+                  nodeId: this.options.nodeId,
+                  timestamp: Date.now(),
+                  ...(reason ? { meta: { reason } } : {})
+                },
+                { ignoreMissing: true }
+              )
+              .catch(() => {});
+            this.scheduleReconnect(runner);
           }
-          this.updateMetrics();
-          void this.options.uplinkSinks
-            .deliver(
-              {
-                id: randomUUID(),
-                kind: 'outbound.disconnected',
-                namespace: runner.record.namespace,
-                connectionId: runner.record.endpointId,
-                nodeId: this.options.nodeId,
-                timestamp: Date.now(),
-                ...(reason ? { meta: { reason } } : {})
-              },
-              { ignoreMissing: true }
-            )
-            .catch(() => {});
-          this.scheduleReconnect(runner);
+        });
+
+        if (runner.stopped) {
+          await conn.close().catch(() => {});
+          return;
         }
-      });
 
-      if (runner.stopped) {
-        await conn.close().catch(() => {});
-        return;
+        runner.connection = conn;
+      } catch (error) {
+        if (runner.stopped) {
+          return;
+        }
+        const normalized = normalizeError(error);
+        runner.runtime.state = 'reconnecting';
+        runner.runtime.lastError = normalized.message;
+        this.updateMetrics();
+        this.options.onError?.(normalized, {
+          endpointId: runner.record.endpointId,
+          driver: runner.record.driver,
+          attempt: runner.attempt
+        });
+        this.scheduleReconnect(runner);
+      } finally {
+        if (runner.connectPromise === attemptPromise) {
+          runner.connectPromise = null;
+        }
       }
+    })();
 
-      runner.connection = conn;
-    } catch (error) {
-      if (runner.stopped) {
-        return;
-      }
-      const normalized = error instanceof Error ? error : new Error(String(error));
-      runner.runtime.state = 'reconnecting';
-      runner.runtime.lastError = normalized.message;
-      this.updateMetrics();
-      this.options.onError?.(normalized, {
-        endpointId: runner.record.endpointId,
-        driver: runner.record.driver,
-        attempt: runner.attempt
-      });
-      this.scheduleReconnect(runner);
-    }
+    runner.connectPromise = attemptPromise;
+    await attemptPromise;
   }
 
   private async handleIncomingFrame(
@@ -232,7 +249,7 @@ export class OutboundPoolManager {
       await frame.ack();
     } catch (error) {
       this.options.metrics.recordOutboundDeliveryFailure();
-      const normalized = error instanceof Error ? error : new Error(String(error));
+      const normalized = normalizeError(error);
       this.options.onError?.(normalized, {
         endpointId: runner.record.endpointId,
         eventId: frame.eventId,

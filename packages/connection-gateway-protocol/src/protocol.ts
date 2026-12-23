@@ -261,8 +261,7 @@ export const GatewayProtocolErrorCode = {
   frameTooLarge: 'gateway.frame_too_large',
   slowConsumer: 'gateway.slow_consumer',
   uplinkDeliveryFailed: 'gateway.uplink_delivery_failed',
-  peerForwardFailed: 'gateway.peer_forward_failed',
-  roleDisabled: 'gateway.role_disabled'
+  peerForwardFailed: 'gateway.peer_forward_failed'
 } as const;
 export type GatewayProtocolErrorCode =
   (typeof GatewayProtocolErrorCode)[keyof typeof GatewayProtocolErrorCode];
