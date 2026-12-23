@@ -36,7 +36,7 @@
     "@oxc-parser/binding-wasm32-wasi": "^0.112.0",
     "commander": "^14.0.3",
     "consola": "^3.4.2",
-    "es-toolkit": "^1.44.0",
+    "es-toolkit": "^1.53.1",
     "ink": "^7.1.0",
     "oxc-parser": "^0.112.0",
     "react": "^19.2.7",
