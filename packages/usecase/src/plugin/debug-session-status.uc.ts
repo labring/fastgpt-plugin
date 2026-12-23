@@ -1,7 +1,6 @@
-import {
-  type DebugConnectionLivenessChecker,
-  type PluginDebugConnectionPort,
-  resolveDebugConnectionState
+import type {
+  DebugConnectionLivenessChecker,
+  PluginDebugConnectionPort
 } from '@domain/ports/plugin/plugin-debug-connection.port';
 import type { PluginDebugSessionPort } from '@domain/ports/plugin/plugin-debug-session.port';
 import type { PluginListOutputType, PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
@@ -48,24 +47,22 @@ export const makeGetDebugChannelStatusUC =
       );
     }
 
-    const resolved = await resolveDebugConnectionState({
-      source: session.source,
-      debugConnectionStore: deps.pluginDebugConnectionStore,
-      getConnection: deps.getGatewayConnection,
-      swallowGatewayError: true
-    });
+    const active = await deps.pluginDebugConnectionStore.getActiveBySource(session.source);
+    const ownerAlive = active
+      ? (await deps.getGatewayConnection?.(active.connId).catch(() => null))?.connected === true
+      : false;
 
-    const gatewayView: GatewayStatusCompatView | null = resolved
+    const gatewayView: GatewayStatusCompatView | null = active
       ? {
-          sessionId: resolved.active.connId,
-          ownerAlive: resolved.ownerAlive,
+          sessionId: active.connId,
+          ownerAlive,
           // 过渡期兼容 FastGPT GetPluginDebugChannelResponseSchema，固定返回 0。
           mailboxLag: 0
         }
       : null;
 
     let plugins: PluginListOutputType = [];
-    if (resolved?.ownerAlive) {
+    if (ownerAlive) {
       const [listed, error] = await deps.pluginRepo.list({ sources: [session.source] });
       if (error) {
         deps.logger.warn('List debug channel plugins failed', { source: session.source, error });

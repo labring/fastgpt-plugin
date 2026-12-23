@@ -21,6 +21,7 @@ function makeLogger(): UsecaseLogger {
 function makeStore(): PluginDebugConnectionPort {
   return {
     registerPending: vi.fn(async () => {}),
+    getPending: vi.fn(async () => null),
     activate: vi.fn(async () => null),
     updateMetadata: vi.fn(async () => true),
     getActiveBySource: vi.fn(async () => null),
@@ -172,5 +173,69 @@ describe('makeHandleGatewayUplinkEventUC', () => {
     expect(err).toBeNull();
     expect(data).toEqual({ accepted: true });
     expect(store.deactivate).toHaveBeenCalledWith({ connId: 'c1' });
+  });
+
+  it('rejects inbound.connected before activation when session was revoked or keyId rotated', async () => {
+    const store = makeStore();
+    vi.mocked(store.getPending).mockResolvedValue({
+      connId: 'c-stale',
+      tmbId: 't1',
+      source: 'debug:tmbId:t1',
+      keyId: 'key-old',
+      expiresAt: 10_000
+    });
+
+    const getSession = vi.fn();
+    const uc = makeHandleGatewayUplinkEventUC({
+      pluginDebugConnectionStore: store,
+      pluginDebugSessionRepo: { get: getSession },
+      logger: makeLogger()
+    });
+
+    // Case 1: session revoked (status = disconnected)
+    getSession.mockResolvedValueOnce({
+      tmbId: 't1',
+      source: 'debug:tmbId:t1',
+      status: 'disconnected',
+      enabled: true,
+      keyId: 'key-old',
+      connectionKeyHash: 'h1',
+      createdAt: 1,
+      updatedAt: 2
+    });
+    const [revokedData, revokedErr] = await uc({
+      id: 'evt-revoked',
+      kind: 'inbound.connected',
+      namespace: 'plugin-debug',
+      connectionId: 'c-stale',
+      nodeId: 'n1',
+      timestamp: 2000
+    });
+    expect(revokedData).toBeNull();
+    expect(revokedErr?.code).toBe(GatewayUplinkEventErrorCode.connectionNotAuthorized);
+    expect(store.activate).not.toHaveBeenCalled();
+
+    // Case 2: keyId rotated via refresh
+    getSession.mockResolvedValueOnce({
+      tmbId: 't1',
+      source: 'debug:tmbId:t1',
+      status: 'enabled',
+      enabled: true,
+      keyId: 'key-new',
+      connectionKeyHash: 'h2',
+      createdAt: 1,
+      updatedAt: 3
+    });
+    const [rotatedData, rotatedErr] = await uc({
+      id: 'evt-rotated',
+      kind: 'inbound.connected',
+      namespace: 'plugin-debug',
+      connectionId: 'c-stale',
+      nodeId: 'n1',
+      timestamp: 2000
+    });
+    expect(rotatedData).toBeNull();
+    expect(rotatedErr?.code).toBe(GatewayUplinkEventErrorCode.connectionNotAuthorized);
+    expect(store.activate).not.toHaveBeenCalled();
   });
 });

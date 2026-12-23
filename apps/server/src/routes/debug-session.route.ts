@@ -17,6 +17,11 @@ import { createError, isExpectedClientError } from '@domain/value-objects/error.
 import type { PluginDebugSession } from '@domain/value-objects/plugin-debug-session.vo';
 import { makeExchangeDebugConnectionKeyUC } from '@usecase/plugin/debug-session-exchange.uc';
 import {
+  makeCreateDebugChannelUC,
+  makeRefreshDebugChannelKeyUC,
+  makeRevokeDebugChannelUC
+} from '@usecase/plugin/debug-session-manage.uc';
+import {
   DebugChannelStatusErrorCode,
   type GatewayStatusCompatView,
   makeGetDebugChannelStatusUC
@@ -52,6 +57,21 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
   const gatewayClient = deps.gatewayClient;
   const gatewayTokenSigner = deps.gatewayTokenSigner;
 
+  const createChannelUC = makeCreateDebugChannelUC({
+    pluginDebugSessionRepo: deps.pluginDebugSessionRepo
+  });
+  const refreshChannelKeyUC = makeRefreshDebugChannelKeyUC({
+    pluginDebugSessionRepo: deps.pluginDebugSessionRepo,
+    pluginDebugConnectionStore: deps.pluginDebugConnectionStore,
+    gatewayCloser: gatewayClient,
+    logger
+  });
+  const revokeChannelUC = makeRevokeDebugChannelUC({
+    pluginDebugSessionRepo: deps.pluginDebugSessionRepo,
+    pluginDebugConnectionStore: deps.pluginDebugConnectionStore,
+    gatewayCloser: gatewayClient,
+    logger
+  });
   const exchangeConnectionKeyUC = makeExchangeDebugConnectionKeyUC({
     pluginDebugSessionRepo: deps.pluginDebugSessionRepo,
     pluginDebugConnectionStore: deps.pluginDebugConnectionStore,
@@ -71,13 +91,6 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
       : undefined,
     logger
   });
-
-  const closeActiveConnectionBySource = async (source: string, reason: string) => {
-    const { previousConnId } = await deps.pluginDebugConnectionStore.clearBySource(source);
-    if (previousConnId && gatewayClient) {
-      await gatewayClient.close(previousConnId, reason);
-    }
-  };
 
   route.openapi(
     createRoute({
@@ -100,17 +113,14 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
       const disabledResponse = failIfRemoteDebugDisabled(c, remoteDebugEnabled);
       if (disabledResponse) return disabledResponse;
 
-      try {
-        const body = c.req.valid('json');
-        const { session, connectionKey } = await deps.pluginDebugSessionRepo.create({
-          tmbId: body.tmbId
-        });
-
-        return R.success(c, toDebugChannelResponse(session, connectionKey));
-      } catch (error) {
-        logger.error('Create debug channel failed', { error });
-        return R.fail(c, 400, error instanceof Error ? error : String(error));
+      const body = c.req.valid('json');
+      const [result, err] = await createChannelUC({ tmbId: body.tmbId });
+      if (err) {
+        logger.error('Create debug channel failed', { error: err.error });
+        return R.fail(c, 400, err.error);
       }
+
+      return R.success(c, toDebugChannelResponse(result.session, result.connectionKey));
     }
   );
 
@@ -135,27 +145,14 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
       const disabledResponse = failIfRemoteDebugDisabled(c, remoteDebugEnabled);
       if (disabledResponse) return disabledResponse;
 
-      try {
-        const body = c.req.valid('json');
-        const { session, connectionKey } = await deps.pluginDebugSessionRepo.refresh({
-          tmbId: body.tmbId
-        });
-
-        await closeActiveConnectionBySource(session.source, 'connection_key_refreshed').catch(
-          (error) => {
-            logger.warn('Close refreshed debug gateway connection failed', {
-              tmbId: session.tmbId,
-              source: session.source,
-              error
-            });
-          }
-        );
-
-        return R.success(c, toDebugChannelResponse(session, connectionKey));
-      } catch (error) {
-        logger.error('Refresh debug channel key failed', { error });
-        return R.fail(c, 400, error instanceof Error ? error : String(error));
+      const body = c.req.valid('json');
+      const [result, err] = await refreshChannelKeyUC({ tmbId: body.tmbId });
+      if (err) {
+        logger.error('Refresh debug channel key failed', { error: err.error });
+        return R.fail(c, 400, err.error);
       }
+
+      return R.success(c, toDebugChannelResponse(result.session, result.connectionKey));
     }
   );
 
@@ -257,21 +254,13 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
         return R.fail(c, 400, 'Debug channel tmbId mismatch');
       }
 
-      const session = await deps.pluginDebugSessionRepo.revoke({
-        tmbId
-      });
-
-      if (session) {
-        await closeActiveConnectionBySource(session.source, 'session_revoked').catch((error) => {
-          logger.warn('Close revoked debug gateway connection failed', {
-            tmbId,
-            source: session.source,
-            error
-          });
-        });
+      const [result, err] = await revokeChannelUC({ tmbId });
+      if (err) {
+        logger.error('Revoke debug channel failed', { error: err.error });
+        return R.fail(c, 400, err.error);
       }
 
-      return R.success(c, { revoked: Boolean(session) });
+      return R.success(c, result);
     }
   );
 

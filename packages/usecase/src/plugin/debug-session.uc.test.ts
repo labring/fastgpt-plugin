@@ -5,6 +5,11 @@ import type { UsecaseLogger } from '@usecase/logger.port';
 
 import { makeExchangeDebugConnectionKeyUC } from './debug-session-exchange.uc';
 import {
+  makeCreateDebugChannelUC,
+  makeRefreshDebugChannelKeyUC,
+  makeRevokeDebugChannelUC
+} from './debug-session-manage.uc';
+import {
   DebugChannelStatusErrorCode,
   makeGetDebugChannelStatusUC
 } from './debug-session-status.uc';
@@ -64,6 +69,7 @@ describe('debug-session usecases', () => {
       expect.objectContaining({
         tmbId: 'tmb-1',
         source: 'debug:tmbId:tmb-1',
+        keyId: 'k1',
         ttlMs: 45_000,
         now: 100_000
       })
@@ -143,5 +149,57 @@ describe('debug-session usecases', () => {
     });
     expect(liveData?.plugins).toHaveLength(1);
     expect(pluginRepo.list).toHaveBeenCalledWith({ sources: ['debug:tmbId:tmb-1'] });
+  });
+
+  it('creates, refreshes, and revokes debug channels via dedicated usecases and closes old connections', async () => {
+    const session = {
+      tmbId: 'tmb-2',
+      source: 'debug:tmbId:tmb-2',
+      status: 'enabled' as const,
+      enabled: true,
+      keyId: 'k-2',
+      connectionKeyHash: 'h-2',
+      createdAt: 1,
+      updatedAt: 2
+    };
+    const clearBySource = vi.fn(async () => ({ previousConnId: 'conn-old' }));
+    const gatewayCloser = { close: vi.fn(async () => ({ closed: true })) };
+    const logger = makeLogger();
+
+    const createUC = makeCreateDebugChannelUC({
+      pluginDebugSessionRepo: {
+        create: vi.fn(async () => ({ session, connectionKey: 'ck-init' }))
+      }
+    });
+    const [created, createErr] = await createUC({ tmbId: 'tmb-2' });
+    expect(createErr).toBeNull();
+    expect(created).toEqual({ session, connectionKey: 'ck-init' });
+
+    const refreshUC = makeRefreshDebugChannelKeyUC({
+      pluginDebugSessionRepo: {
+        refresh: vi.fn(async () => ({ session, connectionKey: 'ck-refreshed' }))
+      },
+      pluginDebugConnectionStore: { clearBySource },
+      gatewayCloser,
+      logger
+    });
+    const [refreshed, refreshErr] = await refreshUC({ tmbId: 'tmb-2' });
+    expect(refreshErr).toBeNull();
+    expect(refreshed?.connectionKey).toBe('ck-refreshed');
+    expect(clearBySource).toHaveBeenCalledWith('debug:tmbId:tmb-2');
+    expect(gatewayCloser.close).toHaveBeenCalledWith('conn-old', 'connection_key_refreshed');
+
+    const revokeUC = makeRevokeDebugChannelUC({
+      pluginDebugSessionRepo: {
+        revoke: vi.fn(async () => ({ ...session, status: 'disconnected' as const }))
+      },
+      pluginDebugConnectionStore: { clearBySource },
+      gatewayCloser,
+      logger
+    });
+    const [revoked, revokeErr] = await revokeUC({ tmbId: 'tmb-2' });
+    expect(revokeErr).toBeNull();
+    expect(revoked).toEqual({ revoked: true });
+    expect(gatewayCloser.close).toHaveBeenCalledWith('conn-old', 'session_revoked');
   });
 });

@@ -87,4 +87,36 @@ describe('PluginDebugConnectionStore', () => {
     expect(await store.activate({ connId: 'unknown', now: 1500 })).toBeNull();
     expect(await store.activate({ connId: 'conn-exp', now: 2500 })).toBeNull();
   });
+
+  it('invalidates prior pending tokens on clearBySource and newer registerPending for the same source', async () => {
+    const store = new InMemoryPluginDebugConnectionStore();
+    const source = 'debug:tmbId:tmb-race';
+
+    await store.registerPending({
+      connId: 'conn-p1',
+      tmbId: 'tmb-race',
+      source,
+      keyId: 'k1',
+      ttlMs: 60_000,
+      now: 1000
+    });
+    expect((await store.getPending('conn-p1', 1000))?.keyId).toBe('k1');
+
+    // Concurrent second exchange invalidates conn-p1
+    await store.registerPending({
+      connId: 'conn-p2',
+      tmbId: 'tmb-race',
+      source,
+      keyId: 'k1',
+      ttlMs: 60_000,
+      now: 1100
+    });
+    expect(await store.getPending('conn-p1', 1100)).toBeNull();
+    expect(await store.activate({ connId: 'conn-p1', now: 1200 })).toBeNull();
+
+    // clearBySource (revoke / refresh) invalidates conn-p2 as well
+    await store.clearBySource(source);
+    expect(await store.getPending('conn-p2', 1200)).toBeNull();
+    expect(await store.activate({ connId: 'conn-p2', now: 1300 })).toBeNull();
+  });
 });

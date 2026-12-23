@@ -3,7 +3,8 @@ import { z } from 'zod';
 
 import type {
   PluginDebugActiveConnection,
-  PluginDebugConnectionPort
+  PluginDebugConnectionPort,
+  PluginDebugPendingConnection
 } from '@domain/ports/plugin/plugin-debug-connection.port';
 import {
   type DebugPluginMetadataBundle,
@@ -17,6 +18,7 @@ const PendingRecordSchema = z.object({
   connId: z.string().min(1),
   tmbId: z.string().min(1),
   source: z.string().min(1),
+  keyId: z.string().min(1).optional(),
   expiresAt: z.number().int().positive()
 });
 type PendingRecord = z.infer<typeof PendingRecordSchema>;
@@ -35,6 +37,7 @@ const PluginDebugActiveConnectionSchema = z.object({
  */
 export class InMemoryPluginDebugConnectionStore implements PluginDebugConnectionPort {
   private readonly pending = new Map<string, PendingRecord>();
+  private readonly pendingBySource = new Map<string, Set<string>>();
   private readonly activeBySource = new Map<string, PluginDebugActiveConnection>();
   private readonly sourceByConnId = new Map<string, string>();
 
@@ -42,16 +45,33 @@ export class InMemoryPluginDebugConnectionStore implements PluginDebugConnection
     connId: string;
     tmbId: string;
     source: string;
+    keyId?: string;
     ttlMs: number;
     now?: number;
   }): Promise<void> {
     const now = input.now ?? Date.now();
+    // 同一调试源新换取的 pending 令牌立即覆盖旧 pending，防止并发 exchange 晚连顶替新连接。
+    this.clearPendingForSource(input.source);
     this.pending.set(input.connId, {
       connId: input.connId,
       tmbId: input.tmbId,
       source: input.source,
+      ...(input.keyId ? { keyId: input.keyId } : {}),
       expiresAt: now + Math.max(1, input.ttlMs)
     });
+    this.pendingBySource.set(input.source, new Set([input.connId]));
+  }
+
+  async getPending(connId: string, now = Date.now()): Promise<PluginDebugPendingConnection | null> {
+    const record = this.pending.get(connId);
+    if (!record) {
+      return null;
+    }
+    if (record.expiresAt <= now) {
+      this.deletePendingRecord(record);
+      return null;
+    }
+    return { ...record };
   }
 
   async activate(input: {
@@ -61,11 +81,13 @@ export class InMemoryPluginDebugConnectionStore implements PluginDebugConnection
     const now = input.now ?? Date.now();
     const record = this.pending.get(input.connId);
     if (!record || record.expiresAt <= now) {
-      this.pending.delete(input.connId);
+      if (record) {
+        this.deletePendingRecord(record);
+      }
       return null;
     }
 
-    this.pending.delete(input.connId);
+    this.deletePendingRecord(record);
     const previous = this.activeBySource.get(record.source);
     const previousConnId =
       previous && previous.connId !== input.connId ? previous.connId : undefined;
@@ -132,6 +154,8 @@ export class InMemoryPluginDebugConnectionStore implements PluginDebugConnection
   }
 
   async clearBySource(source: string): Promise<{ previousConnId?: string }> {
+    // 同步失效同 source 下所有未消费的 pending 令牌，防止 revoke/refresh 后旧令牌仍能上线。
+    this.clearPendingForSource(source);
     const active = this.activeBySource.get(source);
     if (!active) {
       return {};
@@ -140,6 +164,28 @@ export class InMemoryPluginDebugConnectionStore implements PluginDebugConnection
     this.activeBySource.delete(source);
     this.sourceByConnId.delete(active.connId);
     return { previousConnId: active.connId };
+  }
+
+  private clearPendingForSource(source: string): void {
+    const ids = this.pendingBySource.get(source);
+    if (!ids) {
+      return;
+    }
+    for (const id of ids) {
+      this.pending.delete(id);
+    }
+    this.pendingBySource.delete(source);
+  }
+
+  private deletePendingRecord(record: PendingRecord): void {
+    this.pending.delete(record.connId);
+    const ids = this.pendingBySource.get(record.source);
+    if (ids) {
+      ids.delete(record.connId);
+      if (ids.size === 0) {
+        this.pendingBySource.delete(record.source);
+      }
+    }
   }
 }
 
@@ -156,6 +202,7 @@ export class RedisPluginDebugConnectionStore implements PluginDebugConnectionPor
     connId: string;
     tmbId: string;
     source: string;
+    keyId?: string;
     ttlMs: number;
     now?: number;
   }): Promise<void> {
@@ -165,9 +212,33 @@ export class RedisPluginDebugConnectionStore implements PluginDebugConnectionPor
       connId: input.connId,
       tmbId: input.tmbId,
       source: input.source,
+      ...(input.keyId ? { keyId: input.keyId } : {}),
       expiresAt: now + ttlMs
     };
-    await this.redis.set(this.pendingKey(input.connId), JSON.stringify(record), 'PX', ttlMs);
+    // 原子清理同 source 的旧 pending 令牌并写入新令牌，消除并发 exchange 乱序顶替。
+    await this.redis.eval(
+      REGISTER_PENDING_SCRIPT,
+      2,
+      this.pendingKey(input.connId),
+      this.pendingBySourceKey(input.source),
+      JSON.stringify(record),
+      String(ttlMs),
+      input.connId,
+      this.pendingKeyPrefix()
+    );
+  }
+
+  async getPending(connId: string, now = Date.now()): Promise<PluginDebugPendingConnection | null> {
+    const raw = await this.redis.get(this.pendingKey(connId));
+    if (!raw) {
+      return null;
+    }
+
+    const record = parsePendingRecord(raw);
+    if (!record || record.expiresAt <= now) {
+      return null;
+    }
+    return record;
   }
 
   async activate(input: {
@@ -189,6 +260,8 @@ export class RedisPluginDebugConnectionStore implements PluginDebugConnectionPor
     if (!record || record.expiresAt <= now) {
       return null;
     }
+
+    await this.redis.srem(this.pendingBySourceKey(record.source), input.connId).catch(() => {});
 
     const active: PluginDebugActiveConnection = {
       connId: input.connId,
@@ -278,8 +351,10 @@ export class RedisPluginDebugConnectionStore implements PluginDebugConnectionPor
   async clearBySource(source: string): Promise<{ previousConnId?: string }> {
     const rawPreviousConnId = (await this.redis.eval(
       CLEAR_BY_SOURCE_SCRIPT,
-      1,
-      this.activeKey(source)
+      2,
+      this.activeKey(source),
+      this.pendingBySourceKey(source),
+      this.pendingKeyPrefix()
     )) as string | null;
 
     if (typeof rawPreviousConnId !== 'string' || rawPreviousConnId.length === 0) {
@@ -290,8 +365,16 @@ export class RedisPluginDebugConnectionStore implements PluginDebugConnectionPor
     return { previousConnId: rawPreviousConnId };
   }
 
+  private pendingKeyPrefix(): string {
+    return `${KEY_PREFIX}:pending:`;
+  }
+
   private pendingKey(connId: string): string {
-    return `${KEY_PREFIX}:pending:${connId}`;
+    return `${this.pendingKeyPrefix()}${connId}`;
+  }
+
+  private pendingBySourceKey(source: string): string {
+    return `${KEY_PREFIX}:pending-by-source:${source}`;
   }
 
   private activeKey(source: string): string {
@@ -320,6 +403,21 @@ function parseActiveConnection(raw: string): PluginDebugActiveConnection | null 
     return null;
   }
 }
+
+const REGISTER_PENDING_SCRIPT = `
+local oldIds = redis.call('SMEMBERS', KEYS[2])
+for _, oldId in ipairs(oldIds) do
+  if oldId ~= ARGV[3] then
+    redis.call('DEL', ARGV[4] .. oldId)
+  end
+end
+redis.call('DEL', KEYS[2])
+local ttl = tonumber(ARGV[2])
+redis.call('SET', KEYS[1], ARGV[1], 'PX', ttl)
+redis.call('SADD', KEYS[2], ARGV[3])
+redis.call('PEXPIRE', KEYS[2], ttl)
+return 1
+`;
 
 const POP_PENDING_SCRIPT = `
 local raw = redis.call('GET', KEYS[1])
@@ -382,6 +480,11 @@ return 1
 `;
 
 const CLEAR_BY_SOURCE_SCRIPT = `
+local oldIds = redis.call('SMEMBERS', KEYS[2])
+for _, oldId in ipairs(oldIds) do
+  redis.call('DEL', ARGV[1] .. oldId)
+end
+redis.call('DEL', KEYS[2])
 local raw = redis.call('GET', KEYS[1])
 if not raw then
   return nil

@@ -1,3 +1,4 @@
+import { GatewayEventsContract } from './route/gateway-events.contract';
 import { ModelContract } from './route/model.contract';
 import { PluginContract } from './route/plugin.contract';
 import { PluginDebugSessionContract } from './route/plugin-debug-session.contract';
@@ -7,6 +8,7 @@ import { WorkflowContract } from './route/workflow.contract';
 import type { ContractItemType } from './contract.type';
 
 export default [
+  ...Object.values(GatewayEventsContract),
   ...Object.values(ModelContract),
   ...Object.values(PluginContract),
   ...Object.values(PluginDebugSessionContract),

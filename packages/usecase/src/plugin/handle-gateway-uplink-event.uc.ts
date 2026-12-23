@@ -1,4 +1,5 @@
 import type { PluginDebugConnectionPort } from '@domain/ports/plugin/plugin-debug-connection.port';
+import type { PluginDebugSessionPort } from '@domain/ports/plugin/plugin-debug-session.port';
 import {
   CONNECTION_GATEWAY_PLUGIN_DEBUG_NAMESPACE,
   PluginDebugMetadataFrameSchema
@@ -36,6 +37,7 @@ export type HandleGatewayUplinkEventOutput = { accepted: true };
 
 type Deps = {
   pluginDebugConnectionStore: PluginDebugConnectionPort;
+  pluginDebugSessionRepo?: Pick<PluginDebugSessionPort, 'get'>;
   gatewayCloser?: {
     close(connId: string, reason?: string): Promise<unknown>;
   };
@@ -44,12 +46,12 @@ type Deps = {
 
 /**
  * 处理 Connection Gateway 推送的 plugin-debug 上行事件：
- * - inbound.connected：校验 pending 绑定、激活 connId 并顶替旧连接；
+ * - inbound.connected：校验 pending 绑定与通道状态/keyId、激活 connId 并顶替旧连接；
  * - inbound.frame：解析并落盘 plugin-debug.metadata；
  * - inbound.disconnected：按 connId 做 CAS 清理。
  */
 export const makeHandleGatewayUplinkEventUC =
-  ({ pluginDebugConnectionStore, gatewayCloser, logger }: Deps) =>
+  ({ pluginDebugConnectionStore, pluginDebugSessionRepo, gatewayCloser, logger }: Deps) =>
   async (event: HandleGatewayUplinkEventInput): Promise<Result<HandleGatewayUplinkEventOutput>> => {
     if (event.namespace !== CONNECTION_GATEWAY_PLUGIN_DEBUG_NAMESPACE) {
       return createUplinkFailure(
@@ -59,6 +61,42 @@ export const makeHandleGatewayUplinkEventUC =
     }
 
     if (event.kind === 'inbound.connected') {
+      if (pluginDebugSessionRepo) {
+        const pending = await pluginDebugConnectionStore.getPending(
+          event.connectionId,
+          event.timestamp
+        );
+        if (!pending) {
+          logger.warn('Rejected unapproved plugin-debug gateway connection', {
+            connId: event.connectionId,
+            nodeId: event.nodeId
+          });
+          return createUplinkFailure(
+            GatewayUplinkEventErrorCode.connectionNotAuthorized,
+            'Connection is not authorized for plugin-debug'
+          );
+        }
+
+        // 激活前复核通道仍处于启用态且 keyId 未因 refresh/revoke 失效，防并发竞态绕过。
+        const session = await pluginDebugSessionRepo.get({ tmbId: pending.tmbId });
+        if (
+          !session ||
+          !session.enabled ||
+          session.status !== 'enabled' ||
+          (pending.keyId && session.keyId !== pending.keyId)
+        ) {
+          logger.warn('Rejected plugin-debug connection for revoked or rotated session', {
+            connId: event.connectionId,
+            tmbId: pending.tmbId,
+            nodeId: event.nodeId
+          });
+          return createUplinkFailure(
+            GatewayUplinkEventErrorCode.connectionNotAuthorized,
+            'Debug channel has been revoked or rotated'
+          );
+        }
+      }
+
       const result = await pluginDebugConnectionStore.activate({
         connId: event.connectionId,
         now: event.timestamp

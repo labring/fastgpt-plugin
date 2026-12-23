@@ -6,6 +6,7 @@ import { GatewayEventsContract } from '@interface-adapter/contracts/route/gatewa
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 
 import type { PluginDebugConnectionPort } from '@domain/ports/plugin/plugin-debug-connection.port';
+import type { PluginDebugSessionPort } from '@domain/ports/plugin/plugin-debug-session.port';
 import {
   GatewayUplinkEventErrorCode,
   makeHandleGatewayUplinkEventUC
@@ -22,6 +23,7 @@ import { getLogger, mod } from '@infrastructure/logger';
 
 export type GatewayEventsRouteDeps = {
   pluginDebugConnectionStore: PluginDebugConnectionPort;
+  pluginDebugSessionRepo?: Pick<PluginDebugSessionPort, 'get'>;
   gatewayClient?: Pick<ConnectionGatewayClient, 'close'>;
   gatewayAuthToken?: string;
 };
@@ -36,6 +38,7 @@ export const makeGatewayEventsRoute = (deps: GatewayEventsRouteDeps) => {
   const authToken = (deps.gatewayAuthToken ?? serverEnv.CONNECTION_GATEWAY_AUTH_TOKEN ?? '').trim();
   const handleEventUC = makeHandleGatewayUplinkEventUC({
     pluginDebugConnectionStore: deps.pluginDebugConnectionStore,
+    pluginDebugSessionRepo: deps.pluginDebugSessionRepo,
     gatewayCloser: deps.gatewayClient,
     logger
   });

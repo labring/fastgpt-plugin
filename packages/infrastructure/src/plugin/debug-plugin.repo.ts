@@ -8,10 +8,7 @@ import {
 import { ModerationSchema } from '@domain/entities/moderation.entity';
 import { type PluginType, PluginTypeEnum } from '@domain/entities/plugin.entity';
 import { ToolSchema } from '@domain/entities/tool.entity';
-import {
-  type PluginDebugConnectionPort,
-  resolveDebugConnectionState
-} from '@domain/ports/plugin/plugin-debug-connection.port';
+import type { PluginDebugConnectionPort } from '@domain/ports/plugin/plugin-debug-connection.port';
 import type {
   PluginListInputType,
   PluginListOutputType,
@@ -43,6 +40,8 @@ import type {
 import { isPluginDebugSource } from '@domain/value-objects/plugin-debug-session.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
+
+import { resolveDebugConnectionState } from './debug-connection-liveness';
 
 type DebugText = string | I18nStringType;
 
@@ -281,7 +280,7 @@ export class DebugPluginRepoOverlay implements PluginRepoPort {
           ? (connId, signal) => this.deps.gatewayClient!.getConnection(connId, signal)
           : undefined
       });
-      if (!resolved) {
+      if (!resolved || (this.deps.gatewayClient && !resolved.ownerAlive)) {
         return failureResult(
           createError(ErrorCode.connectionGatewaySessionNotFound, {
             message: `Debug plugin session is not connected: ${source}`,
@@ -289,26 +288,13 @@ export class DebugPluginRepoOverlay implements PluginRepoPort {
               en: `Debug plugin session is not connected: ${source}`,
               'zh-CN': `调试插件会话未连接: ${source}`
             },
-            data: {
-              source
-            }
-          })
-        );
-      }
-
-      if (this.deps.gatewayClient && !resolved.ownerAlive) {
-        return failureResult(
-          createError(ErrorCode.connectionGatewaySessionNotFound, {
-            message: `Debug plugin session is not connected: ${source}`,
-            reason: {
-              en: `Debug plugin session is not connected: ${source}`,
-              'zh-CN': `调试插件会话未连接: ${source}`
-            },
-            data: {
-              source,
-              connId: resolved.active.connId,
-              ownerAlive: false
-            }
+            data: resolved
+              ? {
+                  source,
+                  connId: resolved.active.connId,
+                  ownerAlive: false
+                }
+              : { source }
           })
         );
       }

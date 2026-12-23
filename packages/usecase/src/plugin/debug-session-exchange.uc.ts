@@ -7,6 +7,11 @@ import { normalizeToError } from '@domain/value-objects/error.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
+import {
+  closeActiveDebugConnectionBySource,
+  type DebugGatewayCloser
+} from './debug-session-manage.uc';
+
 export type ExchangeDebugConnectionKeyInput = {
   connectionKey: string;
   now?: number;
@@ -24,9 +29,7 @@ export type ExchangeDebugConnectionKeyOutput = {
 type Deps = {
   pluginDebugSessionRepo: Pick<PluginDebugSessionPort, 'exchangeConnectionKey'>;
   pluginDebugConnectionStore: Pick<PluginDebugConnectionPort, 'clearBySource' | 'registerPending'>;
-  gatewayCloser?: {
-    close(connId: string, reason?: string): Promise<unknown>;
-  };
+  gatewayCloser?: DebugGatewayCloser;
   gatewayTokenSigner?: {
     sign(claims: {
       connId: string;
@@ -57,7 +60,11 @@ export const makeExchangeDebugConnectionKeyUC =
         input.connectionKey
       );
 
-      await closePreviousConnection(deps, session.source).catch((error) => {
+      await closeActiveDebugConnectionBySource(
+        deps,
+        session.source,
+        'replaced_by_new_connection'
+      ).catch((error) => {
         deps.logger.warn('Close existing debug gateway connection before exchange failed', {
           tmbId: session.tmbId,
           source: session.source,
@@ -73,6 +80,7 @@ export const makeExchangeDebugConnectionKeyUC =
         connId,
         tmbId: session.tmbId,
         source: session.source,
+        keyId: session.keyId,
         ttlMs,
         now
       });
@@ -100,10 +108,3 @@ export const makeExchangeDebugConnectionKeyUC =
       return failureResult(normalizeToError(error));
     }
   };
-
-async function closePreviousConnection(deps: Deps, source: string): Promise<void> {
-  const { previousConnId } = await deps.pluginDebugConnectionStore.clearBySource(source);
-  if (previousConnId && deps.gatewayCloser) {
-    await deps.gatewayCloser.close(previousConnId, 'replaced_by_new_connection');
-  }
-}

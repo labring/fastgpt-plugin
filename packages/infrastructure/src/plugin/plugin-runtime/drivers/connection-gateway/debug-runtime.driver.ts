@@ -4,10 +4,7 @@ import type {
 } from '@fastgpt-plugin/connection-gateway-protocol';
 
 import type { PluginRuntimeConfigType } from '@domain/entities/plugin.entity';
-import {
-  type PluginDebugConnectionPort,
-  resolveDebugConnectionState
-} from '@domain/ports/plugin/plugin-debug-connection.port';
+import type { PluginDebugConnectionPort } from '@domain/ports/plugin/plugin-debug-connection.port';
 import {
   isKnownPluginEvent,
   type PluginInvokeEventNameType,
@@ -21,6 +18,7 @@ import { PluginStreamMessageSchema } from '@domain/value-objects/plugin-stream.v
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
+import { resolveDebugConnectionState } from '@infrastructure/plugin/debug-connection-liveness';
 import { linkAbortController } from '@shared/utils/abort';
 
 export type ConnectionGatewayDebugRuntimeManagerOptions = {
