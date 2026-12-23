@@ -1,6 +1,9 @@
 import {
   GATEWAY_EVENT_ID_HEADER,
-  type GatewayUplinkEvent
+  GATEWAY_SIGNATURE_HEADER,
+  GATEWAY_TIMESTAMP_HEADER,
+  type GatewayUplinkEvent,
+  signGatewayWebhookPayload
 } from '@fastgpt-plugin/connection-gateway-protocol';
 
 import type { GatewayUplinkSink } from './uplink-sink.port';
@@ -8,6 +11,7 @@ import type { GatewayUplinkSink } from './uplink-sink.port';
 export type HttpUplinkSinkOptions = {
   url: string;
   authToken?: string;
+  hmacSecret?: string;
   timeoutMs?: number;
   maxRetries?: number;
   retryBaseDelayMs?: number;
@@ -27,7 +31,7 @@ export class HttpUplinkDeliveryError extends Error {
 
 /**
  * 通用 HTTP Webhook 上行投递器：
- * - 带幂等事件 ID（x-gw-event-id）与 Bearer 鉴权；
+ * - 带幂等事件 ID（x-gw-event-id）、Bearer 鉴权及可选 HMAC-SHA256 签名（x-gw-timestamp / x-gw-signature）；
  * - 4xx 视为业务确定性拒绝不重试，5xx 与网络异常按有界指数退避重试。
  */
 export class HttpUplinkSink implements GatewayUplinkSink {
@@ -58,14 +62,30 @@ export class HttpUplinkSink implements GatewayUplinkSink {
         : timeoutSignal;
 
       try {
+        const rawBody = JSON.stringify(event);
+        const signatureHeaders = this.options.hmacSecret
+          ? (() => {
+              const timestamp = Date.now();
+              return {
+                [GATEWAY_TIMESTAMP_HEADER]: String(timestamp),
+                [GATEWAY_SIGNATURE_HEADER]: signGatewayWebhookPayload(
+                  this.options.hmacSecret,
+                  timestamp,
+                  rawBody
+                )
+              };
+            })()
+          : {};
+
         const response = await this.fetchImpl(this.options.url, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             [GATEWAY_EVENT_ID_HEADER]: event.id,
-            ...(this.options.authToken ? { Authorization: `Bearer ${this.options.authToken}` } : {})
+            ...(this.options.authToken ? { Authorization: `Bearer ${this.options.authToken}` } : {}),
+            ...signatureHeaders
           },
-          body: JSON.stringify(event),
+          body: rawBody,
           signal
         });
 

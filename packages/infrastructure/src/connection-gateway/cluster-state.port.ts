@@ -1,27 +1,32 @@
-import type {
-  GatewayConnId,
-  GatewayNamespace,
-  GatewayRole
+import {
+  type GatewayConnId,
+  GatewayConnIdSchema,
+  GatewayNamespaceSchema,
+  type GatewayRole,
+  GatewayRoleSchema
 } from '@fastgpt-plugin/connection-gateway-protocol';
+import { z } from 'zod';
 
-export type GatewayNodeInfo = {
-  nodeId: string;
-  podAddr: string;
-  roles: GatewayRole[];
-  startedAt: number;
-  updatedAt: number;
-  expiresAt: number;
-};
+export const GatewayNodeInfoSchema = z.object({
+  nodeId: z.string().min(1),
+  podAddr: z.string().min(1),
+  roles: z.array(GatewayRoleSchema),
+  startedAt: z.number().int().positive(),
+  updatedAt: z.number().int().positive(),
+  expiresAt: z.number().int().positive()
+});
+export type GatewayNodeInfo = z.infer<typeof GatewayNodeInfoSchema>;
 
-export type GatewayConnectionRoute = {
-  connId: GatewayConnId;
-  namespace: GatewayNamespace;
-  nodeId: string;
-  podAddr: string;
-  connectedAt: number;
-  lastSeenAt: number;
-  expiresAt: number;
-};
+export const GatewayConnectionRouteSchema = z.object({
+  connId: GatewayConnIdSchema,
+  namespace: GatewayNamespaceSchema,
+  nodeId: z.string().min(1),
+  podAddr: z.string().min(1),
+  connectedAt: z.number().int().positive(),
+  lastSeenAt: z.number().int().positive(),
+  expiresAt: z.number().int().positive()
+});
+export type GatewayConnectionRoute = z.infer<typeof GatewayConnectionRouteSchema>;
 
 /**
  * 集群轻状态协调接口：承载节点心跳、连接路由与分布式租约。

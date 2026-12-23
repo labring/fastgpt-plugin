@@ -1,4 +1,9 @@
-import type { GatewayUplinkEvent } from '@fastgpt-plugin/connection-gateway-protocol';
+import {
+  GATEWAY_SIGNATURE_HEADER,
+  GATEWAY_TIMESTAMP_HEADER,
+  type GatewayUplinkEvent,
+  verifyGatewayWebhookSignature
+} from '@fastgpt-plugin/connection-gateway-protocol';
 import { describe, expect, it, vi } from 'vitest';
 
 import { HttpUplinkDeliveryError, HttpUplinkSink } from './http-uplink-sink';
@@ -98,5 +103,34 @@ describe('HttpUplinkSink & UplinkSinkRegistry', () => {
 
     expect(customDeliver).toHaveBeenCalledTimes(1);
     expect(wildcardDeliver).toHaveBeenCalledTimes(1);
+  });
+
+  it('signs webhook requests with HMAC-SHA256 when hmacSecret is configured', async () => {
+    let capturedHeaders: Record<string, string> = {};
+    let capturedBody = '';
+    const fetchMock = vi.fn<typeof fetch>(async (_url, init) => {
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+      capturedBody = String(init?.body ?? '');
+      return new Response('ok', { status: 202 });
+    });
+
+    const hmacSecret = 'uplink-hmac-secret-key';
+    const sink = new HttpUplinkSink({
+      url: 'http://plugin-server:3000/events',
+      authToken: 'secret-token',
+      hmacSecret,
+      fetchImpl: fetchMock
+    });
+
+    await sink.deliver(sampleEvent);
+
+    expect(
+      verifyGatewayWebhookSignature({
+        secret: hmacSecret,
+        timestamp: capturedHeaders[GATEWAY_TIMESTAMP_HEADER],
+        rawBody: capturedBody,
+        signature: capturedHeaders[GATEWAY_SIGNATURE_HEADER]
+      })
+    ).toBe(true);
   });
 });

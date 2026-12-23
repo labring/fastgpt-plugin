@@ -7,11 +7,21 @@ import {
   GatewayProtocolErrorCode,
   type GatewaySendFrameRequest,
   type GatewayStreamChunk,
-  GatewayStreamChunkSchema
+  type OutboundEndpointStatus,
+  OutboundEndpointStatusSchema,
+  readGatewayNdjsonStream
 } from '@fastgpt-plugin/connection-gateway-protocol';
+import { z } from 'zod';
 
 import type { GatewayConnectionRoute } from './cluster-state.port';
-import { GatewayPoolError } from './inbound-pool';
+import { GatewayError } from './gateway-error';
+
+const PeerDataEnvelopeSchema = z.object({
+  data: z.unknown()
+});
+const PeerClosedResultSchema = z.object({
+  closed: z.boolean()
+});
 
 /**
  * 跨 Pod 转发传输层接口（默认走内网 HTTP 直连，未来隔离网段可替换为总线中转）。
@@ -36,6 +46,12 @@ export interface NodePeerTransport {
     reason?: string,
     signal?: AbortSignal
   ): Promise<{ closed: boolean }>;
+  getOutboundEndpointStatus(
+    podAddr: string,
+    targetNodeId: string,
+    endpointId: string,
+    signal?: AbortSignal
+  ): Promise<OutboundEndpointStatus | null>;
 }
 
 export type HttpNodePeerTransportOptions = {
@@ -78,7 +94,7 @@ export class HttpNodePeerTransport implements NodePeerTransport {
       throw await toPeerError(response);
     }
 
-    const body = (await response.json()) as { data?: unknown };
+    const body = PeerDataEnvelopeSchema.parse((await response.json()) as unknown);
     return GatewayConnectionStatusSchema.parse(body.data);
   }
 
@@ -129,7 +145,7 @@ export class HttpNodePeerTransport implements NodePeerTransport {
       throw await toPeerError(response);
     }
 
-    return readPeerNdjsonStream(response.body, signal);
+    return readGatewayNdjsonStream(response.body, signal);
   }
 
   async close(
@@ -159,8 +175,36 @@ export class HttpNodePeerTransport implements NodePeerTransport {
       throw await toPeerError(response);
     }
 
-    const body = (await response.json()) as { data?: { closed?: boolean } };
-    return { closed: Boolean(body.data?.closed) };
+    const body = PeerDataEnvelopeSchema.parse((await response.json()) as unknown);
+    return PeerClosedResultSchema.parse(body.data);
+  }
+
+  async getOutboundEndpointStatus(
+    podAddr: string,
+    targetNodeId: string,
+    endpointId: string,
+    signal?: AbortSignal
+  ): Promise<OutboundEndpointStatus | null> {
+    this.options.onForwarded?.();
+    const response = await this.fetchImpl(
+      `${normalizeBaseUrl(podAddr)}/internal/outbound/endpoints/${encodeURIComponent(endpointId)}/status`,
+      {
+        method: 'GET',
+        headers: this.peerHeaders(targetNodeId),
+        ...(signal ? { signal } : {})
+      }
+    );
+
+    if (response.status === 404) {
+      return null;
+    }
+
+    if (!response.ok) {
+      throw await toPeerError(response);
+    }
+
+    const body = PeerDataEnvelopeSchema.parse((await response.json()) as unknown);
+    return OutboundEndpointStatusSchema.parse(body.data);
   }
 
   private peerHeaders(targetNodeId: string): Record<string, string> {
@@ -176,7 +220,7 @@ function normalizeBaseUrl(url: string): string {
   return url.replace(/\/+$/, '');
 }
 
-async function toPeerError(response: Response): Promise<GatewayPoolError> {
+async function toPeerError(response: Response): Promise<GatewayError> {
   const text = await response.text().catch(() => '');
   const code =
     response.status === 404
@@ -189,67 +233,9 @@ async function toPeerError(response: Response): Promise<GatewayPoolError> {
             ? GatewayProtocolErrorCode.streamTimeout
             : GatewayProtocolErrorCode.peerForwardFailed;
 
-  return new GatewayPoolError(
+  return new GatewayError(
     code,
     response.status,
     `Peer gateway request failed (${response.status}): ${text}`
   );
-}
-
-async function* readPeerNdjsonStream(
-  body: ReadableStream<Uint8Array>,
-  signal?: AbortSignal
-): AsyncIterable<GatewayStreamChunk> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-
-  const onAbort = () => {
-    void reader.cancel().catch(() => {});
-  };
-  if (signal) {
-    if (signal.aborted) {
-      onAbort();
-    } else {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-  }
-
-  try {
-    while (true) {
-      if (signal?.aborted) {
-        return;
-      }
-
-      const { done, value } = await reader.read();
-      if (signal?.aborted) {
-        return;
-      }
-
-      buffer += decoder.decode(value, { stream: !done });
-
-      while (true) {
-        const newlineIndex = buffer.indexOf('\n');
-        if (newlineIndex < 0) {
-          break;
-        }
-        const line = buffer.slice(0, newlineIndex).trim();
-        buffer = buffer.slice(newlineIndex + 1);
-        if (line) {
-          yield GatewayStreamChunkSchema.parse(JSON.parse(line));
-        }
-      }
-
-      if (done) {
-        const trailing = buffer.trim();
-        if (trailing) {
-          yield GatewayStreamChunkSchema.parse(JSON.parse(trailing));
-        }
-        return;
-      }
-    }
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-    reader.releaseLock();
-  }
 }

@@ -248,4 +248,33 @@ describe('InboundPoolManager', () => {
     expect(await clusterState.getConnectionRoute('conn-2')).toBeNull();
     expect(events.at(-1)?.kind).toBe('inbound.disconnected');
   });
+
+  it('awaits inbound.disconnected delivery and route deletion during shutdown without duplicate events', async () => {
+    const { pool, tokenVerifier, clusterState, events } = makePool();
+    const fake = createFakeTransport('t-shutdown');
+    const now = Date.now();
+    const token = tokenVerifier.sign({
+      connId: 'conn-shutdown',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'r-sd', token })
+      )
+    });
+
+    await pool.shutdown();
+
+    expect(fake.isClosed()).toBe(true);
+    expect(await clusterState.getConnectionRoute('conn-shutdown')).toBeNull();
+    expect(events.filter((e) => e.kind === 'inbound.disconnected')).toHaveLength(1);
+
+    // Late transport onClose firing after shutdown must not emit a duplicate disconnect event
+    await pool.handleDisconnect(fake.conn, 1001, 'gateway shutting down');
+    expect(events.filter((e) => e.kind === 'inbound.disconnected')).toHaveLength(1);
+  });
 });

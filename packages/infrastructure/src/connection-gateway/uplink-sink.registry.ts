@@ -70,6 +70,7 @@ export class UplinkSinkRegistry {
           new HttpUplinkSink({
             url: config.url,
             authToken: config.authToken ?? options?.defaultAuthToken,
+            hmacSecret: config.hmacSecret,
             timeoutMs: config.timeoutMs,
             maxRetries: config.maxRetries
           })

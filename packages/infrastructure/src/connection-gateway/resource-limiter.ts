@@ -3,17 +3,7 @@ import {
   type GatewayResourceLimits
 } from '@fastgpt-plugin/connection-gateway-protocol';
 
-export class GatewayLimitError extends Error {
-  constructor(
-    readonly code: GatewayProtocolErrorCode,
-    readonly httpStatus: number,
-    message: string,
-    readonly data?: Record<string, unknown>
-  ) {
-    super(message);
-    this.name = 'GatewayLimitError';
-  }
-}
+import { GatewayError } from './gateway-error';
 
 export class ConnectionGatewayResourceLimiter {
   private activeConnections = 0;
@@ -21,9 +11,13 @@ export class ConnectionGatewayResourceLimiter {
 
   constructor(readonly limits: GatewayResourceLimits) {}
 
+  hasConnectionCapacity(): boolean {
+    return this.activeConnections < this.limits.maxConnections;
+  }
+
   acquireConnection(): void {
     if (this.activeConnections >= this.limits.maxConnections) {
-      throw new GatewayLimitError(
+      throw new GatewayError(
         GatewayProtocolErrorCode.resourceLimitExceeded,
         429,
         `Max connections limit exceeded (${this.limits.maxConnections})`,
@@ -40,7 +34,7 @@ export class ConnectionGatewayResourceLimiter {
   acquireInFlight(connId: string): void {
     const current = this.inFlightByConnection.get(connId) ?? 0;
     if (current >= this.limits.maxInFlightPerConnection) {
-      throw new GatewayLimitError(
+      throw new GatewayError(
         GatewayProtocolErrorCode.resourceLimitExceeded,
         429,
         `Max in-flight streams limit exceeded (${this.limits.maxInFlightPerConnection})`,
@@ -77,7 +71,7 @@ export class ConnectionGatewayResourceLimiter {
           : Buffer.byteLength(JSON.stringify(value), 'utf8');
 
     if (bytes > maxBytes) {
-      throw new GatewayLimitError(
+      throw new GatewayError(
         GatewayProtocolErrorCode.frameTooLarge,
         413,
         `Gateway frame exceeds max size (${bytes} > ${maxBytes})`,

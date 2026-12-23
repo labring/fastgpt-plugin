@@ -140,6 +140,7 @@ export const GatewayUpstreamSinkConfigSchema = z.discriminatedUnion('type', [
     type: z.literal('http'),
     url: z.url(),
     authToken: z.string().min(1).optional(),
+    hmacSecret: z.string().min(1).optional(),
     timeoutMs: z.number().int().positive().default(5_000),
     maxRetries: z.number().int().min(0).max(5).default(2)
   })

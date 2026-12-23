@@ -103,6 +103,59 @@ export class HmacGatewayConnectToken {
   }
 }
 
+const WEBHOOK_SIGNATURE_PREFIX = 'sha256=';
+const DEFAULT_WEBHOOK_MAX_SKEW_MS = 5 * 60_000;
+
+/**
+ * 计算 Connection Gateway 上行 Webhook 的 HMAC-SHA256 签名（格式：`sha256=<hex>`）。
+ */
+export function signGatewayWebhookPayload(
+  secret: string,
+  timestamp: number,
+  rawBody: string
+): string {
+  if (!secret) {
+    throw new Error('Gateway webhook HMAC secret is required');
+  }
+  const digest = createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex');
+  return `${WEBHOOK_SIGNATURE_PREFIX}${digest}`;
+}
+
+/**
+ * 校验 Connection Gateway 上行 Webhook 的时间戳窗口与 HMAC-SHA256 签名。
+ */
+export function verifyGatewayWebhookSignature(input: {
+  secret: string;
+  timestamp: string | number | undefined;
+  rawBody: string;
+  signature: string | undefined;
+  maxSkewMs?: number;
+  now?: number;
+}): boolean {
+  if (!input.secret || !input.signature || input.timestamp === undefined) {
+    return false;
+  }
+
+  const parsedTs =
+    typeof input.timestamp === 'number' ? input.timestamp : Number.parseInt(input.timestamp, 10);
+  if (!Number.isFinite(parsedTs) || parsedTs <= 0) {
+    return false;
+  }
+
+  const now = input.now ?? Date.now();
+  const maxSkewMs = input.maxSkewMs ?? DEFAULT_WEBHOOK_MAX_SKEW_MS;
+  if (Math.abs(now - parsedTs) > maxSkewMs) {
+    return false;
+  }
+
+  if (!input.signature.startsWith(WEBHOOK_SIGNATURE_PREFIX)) {
+    return false;
+  }
+
+  const expected = signGatewayWebhookPayload(input.secret, parsedTs, input.rawBody);
+  return safeEqual(input.signature, expected);
+}
+
 function encodeBase64Url(value: string | Buffer): string {
   return Buffer.from(value).toString('base64url');
 }

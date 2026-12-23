@@ -6,6 +6,8 @@ export const LEGACY_GATEWAY_WS_PROTOCOL = 'connection-gateway.ws.v1' as const;
 export const GATEWAY_FORWARDED_HEADER = 'x-gw-forwarded';
 export const GATEWAY_TARGET_NODE_HEADER = 'x-gw-target-node';
 export const GATEWAY_EVENT_ID_HEADER = 'x-gw-event-id';
+export const GATEWAY_SIGNATURE_HEADER = 'x-gw-signature';
+export const GATEWAY_TIMESTAMP_HEADER = 'x-gw-timestamp';
 
 export const GatewayRoleSchema = z.enum(['inbound', 'outbound']);
 export type GatewayRole = z.infer<typeof GatewayRoleSchema>;

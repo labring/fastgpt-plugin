@@ -9,7 +9,8 @@ import {
 } from '@fastgpt-plugin/connection-gateway-protocol';
 import { type RawData, WebSocket, WebSocketServer } from 'ws';
 
-import { ConnectionGatewayResourceLimiter, GatewayLimitError } from '../resource-limiter';
+import { GatewayError } from '../gateway-error';
+import { ConnectionGatewayResourceLimiter } from '../resource-limiter';
 
 import type { GatewayTransportConnection, GatewayTransportHandlers } from './transport';
 
@@ -30,8 +31,9 @@ export class WebSocketConnectionGatewayTransport {
   readonly transport = 'websocket' as const;
   private readonly wss: WebSocketServer;
   private readonly connections = new Set<WsGatewayConnection>();
+  private accepting = true;
 
-  constructor(readonly options: WebSocketConnectionGatewayTransportOptions) {
+  constructor(private readonly options: WebSocketConnectionGatewayTransportOptions) {
     this.wss = new WebSocketServer({
       noServer: true,
       maxPayload: options.maxFrameBytes
@@ -39,25 +41,45 @@ export class WebSocketConnectionGatewayTransport {
   }
 
   handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+    if (!this.accepting) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
     if (!this.matchesPath(request.url)) {
       socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
 
-    try {
-      this.options.limiter.acquireConnection();
-    } catch (error) {
-      this.options.handlers.onError?.(null, normalizeError(error));
+    // 先做无副作用容量预检；真正占用配额推迟到 handleUpgrade 回调内，
+    // 防止 ws 库对非法升级请求直接写 400 并销毁 socket（不抛异常也不调回调）导致配额永久泄漏。
+    if (!this.options.limiter.hasConnectionCapacity()) {
+      this.options.handlers.onError?.(
+        null,
+        new GatewayError(
+          GatewayProtocolErrorCode.resourceLimitExceeded,
+          429,
+          `Max connections limit exceeded (${this.options.limiter.limits.maxConnections})`,
+          { limit: 'maxConnections', max: this.options.limiter.limits.maxConnections }
+        )
+      );
       socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
 
-    let upgraded = false;
     try {
       this.wss.handleUpgrade(request, socket, head, (ws) => {
-        upgraded = true;
+        try {
+          this.options.limiter.acquireConnection();
+        } catch (error) {
+          this.options.handlers.onError?.(null, normalizeError(error));
+          ws.close(GatewayWsCloseCode.goingAway, 'max connections exceeded');
+          return;
+        }
+
         const connection: WsGatewayConnection = new WsGatewayConnection({
           ws,
           remoteAddress: request.socket.remoteAddress,
@@ -78,9 +100,6 @@ export class WebSocketConnectionGatewayTransport {
         this.options.handlers.onConnection?.(connection);
       });
     } catch (error) {
-      if (!upgraded) {
-        this.options.limiter.releaseConnection();
-      }
       const normalized = normalizeError(error);
       this.options.handlers.onError?.(null, normalized);
       socket.destroy(normalized);
@@ -88,6 +107,7 @@ export class WebSocketConnectionGatewayTransport {
   }
 
   async stop(): Promise<void> {
+    this.accepting = false;
     for (const connection of [...this.connections]) {
       connection.close(GatewayWsCloseCode.goingAway, 'gateway shutting down');
     }
@@ -158,7 +178,7 @@ class WsGatewayConnection implements GatewayTransportConnection {
 
   async sendRaw(data: string | Buffer, options?: { binary?: boolean }): Promise<void> {
     if (this.closed || this.options.ws.readyState !== WebSocket.OPEN) {
-      throw new GatewayLimitError(
+      throw new GatewayError(
         GatewayProtocolErrorCode.connectionClosed,
         409,
         'WebSocket connection is not open'
@@ -173,7 +193,7 @@ class WsGatewayConnection implements GatewayTransportConnection {
     if (projectedBuffered > this.options.slowConsumerBufferBytes) {
       this.options.onSlowConsumer(projectedBuffered);
       this.close(GatewayWsCloseCode.slowConsumer, 'slow consumer buffer exceeded');
-      throw new GatewayLimitError(
+      throw new GatewayError(
         GatewayProtocolErrorCode.slowConsumer,
         429,
         `Slow consumer buffer exceeded (${projectedBuffered} > ${this.options.slowConsumerBufferBytes})`,

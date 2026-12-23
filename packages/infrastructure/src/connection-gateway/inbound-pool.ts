@@ -14,21 +14,10 @@ import {
 
 import type { GatewayTransportConnection, GatewayTransportRawMessage } from './transports/transport';
 import type { ClusterStatePort } from './cluster-state.port';
+import { GatewayError } from './gateway-error';
 import type { InMemoryConnectionGatewayMetrics } from './metrics';
-import { ConnectionGatewayResourceLimiter, GatewayLimitError } from './resource-limiter';
+import { ConnectionGatewayResourceLimiter } from './resource-limiter';
 import type { UplinkSinkRegistry } from './uplink-sink.registry';
-
-export class GatewayPoolError extends Error {
-  constructor(
-    readonly code: GatewayProtocolErrorCode,
-    readonly httpStatus: number,
-    message: string,
-    readonly data?: Record<string, unknown>
-  ) {
-    super(message);
-    this.name = 'GatewayPoolError';
-  }
-}
 
 type StreamChannel = {
   push(chunk: GatewayStreamChunk): void;
@@ -266,7 +255,7 @@ export class InboundPoolManager {
 
     for (const stream of [...live.activeStreams.values()]) {
       stream.channel.fail(
-        new GatewayPoolError(
+        new GatewayError(
           GatewayProtocolErrorCode.connectionClosed,
           409,
           `Gateway connection closed while streaming (code=${code})`
@@ -329,7 +318,7 @@ export class InboundPoolManager {
     const streamId = input.streamId ?? randomUUID();
 
     if (input.signal?.aborted) {
-      throw new GatewayPoolError(
+      throw new GatewayError(
         GatewayProtocolErrorCode.connectionClosed,
         499,
         'Stream request aborted before opening'
@@ -369,7 +358,7 @@ export class InboundPoolManager {
     const timeoutTimer = setTimeout(() => {
       sendCancel('stream_timeout');
       channel.fail(
-        new GatewayPoolError(
+        new GatewayError(
           GatewayProtocolErrorCode.streamTimeout,
           504,
           `Gateway stream timed out after ${timeoutMs}ms`,
@@ -445,13 +434,15 @@ export class InboundPoolManager {
 
   async shutdown(): Promise<void> {
     const conns = [...this.liveByConnId.values()];
-    for (const live of conns) {
-      live.transport.close(GatewayWsCloseCode.goingAway, 'gateway shutting down');
-    }
     await Promise.all(
-      conns.map((live) =>
-        this.options.clusterState.deleteConnectionRoute(live.connId, this.options.nodeId).catch(() => {})
-      )
+      conns.map(async (live) => {
+        live.transport.close(GatewayWsCloseCode.goingAway, 'gateway shutting down');
+        await this.handleDisconnect(
+          live.transport,
+          GatewayWsCloseCode.goingAway,
+          'gateway shutting down'
+        );
+      })
     );
   }
 
@@ -464,7 +455,7 @@ export class InboundPoolManager {
       const claims = this.options.tokenVerifier.verify(token);
       const existing = this.liveByConnId.get(claims.connId);
       if (existing && !existing.closed) {
-        throw new GatewayPoolError(
+        throw new GatewayError(
           GatewayProtocolErrorCode.connectionAlreadyExists,
           409,
           `Connection ${claims.connId} is already active on this node`
@@ -520,7 +511,7 @@ export class InboundPoolManager {
         await this.options.clusterState
           .deleteConnectionRoute(claims.connId, this.options.nodeId)
           .catch(() => {});
-        throw new GatewayPoolError(
+        throw new GatewayError(
           GatewayProtocolErrorCode.uplinkDeliveryFailed,
           502,
           error instanceof Error ? error.message : 'Upstream rejected connection'
@@ -538,7 +529,7 @@ export class InboundPoolManager {
       });
     } catch (error) {
       const code =
-        error instanceof GatewayTokenError || error instanceof GatewayPoolError
+        error instanceof GatewayTokenError || error instanceof GatewayError
           ? error.code
           : GatewayProtocolErrorCode.invalidToken;
       const message = error instanceof Error ? error.message : String(error);
@@ -622,7 +613,7 @@ export class InboundPoolManager {
   private requireLocalLive(connId: string): LiveInboundConnection {
     const live = this.liveByConnId.get(connId);
     if (!live || live.closed) {
-      throw new GatewayPoolError(
+      throw new GatewayError(
         GatewayProtocolErrorCode.connectionNotFound,
         404,
         `Gateway connection not found on node: ${connId}`
@@ -647,12 +638,6 @@ export class InboundPoolManager {
       })
       .catch(() => {});
   }
-}
-
-export function isGatewayErrorWithStatus(
-  error: unknown
-): error is GatewayPoolError | GatewayLimitError {
-  return error instanceof GatewayPoolError || error instanceof GatewayLimitError;
 }
 
 function createStreamChannel(): StreamChannel {

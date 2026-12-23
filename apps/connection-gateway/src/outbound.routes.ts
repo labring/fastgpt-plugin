@@ -1,10 +1,11 @@
 import {
+  GATEWAY_FORWARDED_HEADER,
+  GATEWAY_TARGET_NODE_HEADER,
   type OutboundEndpointRecord,
   type OutboundEndpointStatus,
   OutboundEndpointStatusSchema,
   OutboundEndpointUpsertRequestSchema
 } from '@fastgpt-plugin/connection-gateway-protocol';
-import { ErrorResponseDTOSchema } from '@interface-adapter/contracts/dto/common.dto';
 import z from 'zod';
 
 import type { ClusterStatePort } from '@infrastructure/connection-gateway/cluster-state.port';
@@ -14,13 +15,23 @@ import {
   makeOutboundLeaseKey,
   OUTBOUND_SYNC_BROADCAST_CHANNEL
 } from '@infrastructure/connection-gateway/outbound-scheduler';
+import type { NodePeerTransport } from '@infrastructure/connection-gateway/peer-transport';
 import { createOpenAPIHono, createRoute, R } from '@infrastructure/hono/utils/response';
+
+import {
+  errorResponse,
+  isForwardedRequest,
+  jsonRequest,
+  jsonResponse,
+  requiredParam
+} from './route-helpers';
 
 export type OutboundRoutesDeps = {
   nodeId: string;
   clusterState: ClusterStatePort;
   outboundEndpointStore: OutboundEndpointStorePort;
   outboundPool?: OutboundPoolManager;
+  peerTransport?: Pick<NodePeerTransport, 'getOutboundEndpointStatus'>;
 };
 
 /**
@@ -37,15 +48,7 @@ export function mountOutboundRoutes(
       summary: 'Upsert an outbound endpoint declaration',
       tags: ['connection-gateway-outbound'],
       security: [{ bearerAuth: [] }],
-      request: {
-        body: {
-          content: {
-            'application/json': {
-              schema: OutboundEndpointUpsertRequestSchema
-            }
-          }
-        }
-      },
+      request: jsonRequest(OutboundEndpointUpsertRequestSchema),
       responses: {
         200: jsonResponse(OutboundEndpointStatusSchema),
         400: errorResponse()
@@ -59,7 +62,10 @@ export function mountOutboundRoutes(
         .publishBroadcast(OUTBOUND_SYNC_BROADCAST_CHANNEL, `upsert:${endpointId}:${record.version}`)
         .catch(() => {});
 
-      const status = await buildEndpointStatus(record, deps);
+      const status = await buildEndpointStatus(record, deps, {
+        forwarded: false,
+        signal: c.req.raw.signal
+      });
       return R.success(c, status);
     }
   );
@@ -100,13 +106,21 @@ export function mountOutboundRoutes(
       }
     }),
     async (c) => {
+      const targetNode = c.req.header(GATEWAY_TARGET_NODE_HEADER);
+      if (targetNode && targetNode !== deps.nodeId) {
+        return R.fail(c, 404, 'Gateway target node mismatch');
+      }
+
       const endpointId = requiredParam(c.req.param('endpointId'));
       const record = await deps.outboundEndpointStore.get(endpointId);
       if (!record) {
         return R.fail(c, 404, 'Outbound endpoint not found');
       }
 
-      const status = await buildEndpointStatus(record, deps);
+      const status = await buildEndpointStatus(record, deps, {
+        forwarded: isForwardedRequest(c.req.header(GATEWAY_FORWARDED_HEADER)),
+        signal: c.req.raw.signal
+      });
       return R.success(c, status);
     }
   );
@@ -114,21 +128,64 @@ export function mountOutboundRoutes(
 
 async function buildEndpointStatus(
   record: OutboundEndpointRecord,
-  deps: OutboundRoutesDeps
+  deps: OutboundRoutesDeps,
+  options: { forwarded: boolean; signal?: AbortSignal }
 ): Promise<OutboundEndpointStatus> {
   const ownerNodeId = await deps.clusterState.getLeaseOwner(
     makeOutboundLeaseKey(record.endpointId)
   );
+
+  if (!record.enabled) {
+    return {
+      endpointId: record.endpointId,
+      namespace: record.namespace,
+      driver: record.driver,
+      version: record.version,
+      enabled: false,
+      ownerNodeId,
+      state: 'disabled',
+      lastConnectedAt: null,
+      lastError: null,
+      updatedAt: record.updatedAt
+    };
+  }
+
+  // 非 owner 节点不伪造连接态：沿内网转发至持有租约的 owner Pod 读取真实运行态与最近错误。
+  if (ownerNodeId && ownerNodeId !== deps.nodeId && !options.forwarded && deps.peerTransport) {
+    const aliveNodes = await deps.clusterState.listAliveNodes('outbound');
+    const ownerNode = aliveNodes.find((node) => node.nodeId === ownerNodeId);
+    if (ownerNode) {
+      try {
+        const remote = await deps.peerTransport.getOutboundEndpointStatus(
+          ownerNode.podAddr,
+          ownerNodeId,
+          record.endpointId,
+          options.signal
+        );
+        if (remote) {
+          return remote;
+        }
+      } catch (error) {
+        return {
+          endpointId: record.endpointId,
+          namespace: record.namespace,
+          driver: record.driver,
+          version: record.version,
+          enabled: record.enabled,
+          ownerNodeId,
+          state: 'error',
+          lastConnectedAt: null,
+          lastError: `Failed to query owner node ${ownerNodeId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          updatedAt: record.updatedAt
+        };
+      }
+    }
+  }
+
   const local =
     ownerNodeId === deps.nodeId ? deps.outboundPool?.getLocalStatus(record.endpointId) : null;
-
-  const state = !record.enabled
-    ? 'disabled'
-    : local
-      ? local.state
-      : ownerNodeId
-        ? 'connected'
-        : 'pending';
 
   return {
     endpointId: record.endpointId,
@@ -137,38 +194,9 @@ async function buildEndpointStatus(
     version: record.version,
     enabled: record.enabled,
     ownerNodeId,
-    state,
+    state: local ? local.state : 'pending',
     lastConnectedAt: local?.lastConnectedAt ?? null,
     lastError: local?.lastError ?? null,
     updatedAt: record.updatedAt
   };
-}
-
-function jsonResponse(schema: z.ZodType) {
-  return {
-    description: 'JSON response',
-    content: {
-      'application/json': {
-        schema: z.object({ data: schema })
-      }
-    }
-  };
-}
-
-function errorResponse() {
-  return {
-    description: 'Error response',
-    content: {
-      'application/json': {
-        schema: z.object({ error: ErrorResponseDTOSchema })
-      }
-    }
-  };
-}
-
-function requiredParam(value: string | undefined): string {
-  if (!value) {
-    throw new Error('Missing required route param');
-  }
-  return value;
 }

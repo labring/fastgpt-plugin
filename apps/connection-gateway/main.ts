@@ -23,12 +23,12 @@ async function prepare(activeDeps: ReturnType<typeof makeConnectionGatewayDeps>)
   await activeDeps.startClusterHeartbeat();
 }
 
-async function closeServer(server: ServerType | null): Promise<void> {
+function startCloseServer(server: ServerType | null): Promise<void> {
   if (!server) {
-    return;
+    return Promise.resolve();
   }
 
-  await new Promise<void>((resolve, reject) => {
+  return new Promise<void>((resolve, reject) => {
     server.close((error) => {
       if (error) {
         reject(error);
@@ -36,6 +36,9 @@ async function closeServer(server: ServerType | null): Promise<void> {
       }
       resolve();
     });
+    if ('closeIdleConnections' in server && typeof server.closeIdleConnections === 'function') {
+      server.closeIdleConnections();
+    }
   });
 }
 
@@ -49,9 +52,15 @@ function shutdown() {
     let exitCode = 0;
 
     try {
-      await deps?.stop();
-      await closeServer(wsServer);
-      await closeServer(httpServer);
+      // 1. 立刻停止接受新 WS/HTTP 连接（不阻塞等待现有连接，避免与活跃 WS 死锁）。
+      const wsClosePromise = startCloseServer(wsServer);
+      const httpClosePromise = startCloseServer(httpServer);
+      // 2. 在 Redis 与 UplinkSink 仍可用时断开活跃连接、投递 inbound.disconnected 并清理路由与心跳。
+      await deps?.drainConnections();
+      // 3. 等待 HTTP/WS 服务彻底关闭后，再释放 Redis/UplinkSink/OTel 等底层资源。
+      await wsClosePromise;
+      await httpClosePromise;
+      await deps?.closeInfra();
       await destroyMetrics();
     } catch (error) {
       exitCode = 1;

@@ -10,7 +10,9 @@ import {
   GatewayWsClientMessageSchema,
   GatewayWsServerMessageSchema,
   HmacGatewayConnectToken,
-  OutboundEndpointStatusSchema
+  OutboundEndpointStatusSchema,
+  signGatewayWebhookPayload,
+  verifyGatewayWebhookSignature
 } from './index';
 
 describe('connection-gateway-protocol', () => {
@@ -69,6 +71,49 @@ describe('connection-gateway-protocol', () => {
       const parts = token.split('.');
       const tampered = `${parts[0]}.${parts[1]}.tampered`;
       expect(() => signer.verify(tampered, { now })).toThrowError(GatewayTokenError);
+    });
+  });
+
+  describe('webhook HMAC signing', () => {
+    it('signs and verifies payloads within the allowed timestamp skew window', () => {
+      const secret = 'webhook-hmac-secret-key';
+      const ts = 1_760_000_000_000;
+      const rawBody = JSON.stringify({ id: 'evt-1', kind: 'inbound.connected' });
+      const signature = signGatewayWebhookPayload(secret, ts, rawBody);
+
+      expect(signature.startsWith('sha256=')).toBe(true);
+      expect(
+        verifyGatewayWebhookSignature({
+          secret,
+          timestamp: String(ts),
+          rawBody,
+          signature,
+          now: ts + 10_000
+        })
+      ).toBe(true);
+
+      // Tampered payload rejected
+      expect(
+        verifyGatewayWebhookSignature({
+          secret,
+          timestamp: String(ts),
+          rawBody: `${rawBody} `,
+          signature,
+          now: ts + 10_000
+        })
+      ).toBe(false);
+
+      // Stale timestamp outside skew rejected
+      expect(
+        verifyGatewayWebhookSignature({
+          secret,
+          timestamp: String(ts),
+          rawBody,
+          signature,
+          maxSkewMs: 60_000,
+          now: ts + 61_000
+        })
+      ).toBe(false);
     });
   });
 

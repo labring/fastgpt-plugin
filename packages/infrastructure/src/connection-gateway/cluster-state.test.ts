@@ -210,5 +210,11 @@ describe('RedisClusterState', () => {
 
     await state.close();
     expect(subscriberMock.quit).toHaveBeenCalledTimes(1);
+
+    // Corrupted JSON or invalid schema at Redis boundary must be discarded safely
+    store.set('custom:conn:bad-json', '{not-json');
+    expect(await state.getConnectionRoute('bad-json')).toBeNull();
+    store.set('custom:conn:bad-schema', JSON.stringify({ connId: 'bad-schema' }));
+    expect(await state.getConnectionRoute('bad-schema')).toBeNull();
   });
 });

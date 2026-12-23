@@ -1,4 +1,5 @@
 import http from 'node:http';
+import net from 'node:net';
 
 import {
   GatewayProtocolErrorCode,
@@ -7,7 +8,8 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket as WsClient } from 'ws';
 
-import { ConnectionGatewayResourceLimiter, GatewayLimitError } from '../resource-limiter';
+import { GatewayError } from '../gateway-error';
+import { ConnectionGatewayResourceLimiter } from '../resource-limiter';
 
 import type { GatewayTransportConnection } from './transport';
 import { WebSocketConnectionGatewayTransport } from './websocket-transport';
@@ -173,8 +175,58 @@ describe('WebSocketConnectionGatewayTransport (ws)', () => {
       expect(onClose).toHaveBeenCalledWith(serverConn, GatewayWsCloseCode.slowConsumer, expect.any(String));
       expect(limiter.getActiveConnections()).toBe(0);
     });
-    expect(new GatewayLimitError(GatewayProtocolErrorCode.slowConsumer, 429, 'slow').httpStatus).toBe(
+    expect(new GatewayError(GatewayProtocolErrorCode.slowConsumer, 429, 'slow').httpStatus).toBe(
       429
     );
+  });
+
+  it('does not leak maxConnections quota when ws rejects an invalid upgrade request', async () => {
+    const limiter = new ConnectionGatewayResourceLimiter({
+      maxConnections: 1,
+      maxInFlightPerConnection: 5,
+      maxFrameBytes: 64 * 1024,
+      slowConsumerBufferBytes: 1024 * 1024
+    });
+
+    const transport = new WebSocketConnectionGatewayTransport({
+      path: '/gw',
+      maxFrameBytes: 64 * 1024,
+      slowConsumerBufferBytes: 1024 * 1024,
+      limiter,
+      handlers: {
+        onMessage: () => {}
+      }
+    });
+
+    const srv = await startServer(transport);
+    cleanups.push(srv.close);
+
+    // Send malformed upgrade (missing Sec-WebSocket-Key / Sec-WebSocket-Version)
+    const responseHead = await new Promise<string>((resolve, reject) => {
+      const socket = net.connect(srv.port, '127.0.0.1', () => {
+        socket.write(
+          'GET /gw HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'
+        );
+      });
+      let data = '';
+      socket.on('data', (chunk) => {
+        data += chunk.toString('utf8');
+      });
+      socket.on('end', () => resolve(data));
+      socket.on('close', () => resolve(data));
+      socket.on('error', reject);
+    });
+
+    expect(responseHead).toContain('400');
+    expect(limiter.getActiveConnections()).toBe(0);
+
+    // A subsequent valid connection must succeed (proving the single slot was not leaked)
+    const ws = new WsClient(`ws://127.0.0.1:${srv.port}/gw`);
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve());
+      ws.once('error', reject);
+    });
+    expect(limiter.getActiveConnections()).toBe(1);
+    ws.close();
   });
 });

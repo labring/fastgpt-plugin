@@ -1,10 +1,12 @@
 import type { GatewayRole } from '@fastgpt-plugin/connection-gateway-protocol';
 import Redis from 'ioredis';
 
-import type {
-  ClusterStatePort,
-  GatewayConnectionRoute,
-  GatewayNodeInfo
+import {
+  type ClusterStatePort,
+  type GatewayConnectionRoute,
+  GatewayConnectionRouteSchema,
+  type GatewayNodeInfo,
+  GatewayNodeInfoSchema
 } from './cluster-state.port';
 
 /**
@@ -90,13 +92,13 @@ export class RedisClusterState implements ClusterStatePort {
         }
 
         try {
-          const parsed = JSON.parse(raw) as GatewayNodeInfo;
-          if (parsed.expiresAt <= now) {
+          const parsed = GatewayNodeInfoSchema.safeParse(JSON.parse(raw) as unknown);
+          if (!parsed.success || parsed.data.expiresAt <= now) {
             staleIds.push(nodeId);
             return;
           }
-          if (!role || parsed.roles.includes(role)) {
-            alive.push(parsed);
+          if (!role || parsed.data.roles.includes(role)) {
+            alive.push(parsed.data);
           }
         } catch {
           staleIds.push(nodeId);
@@ -138,13 +140,21 @@ export class RedisClusterState implements ClusterStatePort {
         return null;
       }
 
-      const parsed = JSON.parse(raw) as GatewayConnectionRoute;
-      if (parsed.expiresAt <= now) {
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(raw) as unknown;
+      } catch {
         await this.redis.del(this.connKey(connId)).catch(() => {});
         return null;
       }
 
-      return parsed;
+      const parsed = GatewayConnectionRouteSchema.safeParse(parsedJson);
+      if (!parsed.success || parsed.data.expiresAt <= now) {
+        await this.redis.del(this.connKey(connId)).catch(() => {});
+        return null;
+      }
+
+      return parsed.data;
     });
   }
 

@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 import {
   type OutboundEndpointStatus,
   OutboundEndpointStatusSchema,
@@ -35,7 +37,7 @@ export class ConnectionGatewayHttpError extends Error {
  * 业务无关的 Connection Gateway 通用客户端，供 plugin-server、FastGPT 或其他控制面复用。
  */
 export class ConnectionGatewayClient {
-  private readonly baseUrl: string;
+  readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
 
   constructor(private readonly options: ConnectionGatewayClientOptions) {
@@ -61,7 +63,7 @@ export class ConnectionGatewayClient {
     }
 
     const payload = await parseJsonResponse(response);
-    return GatewayConnectionStatusSchema.parse(payload.data);
+    return GatewayConnectionStatusSchema.parse(extractEnvelopeData(payload));
   }
 
   async send(
@@ -109,7 +111,7 @@ export class ConnectionGatewayClient {
       throw new ConnectionGatewayHttpError(response.status, text);
     }
 
-    yield* readNdjsonStreamChunks(response.body, signal);
+    yield* readGatewayNdjsonStream(response.body, signal);
   }
 
   async close(
@@ -135,7 +137,7 @@ export class ConnectionGatewayClient {
     }
 
     const payload = await parseJsonResponse(response);
-    return { closed: Boolean(payload.data?.closed) };
+    return GatewayClosedResultSchema.parse(extractEnvelopeData(payload));
   }
 
   async getMetrics(signal?: AbortSignal): Promise<GatewayMetrics> {
@@ -146,7 +148,7 @@ export class ConnectionGatewayClient {
     });
 
     const payload = await parseJsonResponse(response);
-    return GatewayMetricsSchema.parse(payload.data);
+    return GatewayMetricsSchema.parse(extractEnvelopeData(payload));
   }
 
   async upsertOutboundEndpoint(
@@ -168,7 +170,7 @@ export class ConnectionGatewayClient {
     );
 
     const payload = await parseJsonResponse(response);
-    return OutboundEndpointStatusSchema.parse(payload.data);
+    return OutboundEndpointStatusSchema.parse(extractEnvelopeData(payload));
   }
 
   async deleteOutboundEndpoint(
@@ -189,7 +191,7 @@ export class ConnectionGatewayClient {
     }
 
     const payload = await parseJsonResponse(response);
-    return { deleted: Boolean(payload.data?.deleted) };
+    return GatewayDeletedResultSchema.parse(extractEnvelopeData(payload));
   }
 
   async getOutboundEndpointStatus(
@@ -210,7 +212,7 @@ export class ConnectionGatewayClient {
     }
 
     const payload = await parseJsonResponse(response);
-    return OutboundEndpointStatusSchema.parse(payload.data);
+    return OutboundEndpointStatusSchema.parse(extractEnvelopeData(payload));
   }
 
   private authHeaders(): Record<string, string> {
@@ -220,16 +222,33 @@ export class ConnectionGatewayClient {
   }
 }
 
-async function parseJsonResponse(response: Response): Promise<{ data?: any }> {
+const GatewayDataEnvelopeSchema = z.object({
+  data: z.unknown()
+});
+const GatewayClosedResultSchema = z.object({
+  closed: z.boolean()
+});
+const GatewayDeletedResultSchema = z.object({
+  deleted: z.boolean()
+});
+
+function extractEnvelopeData(payload: unknown): unknown {
+  return GatewayDataEnvelopeSchema.parse(payload).data;
+}
+
+async function parseJsonResponse(response: Response): Promise<unknown> {
   const text = await response.text();
   if (!response.ok) {
     throw new ConnectionGatewayHttpError(response.status, text);
   }
 
-  return text ? (JSON.parse(text) as { data?: any }) : {};
+  return text ? (JSON.parse(text) as unknown) : {};
 }
 
-async function* readNdjsonStreamChunks(
+/**
+ * 逐行解析 Connection Gateway 返回的 `application/x-ndjson` 流式分片。
+ */
+export async function* readGatewayNdjsonStream(
   body: ReadableStream<Uint8Array>,
   signal?: AbortSignal
 ): AsyncIterable<GatewayStreamChunk> {

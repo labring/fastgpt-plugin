@@ -233,7 +233,7 @@ export function makeConnectionGatewayDeps(overrides: MakeConnectionGatewayDepsOv
     }
   };
 
-  const stop = async () => {
+  const drainConnections = async () => {
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer);
       heartbeatTimer = null;
@@ -244,6 +244,9 @@ export function makeConnectionGatewayDeps(overrides: MakeConnectionGatewayDepsOv
     await inboundPool?.shutdown();
     await websocketTransport?.stop();
     await clusterState.removeNode(nodeId).catch(() => {});
+  };
+
+  const closeInfra = async () => {
     await uplinkSinks.close().catch(() => {});
     unregisterMetrics();
     await clusterState.close?.().catch(() => {});
@@ -251,6 +254,11 @@ export function makeConnectionGatewayDeps(overrides: MakeConnectionGatewayDepsOv
       await rawRedis.quit().catch(() => {});
       rawRedis = null;
     }
+  };
+
+  const stop = async () => {
+    await drainConnections();
+    await closeInfra();
   };
 
   return {
@@ -276,10 +284,13 @@ export function makeConnectionGatewayDeps(overrides: MakeConnectionGatewayDepsOv
         nodeId,
         clusterState,
         outboundEndpointStore,
-        outboundPool
+        outboundPool,
+        peerTransport
       });
     },
     startClusterHeartbeat,
+    drainConnections,
+    closeInfra,
     stop
   };
 }

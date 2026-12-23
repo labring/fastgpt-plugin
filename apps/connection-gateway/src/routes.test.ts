@@ -197,4 +197,60 @@ describe('connection-gateway HTTP routes + cross-pod forwarding', () => {
 
     expect(podB.deps.metrics.snapshot().forwardedRequests).toBeGreaterThanOrEqual(4);
   });
+
+  it('cleans up stale cluster routes when send or stream peer forwarding receives 404', async () => {
+    const clusterState = new InMemoryClusterState();
+    const podA = await startGatewayInstance({ nodeId: 'pod-stale-a', clusterState });
+    const podB = await startGatewayInstance({ nodeId: 'pod-stale-b', clusterState });
+    cleanups.push(podA.close, podB.close);
+
+    const now = Date.now();
+    // Inject a stale route pointing to pod-stale-a (which has no local WS for it)
+    await clusterState.setConnectionRoute(
+      {
+        connId: 'conn-stale-send',
+        namespace: 'plugin-debug',
+        nodeId: 'pod-stale-a',
+        podAddr: podA.podAddr,
+        connectedAt: now,
+        lastSeenAt: now,
+        expiresAt: now + 60_000
+      },
+      60_000
+    );
+    await clusterState.setConnectionRoute(
+      {
+        connId: 'conn-stale-stream',
+        namespace: 'plugin-debug',
+        nodeId: 'pod-stale-a',
+        podAddr: podA.podAddr,
+        connectedAt: now,
+        lastSeenAt: now,
+        expiresAt: now + 60_000
+      },
+      60_000
+    );
+
+    const clientViaPodB = new ConnectionGatewayClient({
+      baseUrl: podB.podAddr,
+      authToken: AUTH_TOKEN
+    });
+
+    await expect(
+      clientViaPodB.send('conn-stale-send', { payload: { ping: 1 } })
+    ).rejects.toMatchObject({ status: 404 });
+    expect(await clusterState.getConnectionRoute('conn-stale-send')).toBeNull();
+
+    const consumeStream = async () => {
+      const received: unknown[] = [];
+      for await (const chunk of clientViaPodB.stream('conn-stale-stream', {
+        payload: { ping: 2 }
+      })) {
+        received.push(chunk);
+      }
+      return received;
+    };
+    await expect(consumeStream()).rejects.toMatchObject({ status: 404 });
+    expect(await clusterState.getConnectionRoute('conn-stale-stream')).toBeNull();
+  });
 });
