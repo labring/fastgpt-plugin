@@ -1,6 +1,12 @@
+import {
+  GATEWAY_SIGNATURE_HEADER,
+  GATEWAY_TIMESTAMP_HEADER,
+  signGatewayWebhookPayload
+} from '@fastgpt-plugin/connection-gateway-protocol';
 import { describe, expect, it, vi } from 'vitest';
 
 import { PluginTypeEnum } from '@domain/entities/plugin.entity';
+import { app as globalServerApp } from '@infrastructure/hono/app';
 import { InMemoryPluginDebugConnectionStore } from '@infrastructure/plugin/debug-connection.store';
 
 import { makeGatewayEventsRoute } from './gateway-events.route';
@@ -130,5 +136,106 @@ describe('gateway-events.route', () => {
       })
     });
     expect(badRes.status).toBe(403);
+  });
+
+  it('fails closed (401) when gatewayAuthToken is empty and supports optional HMAC verification', async () => {
+    const store = new InMemoryPluginDebugConnectionStore();
+    const unconfiguredApp = makeGatewayEventsRoute({
+      pluginDebugConnectionStore: store,
+      gatewayAuthToken: ''
+    });
+
+    const body = JSON.stringify({
+      id: 'e-empty-token',
+      kind: 'inbound.disconnected',
+      namespace: 'plugin-debug',
+      connectionId: 'conn-1',
+      nodeId: 'node-a',
+      timestamp: Date.now()
+    });
+
+    const noTokenRes = await unconfiguredApp.request('/internal/connection-gateway/events', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ',
+        'Content-Type': 'application/json'
+      },
+      body
+    });
+    expect(noTokenRes.status).toBe(401);
+
+    const hmacSecret = 'webhook-signing-secret-32-chars-min';
+    const hmacApp = makeGatewayEventsRoute({
+      pluginDebugConnectionStore: store,
+      gatewayAuthToken: 'gw-secret',
+      gatewayWebhookHmacSecret: hmacSecret
+    });
+
+    const missingSigRes = await hmacApp.request('/internal/connection-gateway/events', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer gw-secret',
+        'Content-Type': 'application/json'
+      },
+      body
+    });
+    expect(missingSigRes.status).toBe(401);
+
+    const ts = Date.now();
+    const sig = signGatewayWebhookPayload(hmacSecret, ts, body);
+    const validSigRes = await hmacApp.request('/internal/connection-gateway/events', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer gw-secret',
+        'Content-Type': 'application/json',
+        [GATEWAY_TIMESTAMP_HEADER]: String(ts),
+        [GATEWAY_SIGNATURE_HEADER]: sig
+      },
+      body
+    });
+    expect(validSigRes.status).toBe(200);
+  });
+
+  it('authenticates with CONNECTION_GATEWAY_AUTH_TOKEN even when mounted behind global app AUTH_TOKEN middleware', async () => {
+    const store = new InMemoryPluginDebugConnectionStore();
+    const dedicatedGatewayToken = 'dedicated-gateway-token-different-from-server-auth';
+    globalServerApp.route(
+      '/api',
+      makeGatewayEventsRoute({
+        pluginDebugConnectionStore: store,
+        gatewayAuthToken: dedicatedGatewayToken
+      })
+    );
+
+    const body = JSON.stringify({
+      id: 'e-mounted',
+      kind: 'inbound.disconnected',
+      namespace: 'plugin-debug',
+      connectionId: 'conn-mounted',
+      nodeId: 'node-a',
+      timestamp: Date.now()
+    });
+
+    // Global AUTH_TOKEN ('token' in test env) must be rejected by gateway-events route
+    const wrongTokenRes = await globalServerApp.request('/api/internal/connection-gateway/events', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer token',
+        'Content-Type': 'application/json'
+      },
+      body
+    });
+    expect(wrongTokenRes.status).toBe(401);
+
+    // Dedicated CONNECTION_GATEWAY_AUTH_TOKEN must bypass global AUTH_TOKEN and succeed
+    const okRes = await globalServerApp.request('/api/internal/connection-gateway/events', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${dedicatedGatewayToken}`,
+        'Content-Type': 'application/json'
+      },
+      body
+    });
+    expect(okRes.status).toBe(200);
   });
 });

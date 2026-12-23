@@ -1,6 +1,6 @@
-import {
+import type {
   ConnectionGatewayClient,
-  type GatewayStreamChunk
+  GatewayStreamChunk
 } from '@fastgpt-plugin/connection-gateway-protocol';
 
 import type { PluginRuntimeConfigType } from '@domain/entities/plugin.entity';
@@ -24,8 +24,6 @@ export type ConnectionGatewayDebugRuntimeManagerOptions = {
   enabled: boolean;
   debugConnectionStore: PluginDebugConnectionPort;
   gatewayClient?: Pick<ConnectionGatewayClient, 'getConnection' | 'stream'>;
-  baseUrl?: string;
-  authToken?: string;
   requestTimeoutMs: number;
   sourceForUser?: (input: { userId: string }) => string;
 };
@@ -41,18 +39,7 @@ export type ConnectionGatewayDebugRuntimeInvokeOptions = PluginRuntimeInvokeOpti
 export class ConnectionGatewayDebugRuntimeManager
   implements PluginRuntimeManagerPort<PluginRuntimeConfigType, unknown>
 {
-  private readonly gatewayClient?: Pick<ConnectionGatewayClient, 'getConnection' | 'stream'>;
-
-  constructor(private readonly options: ConnectionGatewayDebugRuntimeManagerOptions) {
-    this.gatewayClient =
-      options.gatewayClient ??
-      (options.baseUrl
-        ? new ConnectionGatewayClient({
-            baseUrl: options.baseUrl,
-            authToken: options.authToken ?? ''
-          })
-        : undefined);
-  }
+  constructor(private readonly options: ConnectionGatewayDebugRuntimeManagerOptions) {}
 
   async register(): Promise<Result> {
     return successResult({});
@@ -108,7 +95,7 @@ export class ConnectionGatewayDebugRuntimeManager
       return failureResult(createError(ErrorCode.pluginRuntimeEventNotSupported));
     }
 
-    if (!this.options.enabled || !this.gatewayClient) {
+    if (!this.options.enabled || !this.options.gatewayClient) {
       return failureResult(createError(ErrorCode.pluginRemoteDebugDisabled));
     }
 
@@ -137,7 +124,7 @@ export class ConnectionGatewayDebugRuntimeManager
       };
       const cleanupListeners = linkAbortController(options?.signal, requestAbortController);
 
-      const chunks = this.gatewayClient.stream(
+      const chunks = this.options.gatewayClient.stream(
         connId,
         {
           streamId: options?.invocationId,
@@ -203,7 +190,7 @@ export class ConnectionGatewayDebugRuntimeManager
       });
     }
 
-    const status = await this.gatewayClient!.getConnection(active.connId, signal);
+    const status = await this.options.gatewayClient!.getConnection(active.connId, signal);
     if (!status || !status.connected) {
       throw createError(ErrorCode.connectionGatewaySessionNotFound, {
         data: {

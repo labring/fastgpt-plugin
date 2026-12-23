@@ -1,3 +1,4 @@
+import { ConnectionGatewayClient } from '@fastgpt-plugin/connection-gateway-protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PluginTypeEnum } from '@domain/entities/plugin.entity';
@@ -343,8 +344,10 @@ function createRepo(
   return new DebugPluginRepoOverlay({
     fallback: input.fallback ?? makeFallbackRepo(),
     debugConnectionStore: input.store ?? new InMemoryPluginDebugConnectionStore(),
-    gatewayBaseUrl: 'http://gateway.local',
-    authToken: 'token',
+    gatewayClient: new ConnectionGatewayClient({
+      baseUrl: 'http://gateway.local',
+      authToken: 'token'
+    }),
     remoteDebugEnabled: input.remoteDebugEnabled ?? true
   });
 }

@@ -1,4 +1,7 @@
-import { ConnectionGatewayClient } from '@fastgpt-plugin/connection-gateway-protocol';
+import {
+  ConnectionGatewayClient,
+  HmacGatewayConnectToken
+} from '@fastgpt-plugin/connection-gateway-protocol';
 
 import { serverEnv } from '@infrastructure/env';
 import { LocalFileStorageRepo } from '@infrastructure/file-storage/local-file-storage.repo';
@@ -52,6 +55,8 @@ export const gatewayClient = serverEnv.CONNECTION_GATEWAY_BASE_URL
     })
   : undefined;
 
+export const gatewayTokenSigner = new HmacGatewayConnectToken(serverEnv.JWT_SECRET);
+
 const mongoPluginRepo = PluginRepo.getInstance({
   localFileStorageRepo,
   mongoClient,
@@ -64,8 +69,6 @@ export const pluginRepo = new DebugPluginRepoOverlay({
   fallback: mongoPluginRepo,
   debugConnectionStore: pluginDebugConnectionStore,
   gatewayClient,
-  gatewayBaseUrl: serverEnv.CONNECTION_GATEWAY_BASE_URL,
-  authToken: serverEnv.CONNECTION_GATEWAY_AUTH_TOKEN ?? '',
   remoteDebugEnabled: serverEnv.REMOTE_DEBUG_ENABLED
 });
 
@@ -84,8 +87,6 @@ const connectionGatewayDebugRuntimeManager = new ConnectionGatewayDebugRuntimeMa
   enabled: serverEnv.REMOTE_DEBUG_ENABLED,
   debugConnectionStore: pluginDebugConnectionStore,
   gatewayClient,
-  baseUrl: serverEnv.CONNECTION_GATEWAY_BASE_URL,
-  authToken: serverEnv.CONNECTION_GATEWAY_AUTH_TOKEN ?? '',
   requestTimeoutMs: serverEnv.CONNECTION_GATEWAY_DEBUG_REQUEST_TIMEOUT_MS
 });
 
@@ -124,7 +125,8 @@ const deps = {
   pluginRuntimeManager,
   pluginDebugSessionRepo,
   pluginDebugConnectionStore,
-  gatewayClient
+  gatewayClient,
+  gatewayTokenSigner
 };
 
 export default deps;

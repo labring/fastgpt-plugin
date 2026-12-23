@@ -1,14 +1,16 @@
 import {
-  ConnectionGatewayClient,
-  GatewayUplinkEventSchema
+  type ConnectionGatewayClient,
+  GATEWAY_SIGNATURE_HEADER,
+  GATEWAY_TIMESTAMP_HEADER,
+  GatewayUplinkEventSchema,
+  verifyGatewayWebhookSignature
 } from '@fastgpt-plugin/connection-gateway-protocol';
-import z from 'zod';
+import { GatewayEventsContract } from '@interface-adapter/contracts/route/gateway-events.contract';
+import { HTTPException } from 'hono/http-exception';
+import type z from 'zod';
 
 import type { PluginDebugConnectionPort } from '@domain/ports/plugin/plugin-debug-connection.port';
-import {
-  CONNECTION_GATEWAY_PLUGIN_DEBUG_NAMESPACE,
-  PluginDebugMetadataFrameSchema
-} from '@domain/value-objects/connection-gateway-debug.vo';
+import { makeHandleGatewayUplinkEventUC } from '@usecase/plugin/handle-gateway-uplink-event.uc';
 import { serverEnv } from '@infrastructure/env';
 import { createBearerHonoAuthMiddleware } from '@infrastructure/hono/middleware/auth';
 import { createOpenAPIHono, createRoute, R } from '@infrastructure/hono/utils/response';
@@ -18,29 +20,46 @@ export type GatewayEventsRouteDeps = {
   pluginDebugConnectionStore: PluginDebugConnectionPort;
   gatewayClient?: Pick<ConnectionGatewayClient, 'close'>;
   gatewayAuthToken?: string;
+  gatewayWebhookHmacSecret?: string;
 };
 
 /**
  * 接收 Connection Gateway HttpUplinkSink 推送的上行事件：
- * - inbound.connected：校验 pending 绑定并激活 connId，同时顶替同 source 旧连接；
- * - inbound.frame：处理 plugin-debug.metadata 帧，落盘至 plugin-server 本地 Redis；
- * - inbound.disconnected：按 connId 做 CAS 清理。
+ * - 强制要求合法 Bearer Token（CONNECTION_GATEWAY_AUTH_TOKEN，未配置时 fail-closed 拒绝）；
+ * - 若配置了 gatewayWebhookHmacSecret，同时校验 HMAC-SHA256 签名与时间戳窗口。
  */
 export const makeGatewayEventsRoute = (deps: GatewayEventsRouteDeps) => {
   const route = createOpenAPIHono();
   const logger = getLogger(mod.plugin);
-  const authToken = deps.gatewayAuthToken ?? serverEnv.CONNECTION_GATEWAY_AUTH_TOKEN ?? '';
+  const authToken = (deps.gatewayAuthToken ?? serverEnv.CONNECTION_GATEWAY_AUTH_TOKEN ?? '').trim();
+  const handleEventUC = makeHandleGatewayUplinkEventUC({
+    pluginDebugConnectionStore: deps.pluginDebugConnectionStore,
+    gatewayCloser: deps.gatewayClient,
+    logger
+  });
 
-  if (authToken) {
-    route.use('/internal/connection-gateway/*', createBearerHonoAuthMiddleware(authToken));
+  route.use('/internal/connection-gateway/*', createBearerHonoAuthMiddleware(authToken));
+
+  if (deps.gatewayWebhookHmacSecret) {
+    const hmacSecret = deps.gatewayWebhookHmacSecret;
+    route.use('/internal/connection-gateway/*', async (c, next) => {
+      const rawBody = await c.req.raw.clone().text();
+      const valid = verifyGatewayWebhookSignature({
+        secret: hmacSecret,
+        timestamp: c.req.header(GATEWAY_TIMESTAMP_HEADER),
+        rawBody,
+        signature: c.req.header(GATEWAY_SIGNATURE_HEADER)
+      });
+      if (!valid) {
+        throw new HTTPException(401, { message: 'Invalid gateway webhook signature' });
+      }
+      await next();
+    });
   }
 
   route.openapi(
     createRoute({
-      method: 'post',
-      path: '/internal/connection-gateway/events',
-      summary: 'Receive uplink events from Connection Gateway',
-      tags: ['connection-gateway'],
+      ...GatewayEventsContract.ReceiveUplinkEvent.meta,
       request: {
         body: {
           content: {
@@ -51,82 +70,18 @@ export const makeGatewayEventsRoute = (deps: GatewayEventsRouteDeps) => {
         }
       },
       responses: {
-        200: {
-          description: 'Accepted',
-          content: {
-            'application/json': {
-              schema: z.object({
-                data: z.object({ accepted: z.boolean() })
-              })
-            }
-          }
-        },
-        400: { description: 'Bad Request' },
-        403: { description: 'Forbidden' },
-        404: { description: 'Not Found' }
+        200: jsonResponse(GatewayEventsContract.ReceiveUplinkEvent.response[200]!),
+        400: jsonResponse(GatewayEventsContract.ReceiveUplinkEvent.response[400]!),
+        401: jsonResponse(GatewayEventsContract.ReceiveUplinkEvent.response[401]!),
+        403: jsonResponse(GatewayEventsContract.ReceiveUplinkEvent.response[403]!),
+        404: jsonResponse(GatewayEventsContract.ReceiveUplinkEvent.response[404]!)
       }
     }),
     async (c) => {
       const event = c.req.valid('json');
-      if (event.namespace !== CONNECTION_GATEWAY_PLUGIN_DEBUG_NAMESPACE) {
-        return R.fail(c, 400, `Unsupported gateway event namespace: ${event.namespace}`);
-      }
-
-      if (event.kind === 'inbound.connected') {
-        const result = await deps.pluginDebugConnectionStore.activate({
-          connId: event.connectionId,
-          now: event.timestamp
-        });
-
-        if (!result) {
-          logger.warn('Rejected unapproved plugin-debug gateway connection', {
-            connId: event.connectionId,
-            nodeId: event.nodeId
-          });
-          return R.fail(c, 403, 'Connection is not authorized for plugin-debug');
-        }
-
-        if (result.previousConnId && deps.gatewayClient) {
-          void deps.gatewayClient
-            .close(result.previousConnId, 'replaced_by_new_connection')
-            .catch((error) => {
-              logger.warn('Failed to evict previous debug gateway connection', {
-                previousConnId: result.previousConnId,
-                nextConnId: event.connectionId,
-                error
-              });
-            });
-        }
-
-        return R.success(c, { accepted: true });
-      }
-
-      if (event.kind === 'inbound.frame') {
-        const parsedFrame = PluginDebugMetadataFrameSchema.safeParse(event.payload);
-        if (!parsedFrame.success) {
-          return R.fail(c, 400, 'Unsupported plugin-debug uplink frame payload');
-        }
-
-        const updated = await deps.pluginDebugConnectionStore.updateMetadata({
-          connId: event.connectionId,
-          metadata: {
-            targets: parsedFrame.data.targets
-          },
-          now: event.timestamp
-        });
-
-        if (!updated) {
-          return R.fail(c, 404, 'Active debug connection not found for metadata update');
-        }
-
-        return R.success(c, { accepted: true });
-      }
-
-      if (event.kind === 'inbound.disconnected') {
-        await deps.pluginDebugConnectionStore.deactivate({
-          connId: event.connectionId
-        });
-        return R.success(c, { accepted: true });
+      const result = await handleEventUC(event);
+      if (!result.accepted) {
+        return R.fail(c, result.status, result.message);
       }
 
       return R.success(c, { accepted: true });
@@ -135,3 +90,14 @@ export const makeGatewayEventsRoute = (deps: GatewayEventsRouteDeps) => {
 
   return route;
 };
+
+function jsonResponse(schema: z.ZodType) {
+  return {
+    description: 'JSON response',
+    content: {
+      'application/json': {
+        schema
+      }
+    }
+  };
+}

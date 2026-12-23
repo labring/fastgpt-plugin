@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import {
-  ConnectionGatewayClient,
+  type ConnectionGatewayClient,
   ConnectionGatewayHttpError
 } from '@fastgpt-plugin/connection-gateway-protocol';
 
@@ -44,27 +44,14 @@ import { ErrorCode } from '@infrastructure/errors/error.registry';
 type DebugText = string | I18nStringType;
 
 export class DebugPluginRepoOverlay implements PluginRepoPort {
-  private readonly gatewayClient?: Pick<ConnectionGatewayClient, 'getConnection'>;
-
   constructor(
     private readonly deps: {
       fallback: PluginRepoPort;
       debugConnectionStore: PluginDebugConnectionPort;
-      gatewayClient?: Pick<ConnectionGatewayClient, 'getConnection'>;
-      gatewayBaseUrl?: string;
-      authToken: string;
+      gatewayClient?: Pick<ConnectionGatewayClient, 'getConnection'> & { baseUrl?: string };
       remoteDebugEnabled: boolean;
     }
-  ) {
-    this.gatewayClient =
-      deps.gatewayClient ??
-      (deps.gatewayBaseUrl
-        ? new ConnectionGatewayClient({
-            baseUrl: deps.gatewayBaseUrl,
-            authToken: deps.authToken
-          })
-        : undefined);
-  }
+  ) {}
 
   getPendingPluginIds(): ReturnType<PluginRepoPort['getPendingPluginIds']> {
     return this.deps.fallback.getPendingPluginIds();
@@ -300,8 +287,8 @@ export class DebugPluginRepoOverlay implements PluginRepoPort {
         );
       }
 
-      if (this.gatewayClient) {
-        const live = await this.gatewayClient.getConnection(active.connId);
+      if (this.deps.gatewayClient) {
+        const live = await this.deps.gatewayClient.getConnection(active.connId);
         if (!live || !live.connected) {
           return failureResult(
             createError(ErrorCode.connectionGatewaySessionNotFound, {
@@ -355,11 +342,11 @@ export class DebugPluginRepoOverlay implements PluginRepoPort {
   }
 
   private get gatewayBaseUrl(): string {
-    return this.deps.gatewayBaseUrl?.replace(/\/+$/, '') ?? '';
+    return this.deps.gatewayClient?.baseUrl?.replace(/\/+$/, '') ?? '';
   }
 
   private isRemoteDebugEnabled(): boolean {
-    return this.deps.remoteDebugEnabled && Boolean(this.gatewayClient);
+    return this.deps.remoteDebugEnabled && Boolean(this.deps.gatewayClient);
   }
 }
 

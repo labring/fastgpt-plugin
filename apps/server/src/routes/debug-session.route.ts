@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
 import {
-  ConnectionGatewayClient,
-  HmacGatewayConnectToken
+  type ConnectionGatewayClient,
+  type HmacGatewayConnectToken
 } from '@fastgpt-plugin/connection-gateway-protocol';
 import type { PluginListItemDTOType } from '@interface-adapter/contracts/dto/plugin.dto';
 import {
@@ -29,11 +29,9 @@ export type DebugSessionRouteDeps = {
   pluginDebugConnectionStore: PluginDebugConnectionPort;
   pluginRepo: PluginRepoPort;
   gatewayClient?: Pick<ConnectionGatewayClient, 'getConnection' | 'close'>;
+  gatewayTokenSigner?: Pick<HmacGatewayConnectToken, 'sign'>;
   remoteDebugEnabled?: boolean;
-  gatewayBaseUrl?: string;
   gatewayPublicUrl?: string;
-  gatewayAuthToken?: string;
-  jwtSecret?: string;
 };
 
 const gatewayTokenTtlMs = 5 * 60_000;
@@ -42,18 +40,9 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
   const route = createOpenAPIHono();
   const logger = getLogger(mod.plugin);
   const remoteDebugEnabled = deps.remoteDebugEnabled ?? serverEnv.REMOTE_DEBUG_ENABLED;
-  const gatewayBaseUrl = deps.gatewayBaseUrl ?? serverEnv.CONNECTION_GATEWAY_BASE_URL;
   const gatewayPublicUrl = deps.gatewayPublicUrl ?? serverEnv.CONNECTION_GATEWAY_PUBLIC_URL;
-  const gatewayAuthToken = deps.gatewayAuthToken ?? serverEnv.CONNECTION_GATEWAY_AUTH_TOKEN ?? '';
-  const gatewayClient =
-    deps.gatewayClient ??
-    (gatewayBaseUrl
-      ? new ConnectionGatewayClient({
-          baseUrl: gatewayBaseUrl,
-          authToken: gatewayAuthToken
-        })
-      : undefined);
-  const gatewayTokenSigner = new HmacGatewayConnectToken(deps.jwtSecret ?? serverEnv.JWT_SECRET);
+  const gatewayClient = deps.gatewayClient;
+  const gatewayTokenSigner = deps.gatewayTokenSigner;
 
   const closeActiveConnectionBySource = async (source: string, reason: string) => {
     const { previousConnId } = await deps.pluginDebugConnectionStore.clearBySource(source);
@@ -190,6 +179,10 @@ export const makeDebugSessionRoute = (deps: DebugSessionRouteDeps) => {
           ttlMs: gatewayTokenTtlMs,
           now
         });
+
+        if (!gatewayTokenSigner) {
+          throw new Error('Gateway connect token signer is not configured');
+        }
 
         const connectToken = gatewayTokenSigner.sign({
           connId,

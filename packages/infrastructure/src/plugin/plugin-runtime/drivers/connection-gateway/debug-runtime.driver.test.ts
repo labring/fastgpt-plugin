@@ -1,5 +1,6 @@
 import '@infrastructure/errors/error.registry';
 
+import { ConnectionGatewayClient } from '@fastgpt-plugin/connection-gateway-protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
@@ -40,8 +41,10 @@ describe('ConnectionGatewayDebugRuntimeManager', () => {
     const manager = new ConnectionGatewayDebugRuntimeManager({
       enabled: true,
       debugConnectionStore: store,
-      baseUrl: 'http://gateway.local',
-      authToken: 'token',
+      gatewayClient: new ConnectionGatewayClient({
+        baseUrl: 'http://gateway.local',
+        authToken: 'token'
+      }),
       requestTimeoutMs: 1_000,
       sourceForUser: ({ userId }) => `debug:user:${userId}`
     });
@@ -104,8 +107,10 @@ describe('ConnectionGatewayDebugRuntimeManager', () => {
     const manager = new ConnectionGatewayDebugRuntimeManager({
       enabled: true,
       debugConnectionStore: store,
-      baseUrl: 'http://gateway.local',
-      authToken: 'token',
+      gatewayClient: new ConnectionGatewayClient({
+        baseUrl: 'http://gateway.local',
+        authToken: 'token'
+      }),
       requestTimeoutMs: 1_000
     });
 
@@ -184,8 +189,10 @@ describe('ConnectionGatewayDebugRuntimeManager', () => {
     const manager = new ConnectionGatewayDebugRuntimeManager({
       enabled: true,
       debugConnectionStore: store,
-      baseUrl: 'http://gateway.local',
-      authToken: 'token',
+      gatewayClient: new ConnectionGatewayClient({
+        baseUrl: 'http://gateway.local',
+        authToken: 'token'
+      }),
       requestTimeoutMs: 5_000
     });
 
@@ -247,8 +254,10 @@ describe('ConnectionGatewayDebugRuntimeManager', () => {
     const manager = new ConnectionGatewayDebugRuntimeManager({
       enabled: true,
       debugConnectionStore: store,
-      baseUrl: 'http://gateway.local',
-      authToken: 'token',
+      gatewayClient: new ConnectionGatewayClient({
+        baseUrl: 'http://gateway.local',
+        authToken: 'token'
+      }),
       requestTimeoutMs: 5_000
     });
 

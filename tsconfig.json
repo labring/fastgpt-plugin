@@ -41,6 +41,7 @@
       "@interface-adapter/*": ["packages/interface-adapter/src/*"],
       "@infrastructure/*": ["packages/infrastructure/src/*"],
       "@fastgpt-plugin/cli/*": ["apps/cli/src/*"],
+      "@fastgpt-plugin/connection-gateway/*": ["apps/connection-gateway/src/*"],
     },
     // Performance optimizations
     "incremental": true,

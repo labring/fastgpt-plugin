@@ -26,7 +26,7 @@
 
 **What:** 将 Connection Gateway `/metrics` 接入现有 debug runtime monitor。
 
-**Why:** Gateway 会暴露 active connections、sessions、in-flight、mailbox lag、slow consumers、Redis latency；接入 UI 后多节点长连接状态更容易排查。
+**Why:** Gateway 会暴露 active connections、in-flight streams、stream buffer bytes、slow consumers、forwarded requests、Redis RTT、outbound endpoints；接入 UI 后多节点长连接状态更容易排查。
 
 **Context:** PR1 只需要提供稳定 `/metrics` 和 structured logs。UI 接入可以复用现有 runtime monitor 的 requests、latency、queue、crash 展示模式，避免当前 WSS debug 闭环被前端范围拖大。
 

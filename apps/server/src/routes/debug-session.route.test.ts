@@ -1,3 +1,7 @@
+import {
+  ConnectionGatewayClient,
+  HmacGatewayConnectToken
+} from '@fastgpt-plugin/connection-gateway-protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createError } from '@domain/value-objects/error.vo';
@@ -41,8 +45,11 @@ describe('debug session route', () => {
     );
     const app = makeDebugSessionRoute({
       remoteDebugEnabled: true,
-      gatewayBaseUrl: 'http://localhost:3010',
-      gatewayAuthToken: 'token',
+      gatewayClient: new ConnectionGatewayClient({
+        baseUrl: 'http://localhost:3010',
+        authToken: 'token'
+      }),
+      gatewayTokenSigner: new HmacGatewayConnectToken('test-secret'),
       pluginDebugConnectionStore: store,
       pluginDebugSessionRepo: {
         get: vi.fn(async () => ({
@@ -94,10 +101,12 @@ describe('debug session route', () => {
       .mockResolvedValueOnce(jsonResponse({ data: { closed: true } }));
     const app = makeDebugSessionRoute({
       remoteDebugEnabled: true,
-      gatewayBaseUrl: 'http://localhost:3010',
+      gatewayClient: new ConnectionGatewayClient({
+        baseUrl: 'http://localhost:3010',
+        authToken: 'token'
+      }),
+      gatewayTokenSigner: new HmacGatewayConnectToken('test-secret'),
       gatewayPublicUrl: 'ws://localhost:3011/connection-gateway/v1',
-      gatewayAuthToken: 'token',
-      jwtSecret: 'test-secret',
       pluginDebugConnectionStore: store,
       pluginDebugSessionRepo: {
         exchangeConnectionKey: vi.fn(async () => ({
@@ -187,10 +196,12 @@ describe('debug session route', () => {
     const errorSpy = vi.spyOn(pluginLogger, 'error');
     const app = makeDebugSessionRoute({
       remoteDebugEnabled: true,
-      gatewayBaseUrl: 'http://localhost:3010',
+      gatewayClient: new ConnectionGatewayClient({
+        baseUrl: 'http://localhost:3010',
+        authToken: 'token'
+      }),
+      gatewayTokenSigner: new HmacGatewayConnectToken('test-secret'),
       gatewayPublicUrl: 'ws://localhost:3011/connection-gateway/v1',
-      gatewayAuthToken: 'token',
-      jwtSecret: 'test-secret',
       pluginDebugConnectionStore: new InMemoryPluginDebugConnectionStore(),
       pluginDebugSessionRepo: {
         exchangeConnectionKey: vi.fn(async () => {
@@ -227,10 +238,12 @@ describe('debug session route', () => {
     const errorSpy = vi.spyOn(pluginLogger, 'error');
     const app = makeDebugSessionRoute({
       remoteDebugEnabled: true,
-      gatewayBaseUrl: 'http://localhost:3010',
+      gatewayClient: new ConnectionGatewayClient({
+        baseUrl: 'http://localhost:3010',
+        authToken: 'token'
+      }),
+      gatewayTokenSigner: new HmacGatewayConnectToken('test-secret'),
       gatewayPublicUrl: 'ws://localhost:3011/connection-gateway/v1',
-      gatewayAuthToken: 'token',
-      jwtSecret: 'test-secret',
       pluginDebugConnectionStore: new InMemoryPluginDebugConnectionStore(),
       pluginDebugSessionRepo: {
         exchangeConnectionKey: vi.fn(async () => {

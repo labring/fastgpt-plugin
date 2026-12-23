@@ -23,12 +23,15 @@ app.use(
 );
 app.use('*', requestId());
 app.use('*', loggerHonoMiddleware);
-// Routes that authenticate via their own scoped credential in the request body
-// rather than the internal service-to-service AUTH_TOKEN.
-const PUBLIC_API_ROUTES = new Set(['POST /api/plugin/debug-sessions/connection-key:exchange']);
+// Routes that authenticate via their own dedicated credential (e.g. scoped debug connectionKey
+// or CONNECTION_GATEWAY_AUTH_TOKEN / webhook HMAC) rather than the global server AUTH_TOKEN.
+const SELF_AUTHENTICATED_API_ROUTES = new Set([
+  'POST /api/plugin/debug-sessions/connection-key:exchange',
+  'POST /api/internal/connection-gateway/events'
+]);
 
 app.use('/api/*', async (c, next) => {
-  if (PUBLIC_API_ROUTES.has(`${c.req.method} ${c.req.path}`)) {
+  if (SELF_AUTHENTICATED_API_ROUTES.has(`${c.req.method} ${c.req.path}`)) {
     await next();
     return;
   }

@@ -1,9 +1,12 @@
 import http from 'node:http';
 
+import { makeConnectionGatewayDeps } from '@fastgpt-plugin/connection-gateway/deps';
+import { createConnectionGatewayApp } from '@fastgpt-plugin/connection-gateway/routes';
 import {
   ConnectionGatewayClient,
   GATEWAY_WS_PROTOCOL,
-  type GatewayWsServerMessage
+  type GatewayWsServerMessage,
+  HmacGatewayConnectToken
 } from '@fastgpt-plugin/connection-gateway-protocol';
 import { serve } from '@hono/node-server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -22,9 +25,6 @@ import { InMemoryPluginDebugConnectionStore } from '@infrastructure/plugin/debug
 import { DebugPluginRepoOverlay } from '@infrastructure/plugin/debug-plugin.repo';
 import { InMemoryPluginDebugSessionRepo } from '@infrastructure/plugin/debug-session.repo';
 import { ConnectionGatewayDebugRuntimeManager } from '@infrastructure/plugin/plugin-runtime/drivers/connection-gateway/debug-runtime.driver';
-
-import { makeConnectionGatewayDeps } from '../../../connection-gateway/src/deps';
-import { createConnectionGatewayApp } from '../../../connection-gateway/src/routes';
 
 import { makeDebugSessionRoute } from './debug-session.route';
 import { makeGatewayEventsRoute } from './gateway-events.route';
@@ -158,20 +158,17 @@ describe('Multi-pod Connection Gateway + plugin-server E2E', () => {
       listToolSummaries: async () => successResult([])
     } as unknown as PluginRepoPort;
 
+    const gatewayTokenSigner = new HmacGatewayConnectToken(JWT_SECRET);
     const pluginRepo = new DebugPluginRepoOverlay({
       fallback: fallbackRepo,
       debugConnectionStore: connectionStore,
       gatewayClient,
-      gatewayBaseUrl: podB.podAddr,
-      authToken: AUTH_TOKEN,
       remoteDebugEnabled: true
     });
     const debugRuntime = new ConnectionGatewayDebugRuntimeManager({
       enabled: true,
       debugConnectionStore: connectionStore,
       gatewayClient,
-      baseUrl: podB.podAddr,
-      authToken: AUTH_TOKEN,
       requestTimeoutMs: 5_000
     });
 
@@ -183,11 +180,9 @@ describe('Multi-pod Connection Gateway + plugin-server E2E', () => {
         pluginDebugConnectionStore: connectionStore,
         pluginRepo,
         gatewayClient,
+        gatewayTokenSigner,
         remoteDebugEnabled: true,
-        gatewayBaseUrl: podB.podAddr,
-        gatewayPublicUrl: podA.wsUrl,
-        gatewayAuthToken: AUTH_TOKEN,
-        jwtSecret: JWT_SECRET
+        gatewayPublicUrl: podA.wsUrl
       })
     );
     serverApp.route(
