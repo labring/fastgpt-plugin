@@ -77,15 +77,21 @@ export const makePluginConfirmUC =
         );
       }
 
-      // Confirm / restore 变更数据库状态前先校验插件 engines.pluginServer 兼容性，避免先激活再回滚污染同版本 active 记录。
-      if (restore || deps.serverVersion) {
-        const [existingPlugin, fileErr] = await deps.pluginRepo.getPluginById(uniqueId);
-        if (fileErr) return failureResult(fileErr);
+      // Confirm / restore 变更数据库状态前先仅读元数据校验 engines.pluginServer，避免在拒绝前触发远端 index.js 拉取落盘。
+      if (deps.serverVersion) {
+        const [pluginMeta, metaErr] = await deps.pluginRepo.getPluginMetaById(uniqueId);
+        if (metaErr) return failureResult(metaErr);
         const [, compatErr] = assertPluginEngineCompatibility({
-          plugin: existingPlugin.info,
+          plugin: pluginMeta,
           serverVersion: deps.serverVersion
         });
         if (compatErr) return failureResult(compatErr);
+      }
+
+      // Verify retained files before changing installation state after an uninstall.
+      if (restore) {
+        const [, fileErr] = await deps.pluginRepo.getPluginById(uniqueId);
+        if (fileErr) return failureResult(fileErr);
       }
 
       // confirmPlugin performs the source-scoped pending lookup atomically with confirmation.

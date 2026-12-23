@@ -120,6 +120,9 @@ export interface PluginRepoPort {
     input: PluginDeleteInputType
   ): Promise<Result<PluginDeleteResultType>>;
 
+  /** 仅读取插件元数据（不拉取远端或本地 index.js） */
+  getPluginMetaById(uniqueId: PluginUniqueIdType): Promise<Result<PluginType>>;
+
   /** 获取某个插件信息 */
   getPluginById(
     uniqueId: PluginUniqueIdType

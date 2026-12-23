@@ -1159,6 +1159,50 @@ describe('PluginRepo.getPluginById', () => {
   });
 });
 
+describe('PluginRepo.getPluginMetaById', () => {
+  it('reads plugin metadata from Mongo without touching remote or local file storage', async () => {
+    (PluginRepo as any)._instance = undefined;
+
+    const uniqueId = {
+      pluginId: 'plugin-a',
+      version: '1.0.0',
+      etag: 'etag-a'
+    };
+    const pluginModel = {
+      findOne: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue({
+          ...pluginRecord(),
+          engines: { pluginServer: '>=1.4.0' }
+        })
+      })
+    };
+    const exists = vi.fn();
+    const save = vi.fn();
+    const getFileObject = vi.fn();
+    const repo = PluginRepo.getInstance({
+      mongoClient: {
+        getModel: vi.fn().mockReturnValue(pluginModel)
+      },
+      localFileStorageRepo: {
+        exists,
+        save,
+        joinPath: (...segments: string[]) => path.join('/tmp', ...segments)
+      },
+      privateRemoteFileStorageRepo: {
+        getFileObject
+      }
+    } as unknown as PluginRepoDeps);
+
+    const [result, err] = await repo.getPluginMetaById(uniqueId);
+
+    expect(err).toBeNull();
+    expect(result?.engines).toEqual({ pluginServer: '>=1.4.0' });
+    expect(exists).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(getFileObject).not.toHaveBeenCalled();
+  });
+});
+
 describe('PluginRepo.confirmPlugin', () => {
   it('treats an already active installation as an idempotent success', async () => {
     (PluginRepo as any)._instance = undefined;
