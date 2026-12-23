@@ -175,10 +175,10 @@ importers:
         version: link:../../packages/shared
       '@hono/node-server':
         specifier: ^2.1.6
-        version: 2.1.11(hono@4.13.22)
+        version: 2.1.11(hono@4.13.26)
       hono:
-        specifier: ^4.13.16
-        version: 4.13.22
+        specifier: ^4.13.26
+        version: 4.13.26
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -224,7 +224,7 @@ importers:
         version: 0.9.1
       '@hono/node-server':
         specifier: ^2.1.6
-        version: 2.1.11(hono@4.13.22)
+        version: 2.1.11(hono@4.13.26)
       '@t3-oss/env-core':
         specifier: ^0.13.10
         version: 0.13.10(typescript@5.9.3)(zod@4.6.7)
@@ -238,8 +238,8 @@ importers:
         specifier: ^14.0.6
         version: 14.0.6
       hono:
-        specifier: ^4.13.16
-        version: 4.13.22
+        specifier: ^4.13.26
+        version: 4.13.26
       openai:
         specifier: 'catalog:'
         version: 7.57.0(@aws-sdk/credential-provider-node@3.972.80)(@smithy/signature-v4@5.7.2)(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)
@@ -289,7 +289,7 @@ importers:
         version: 0.9.1
       '@scalar/hono-api-reference':
         specifier: ^0.11.14
-        version: 0.11.14(hono@4.13.22)
+        version: 0.11.14(hono@4.13.26)
       '@t3-oss/env-core':
         specifier: ^0.13.10
         version: 0.13.10(typescript@5.9.3)(zod@4.6.7)
@@ -300,8 +300,8 @@ importers:
         specifier: ^1.53.1
         version: 1.54.0
       hono:
-        specifier: ^4.13.16
-        version: 4.13.22
+        specifier: ^4.13.26
+        version: 4.13.26
       ioredis:
         specifier: ^5.9.2
         version: 5.10.0
@@ -2800,8 +2800,8 @@ packages:
     resolution: {integrity: sha512-T2UbfbBEF32wiepXIsMlTW9+dDYC6wMh/t/vYA4tuOMKqWz/n3vr1NFSxQiyP+zk2mXsoMA/i/7qV6LKut1t1A==}
     engines: {node: '>= 0.4'}
 
-  hono@4.13.22:
-    resolution: {integrity: sha512-wncKd5/40Pj8grx0RZ2fgNIicFEmVFwIHT5UFLTnphR8I6AQWFf9c2JoM6ZJ9g8y4pMzg3sNlCVNe0m2Yclg0Q==}
+  hono@4.13.26:
+    resolution: {integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==}
     engines: {node: '>=16.9.0'}
 
   hookable@6.1.1:
@@ -4653,9 +4653,9 @@ snapshots:
       - proxy-agent
       - supports-color
 
-  '@hono/node-server@2.1.11(hono@4.13.22)':
+  '@hono/node-server@2.1.11(hono@4.13.26)':
     dependencies:
-      hono: 4.13.22
+      hono: 4.13.26
 
   '@humanfs/core@0.19.2':
     dependencies:
@@ -5303,10 +5303,10 @@ snapshots:
 
   '@scalar/helpers@0.10.0': {}
 
-  '@scalar/hono-api-reference@0.11.14(hono@4.13.22)':
+  '@scalar/hono-api-reference@0.11.14(hono@4.13.26)':
     dependencies:
       '@scalar/client-side-rendering': 0.3.7
-      hono: 4.13.22
+      hono: 4.13.26
 
   '@scalar/schemas@0.8.1':
     dependencies:
@@ -6312,7 +6312,7 @@ snapshots:
     dependencies:
       function-bind: 1.1.2
 
-  hono@4.13.22: {}
+  hono@4.13.26: {}
 
   hookable@6.1.1: {}
 
