@@ -3,7 +3,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch --env-file-if-exists=.env.local main.ts",
-    "build": "tsdown main.ts"
+    "build": "tsdown"
   },
   "dependencies": {
     "@fastgpt-plugin/connection-gateway-protocol": "workspace:*",

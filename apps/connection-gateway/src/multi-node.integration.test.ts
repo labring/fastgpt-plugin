@@ -21,6 +21,7 @@ import {
   RedisClusterState
 } from '@infrastructure/connection-gateway/redis-cluster-state';
 import { RedisPluginDebugConnectionStore } from '@infrastructure/plugin/debug-connection.store';
+import { FASTGPT_REDIS_PREFIX, RedisClient } from '@infrastructure/redis/redis-client';
 
 import { makeConnectionGatewayDeps } from './deps';
 import { createConnectionGatewayApp } from './routes';
@@ -395,6 +396,54 @@ describe.skipIf(!HAS_REAL_REDIS)(
       await store.clearBySource(source);
       expect(await store.getPending('c-p2')).toBeNull();
       expect(await store.activate({ connId: 'c-p2' })).toBeNull();
+    });
+
+    it('invalidates prior pending keys when RedisClient uses keyPrefix (fastgpt-plugin:)', async () => {
+      const prefixedClient = RedisClient.create({ redisUrl });
+      const rawInspector = createGatewayRedisClient(redisUrl);
+      cleanups.push(async () => {
+        await prefixedClient.disconnect().catch(() => {});
+        await rawInspector.quit().catch(() => {});
+      });
+
+      const store = new RedisPluginDebugConnectionStore(prefixedClient.getClient, 60_000);
+      const source = `debug:tmbId:prefixed-${Date.now()}`;
+
+      await store.registerPending({
+        connId: 'pref-p1',
+        tmbId: 't-pref',
+        source,
+        keyId: 'k1',
+        ttlMs: 60_000
+      });
+      expect(
+        await rawInspector.get(`${FASTGPT_REDIS_PREFIX}plugin-debug:conn:pending:pref-p1`)
+      ).not.toBeNull();
+
+      // Concurrent second exchange with same keyId must delete prefixed pref-p1 immediately
+      await store.registerPending({
+        connId: 'pref-p2',
+        tmbId: 't-pref',
+        source,
+        keyId: 'k1',
+        ttlMs: 60_000
+      });
+      expect(
+        await rawInspector.get(`${FASTGPT_REDIS_PREFIX}plugin-debug:conn:pending:pref-p1`)
+      ).toBeNull();
+      expect(await store.getPending('pref-p1')).toBeNull();
+      expect(await store.activate({ connId: 'pref-p1' })).toBeNull();
+      expect(
+        await rawInspector.get(`${FASTGPT_REDIS_PREFIX}plugin-debug:conn:pending:pref-p2`)
+      ).not.toBeNull();
+
+      // clearBySource (refresh / revoke) must delete prefixed pref-p2 immediately
+      await store.clearBySource(source);
+      expect(
+        await rawInspector.get(`${FASTGPT_REDIS_PREFIX}plugin-debug:conn:pending:pref-p2`)
+      ).toBeNull();
+      expect(await store.getPending('pref-p2')).toBeNull();
+      expect(await store.activate({ connId: 'pref-p2' })).toBeNull();
     });
 
     it('supports cross-pod stream abort, cross-pod DELETE eviction, and slow-consumer disconnect over real Redis', async () => {

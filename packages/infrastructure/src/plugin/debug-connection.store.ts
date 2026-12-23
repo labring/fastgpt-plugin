@@ -216,6 +216,7 @@ export class RedisPluginDebugConnectionStore implements PluginDebugConnectionPor
       expiresAt: now + ttlMs
     };
     // 原子清理同 source 的旧 pending 令牌并写入新令牌，消除并发 exchange 乱序顶替。
+    // 注意：ioredis 仅对 KEYS[] 自动加 keyPrefix，不会对 ARGV[] 加前缀，Lua 内动态拼接的 DEL 前缀必须显式带上 keyPrefix。
     await this.redis.eval(
       REGISTER_PENDING_SCRIPT,
       2,
@@ -224,7 +225,7 @@ export class RedisPluginDebugConnectionStore implements PluginDebugConnectionPor
       JSON.stringify(record),
       String(ttlMs),
       input.connId,
-      this.pendingKeyPrefix()
+      this.fullPendingKeyPrefix()
     );
   }
 
@@ -354,7 +355,7 @@ export class RedisPluginDebugConnectionStore implements PluginDebugConnectionPor
       2,
       this.activeKey(source),
       this.pendingBySourceKey(source),
-      this.pendingKeyPrefix()
+      this.fullPendingKeyPrefix()
     )) as string | null;
 
     if (typeof rawPreviousConnId !== 'string' || rawPreviousConnId.length === 0) {
@@ -367,6 +368,14 @@ export class RedisPluginDebugConnectionStore implements PluginDebugConnectionPor
 
   private pendingKeyPrefix(): string {
     return `${KEY_PREFIX}:pending:`;
+  }
+
+  /**
+   * 供 Lua ARGV 拼接完整 Redis 键名使用（ioredis 仅对 KEYS[] 自动应用 keyPrefix）。
+   */
+  private fullPendingKeyPrefix(): string {
+    const redisKeyPrefix = this.redis.options?.keyPrefix ?? '';
+    return `${redisKeyPrefix}${this.pendingKeyPrefix()}`;
   }
 
   private pendingKey(connId: string): string {
