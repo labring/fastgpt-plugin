@@ -1,5 +1,6 @@
 import type {
   ExternalDatasetDetailDTOType,
+  ExternalDatasetGetDocumentInputDTOType,
   ExternalDatasetGetParamsDTOType,
   ExternalDatasetListDatasetsInputDTOType,
   ExternalDatasetSearchInputDTOType,
@@ -119,6 +120,7 @@ export type ExternalDatasetGetParamsType = ExternalDatasetGetParamsDTOType;
 export type ExternalDatasetSearchParamsType = ExternalDatasetSearchInputDTOType;
 export type ExternalDatasetValidateParamsType = ExternalDatasetValidateInputDTOType;
 export type ExternalDatasetListDatasetsParamsType = ExternalDatasetListDatasetsInputDTOType;
+export type ExternalDatasetGetDocumentParamsType = ExternalDatasetGetDocumentInputDTOType;
 
 export type {
   ExternalDatasetEventNameType,
@@ -127,6 +129,9 @@ export type {
 } from '@domain/entities/external-dataset.entity';
 export type {
   ExternalDatasetChunkType,
+  ExternalDatasetDocumentChunkType,
+  ExternalDatasetGetDocumentInputType,
+  ExternalDatasetGetDocumentResultType,
   ExternalDatasetListDatasetsInputType,
   ExternalDatasetListDatasetsResultType,
   ExternalDatasetRemoteItemType,

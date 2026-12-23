@@ -2,6 +2,8 @@ import z from 'zod';
 
 import { ExternalDatasetSchema } from '../../entities/external-dataset.entity';
 import type {
+  ExternalDatasetGetDocumentResultType,
+  ExternalDatasetGetDocumentRunInputType,
   ExternalDatasetListDatasetsResultType,
   ExternalDatasetListDatasetsRunInputType,
   ExternalDatasetSearchResultType,
@@ -40,4 +42,8 @@ export interface ExternalDatasetManagerPort {
     arg0: ExternalDatasetListDatasetsRunInputType,
     options?: { signal?: AbortSignal }
   ): Promise<Result<ExternalDatasetListDatasetsResultType>>;
+  getDocument(
+    arg0: ExternalDatasetGetDocumentRunInputType,
+    options?: { signal?: AbortSignal }
+  ): Promise<Result<ExternalDatasetGetDocumentResultType>>;
 }

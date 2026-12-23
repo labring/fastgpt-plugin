@@ -206,6 +206,9 @@ export type {
 } from '@domain/ports/invoke.port';
 export type {
   ExternalDatasetChunkType,
+  ExternalDatasetDocumentChunkType,
+  ExternalDatasetGetDocumentInputType,
+  ExternalDatasetGetDocumentResultType,
   ExternalDatasetListDatasetsInputType,
   ExternalDatasetListDatasetsResultType,
   ExternalDatasetRemoteItemType,

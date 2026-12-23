@@ -1,9 +1,15 @@
 import { ExternalDatasetContract } from '@interface-adapter/contracts/route/external-dataset.contract';
+import type { z } from 'zod';
 
+import type { Result } from '@domain/value-objects/result.vo';
 import {
   type ExternalDatasetDetailUCDeps,
   makeExternalDatasetDetailUC
 } from '@usecase/external-dataset/external-dataset-detail.uc';
+import {
+  type ExternalDatasetGetDocumentUCDeps,
+  makeExternalDatasetGetDocumentUC
+} from '@usecase/external-dataset/external-dataset-get-document.uc';
 import {
   type ExternalDatasetListDatasetsUCDeps,
   makeExternalDatasetListDatasetsUC
@@ -23,10 +29,87 @@ import { getErrText } from '@shared/utils/err';
 export type ExternalDatasetRouteDeps = ExternalDatasetDetailUCDeps &
   ExternalDatasetSearchUCDeps &
   ExternalDatasetValidateUCDeps &
-  ExternalDatasetListDatasetsUCDeps;
+  ExternalDatasetListDatasetsUCDeps &
+  ExternalDatasetGetDocumentUCDeps;
+
+type PostActionContract =
+  | typeof ExternalDatasetContract.Search
+  | typeof ExternalDatasetContract.Validate
+  | typeof ExternalDatasetContract.ListDatasets
+  | typeof ExternalDatasetContract.GetDocument;
 
 export const makeExternalDatasetRoute = (deps: ExternalDatasetRouteDeps) => {
   const route = createOpenAPIHono();
+
+  const registerPostAction = <TContract extends PostActionContract, TResult>({
+    contract,
+    logPrefix,
+    fallbackError,
+    execute
+  }: {
+    contract: TContract;
+    logPrefix: string;
+    fallbackError: string;
+    execute: (
+      body: z.infer<TContract['request']>,
+      options: { signal?: AbortSignal }
+    ) => Promise<Result<TResult>>;
+  }) => {
+    route.openapi(
+      createRoute({
+        ...contract.meta,
+        request: {
+          body: {
+            content: {
+              'application/json': {
+                schema: contract.request
+              }
+            }
+          }
+        },
+        responses: {
+          200: {
+            description: 'HTTP 200 response',
+            content: {
+              'application/json': {
+                schema: contract.response[200]
+              }
+            }
+          },
+          400: {
+            description: 'HTTP 400 response',
+            content: {
+              'application/json': {
+                schema: contract.response[400]
+              }
+            }
+          }
+        }
+      }),
+      async (c) => {
+        const body = c.req.valid('json') as z.infer<TContract['request']>;
+
+        try {
+          const [result, err] = await execute(body, { signal: c.req.raw.signal });
+          if (err) {
+            return R.fail(c, 400, err.error);
+          }
+          return R.success(c, result);
+        } catch (error) {
+          deps.logger.error(`${logPrefix} Unexpected Error`, {
+            code: ErrorCode.pluginInvokeFailed,
+            error,
+            data: {
+              pluginId: body.pluginId,
+              source: body.source ?? 'system',
+              ...(body.version ? { version: body.version } : {})
+            }
+          });
+          return R.fail(c, 400, getErrText(error, fallbackError));
+        }
+      }
+    );
+  };
 
   route.openapi(
     createRoute({
@@ -66,173 +149,33 @@ export const makeExternalDatasetRoute = (deps: ExternalDatasetRouteDeps) => {
     }
   );
 
-  route.openapi(
-    createRoute({
-      ...ExternalDatasetContract.Search.meta,
-      request: {
-        body: {
-          content: {
-            'application/json': {
-              schema: ExternalDatasetContract.Search.request
-            }
-          }
-        }
-      },
-      responses: {
-        200: {
-          description: 'HTTP 200 response',
-          content: {
-            'application/json': {
-              schema: ExternalDatasetContract.Search.response[200]
-            }
-          }
-        },
-        400: {
-          description: 'HTTP 400 response',
-          content: {
-            'application/json': {
-              schema: ExternalDatasetContract.Search.response[400]
-            }
-          }
-        }
-      }
-    }),
-    async (c) => {
-      const body = c.req.valid('json');
-      const uc = makeExternalDatasetSearchUC(deps);
+  registerPostAction({
+    contract: ExternalDatasetContract.Search,
+    logPrefix: 'ExternalDataset Search',
+    fallbackError: 'External dataset search failed',
+    execute: makeExternalDatasetSearchUC(deps)
+  });
 
-      try {
-        const [result, err] = await uc(body, { signal: c.req.raw.signal });
-        if (err) {
-          return R.fail(c, 400, err.error);
-        }
-        return R.success(c, result);
-      } catch (error) {
-        deps.logger.error('ExternalDataset Search Unexpected Error', {
-          code: ErrorCode.pluginInvokeFailed,
-          error,
-          data: {
-            pluginId: body.pluginId,
-            source: body.source ?? 'system',
-            ...(body.version ? { version: body.version } : {})
-          }
-        });
-        return R.fail(c, 400, getErrText(error, 'External dataset search failed'));
-      }
-    }
-  );
+  registerPostAction({
+    contract: ExternalDatasetContract.Validate,
+    logPrefix: 'ExternalDataset Validate',
+    fallbackError: 'External dataset validation failed',
+    execute: makeExternalDatasetValidateUC(deps)
+  });
 
-  route.openapi(
-    createRoute({
-      ...ExternalDatasetContract.Validate.meta,
-      request: {
-        body: {
-          content: {
-            'application/json': {
-              schema: ExternalDatasetContract.Validate.request
-            }
-          }
-        }
-      },
-      responses: {
-        200: {
-          description: 'HTTP 200 response',
-          content: {
-            'application/json': {
-              schema: ExternalDatasetContract.Validate.response[200]
-            }
-          }
-        },
-        400: {
-          description: 'HTTP 400 response',
-          content: {
-            'application/json': {
-              schema: ExternalDatasetContract.Validate.response[400]
-            }
-          }
-        }
-      }
-    }),
-    async (c) => {
-      const body = c.req.valid('json');
-      const uc = makeExternalDatasetValidateUC(deps);
+  registerPostAction({
+    contract: ExternalDatasetContract.ListDatasets,
+    logPrefix: 'ExternalDataset ListDatasets',
+    fallbackError: 'External dataset listDatasets failed',
+    execute: makeExternalDatasetListDatasetsUC(deps)
+  });
 
-      try {
-        const [result, err] = await uc(body, { signal: c.req.raw.signal });
-        if (err) {
-          return R.fail(c, 400, err.error);
-        }
-        return R.success(c, result);
-      } catch (error) {
-        deps.logger.error('ExternalDataset Validate Unexpected Error', {
-          code: ErrorCode.pluginInvokeFailed,
-          error,
-          data: {
-            pluginId: body.pluginId,
-            source: body.source ?? 'system',
-            ...(body.version ? { version: body.version } : {})
-          }
-        });
-        return R.fail(c, 400, getErrText(error, 'External dataset validation failed'));
-      }
-    }
-  );
-
-  route.openapi(
-    createRoute({
-      ...ExternalDatasetContract.ListDatasets.meta,
-      request: {
-        body: {
-          content: {
-            'application/json': {
-              schema: ExternalDatasetContract.ListDatasets.request
-            }
-          }
-        }
-      },
-      responses: {
-        200: {
-          description: 'HTTP 200 response',
-          content: {
-            'application/json': {
-              schema: ExternalDatasetContract.ListDatasets.response[200]
-            }
-          }
-        },
-        400: {
-          description: 'HTTP 400 response',
-          content: {
-            'application/json': {
-              schema: ExternalDatasetContract.ListDatasets.response[400]
-            }
-          }
-        }
-      }
-    }),
-    async (c) => {
-      const body = c.req.valid('json');
-      const uc = makeExternalDatasetListDatasetsUC(deps);
-
-      try {
-        const [result, err] = await uc(body, { signal: c.req.raw.signal });
-        if (err) {
-          return R.fail(c, 400, err.error);
-        }
-        return R.success(c, result);
-      } catch (error) {
-        deps.logger.error('ExternalDataset ListDatasets Unexpected Error', {
-          code: ErrorCode.pluginInvokeFailed,
-          error,
-          data: {
-            pluginId: body.pluginId,
-            source: body.source ?? 'system',
-            ...(body.version ? { version: body.version } : {})
-          }
-        });
-        return R.fail(c, 400, getErrText(error, 'External dataset listDatasets failed'));
-      }
-    }
-  );
+  registerPostAction({
+    contract: ExternalDatasetContract.GetDocument,
+    logPrefix: 'ExternalDataset GetDocument',
+    fallbackError: 'External dataset getDocument failed',
+    execute: makeExternalDatasetGetDocumentUC(deps)
+  });
 
   return route;
 };

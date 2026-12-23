@@ -2,6 +2,8 @@ import { defineContract, jsonResponse } from '../contract.type';
 import { ErrorResponseDTOSchema } from '../dto/common.dto';
 import {
   ExternalDatasetDetailDTOSchema,
+  ExternalDatasetGetDocumentInputDTOSchema,
+  ExternalDatasetGetDocumentResultDTOSchema,
   ExternalDatasetGetParamsDTOSchema,
   ExternalDatasetListDatasetsInputDTOSchema,
   ExternalDatasetListDatasetsResultDTOSchema,
@@ -75,6 +77,22 @@ export const ExternalDatasetContract = {
     request: ExternalDatasetListDatasetsInputDTOSchema,
     response: {
       200: jsonResponse({ data: ExternalDatasetListDatasetsResultDTOSchema }),
+      400: jsonResponse({ error: ErrorResponseDTOSchema })
+    }
+  }),
+  GetDocument: defineContract({
+    meta: {
+      method: 'post',
+      path: '/external-dataset/get-document',
+      operationId: 'externalDataset.getDocument',
+      description: 'Fetch original document chunks, text, or preview URL via an externalDataset plugin',
+      summary: 'Get original document from externalDataset plugin',
+      tags: ['externalDataset'],
+      security: authToken
+    },
+    request: ExternalDatasetGetDocumentInputDTOSchema,
+    response: {
+      200: jsonResponse({ data: ExternalDatasetGetDocumentResultDTOSchema }),
       400: jsonResponse({ error: ErrorResponseDTOSchema })
     }
   })
