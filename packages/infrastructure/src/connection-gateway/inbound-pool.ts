@@ -38,6 +38,7 @@ type LiveInboundConnection = {
   transport: GatewayTransportConnection;
   connectedAt: number;
   lastSeenAt: number;
+  lastLeaseRenewedAt: number;
   expiresAt: number;
   maxFrameBytes?: number;
   activeStreams: Map<string, ActiveStreamEntry>;
@@ -102,9 +103,27 @@ export class InboundPoolManager {
     transport: GatewayTransportConnection,
     raw: GatewayTransportRawMessage
   ): Promise<void> {
+    const existingLive = this.getLiveByTransport(transport);
+    try {
+      // 入向帧同步校验单连接 maxFrameBytes（若 token 指定）与全局上限，避免超限帧绕过限制。
+      this.options.limiter.assertFrameBytes(raw.data, existingLive?.maxFrameBytes);
+    } catch (error) {
+      const normalized = normalizeError(error);
+      this.options.onError?.(normalized, {
+        connId: existingLive?.connId,
+        phase: 'inboundFrameSize'
+      });
+      await this.safeSendError(
+        transport,
+        undefined,
+        error instanceof GatewayError ? error.code : GatewayProtocolErrorCode.frameTooLarge,
+        normalized.message
+      );
+      return;
+    }
+
     if (raw.isBinary) {
-      const live = this.getLiveByTransport(transport);
-      if (!live) {
+      if (!existingLive) {
         await this.safeSendError(
           transport,
           undefined,
@@ -114,8 +133,8 @@ export class InboundPoolManager {
         return;
       }
 
-      await this.renewLiveLease(live);
-      await this.deliverUplinkFrame(live, {
+      void this.renewLiveLease(existingLive);
+      await this.deliverUplinkFrame(existingLive, {
         encoding: 'base64',
         data: raw.data.toString('base64')
       });
@@ -184,7 +203,7 @@ export class InboundPoolManager {
     }
 
     if (message.type === 'heartbeat') {
-      await this.renewLiveLease(live);
+      await this.renewLiveLease(live, { force: true });
       await transport.sendMessage({
         protocol: GATEWAY_WS_PROTOCOL,
         type: 'heartbeat',
@@ -193,7 +212,8 @@ export class InboundPoolManager {
       return;
     }
 
-    await this.renewLiveLease(live);
+    // 热数据路径采用节流且非致命的异步续租，避免每帧同步写 Redis 或 Redis 瞬断丢弃流分片。
+    void this.renewLiveLease(live);
 
     if (message.type === 'frame') {
       await this.deliverUplinkFrame(live, message.payload, message.frameId);
@@ -499,6 +519,7 @@ export class InboundPoolManager {
         transport,
         connectedAt: now,
         lastSeenAt: now,
+        lastLeaseRenewedAt: now,
         expiresAt,
         maxFrameBytes: claims.maxFrameBytes,
         activeStreams: new Map(),
@@ -643,16 +664,32 @@ export class InboundPoolManager {
     }
   }
 
-  private async renewLiveLease(live: LiveInboundConnection): Promise<void> {
+  private async renewLiveLease(
+    live: LiveInboundConnection,
+    options?: { force?: boolean }
+  ): Promise<void> {
     const now = Date.now();
     live.lastSeenAt = now;
+    const minRenewIntervalMs = Math.min(5_000, Math.floor(this.options.leaseTtlMs / 3));
+    if (!options?.force && now - live.lastLeaseRenewedAt < minRenewIntervalMs) {
+      return;
+    }
+
+    live.lastLeaseRenewedAt = now;
     live.expiresAt = now + this.options.leaseTtlMs;
-    await this.options.clusterState.renewConnectionRoute(
-      live.connId,
-      this.options.nodeId,
-      this.options.leaseTtlMs,
-      now
-    );
+    try {
+      await this.options.clusterState.renewConnectionRoute(
+        live.connId,
+        this.options.nodeId,
+        this.options.leaseTtlMs,
+        now
+      );
+    } catch (error) {
+      this.options.onError?.(normalizeError(error), {
+        connId: live.connId,
+        phase: 'renewConnectionRoute'
+      });
+    }
   }
 
   private getLiveByTransport(transport: GatewayTransportConnection): LiveInboundConnection | null {

@@ -5,6 +5,7 @@ import {
   GATEWAY_FORWARDED_HEADER,
   GATEWAY_TARGET_NODE_HEADER,
   GATEWAY_WS_PROTOCOL,
+  GatewayProtocolErrorCode,
   HmacGatewayConnectToken
 } from '@fastgpt-plugin/connection-gateway-protocol';
 import { serve } from '@hono/node-server';
@@ -252,5 +253,116 @@ describe('connection-gateway HTTP routes + cross-pod forwarding', () => {
     };
     await expect(consumeStream()).rejects.toMatchObject({ status: 404 });
     expect(await clusterState.getConnectionRoute('conn-stale-stream')).toBeNull();
+  });
+
+  it('emits structured NDJSON error chunks on mid-stream timeout and mid-stream WS disconnect', async () => {
+    const clusterState = new InMemoryClusterState();
+    const podA = await startGatewayInstance({ nodeId: 'pod-err-a', clusterState });
+    const podB = await startGatewayInstance({ nodeId: 'pod-err-b', clusterState });
+    cleanups.push(podA.close, podB.close);
+
+    const tokenSigner = new HmacGatewayConnectToken(JWT_SECRET);
+    const openAuthedWs = async (connId: string) => {
+      const ws = new WsClient(podA.wsUrl);
+      await new Promise<void>((resolve, reject) => {
+        ws.once('open', () => resolve());
+        ws.once('error', reject);
+      });
+      const now = Date.now();
+      const token = tokenSigner.sign({
+        connId,
+        namespace: 'plugin-debug',
+        issuedAt: now,
+        expiresAt: now + 60_000
+      });
+      const authed = new Promise<void>((resolve, reject) => {
+        const onMsg = (raw: Buffer) => {
+          const msg = JSON.parse(raw.toString('utf8')) as { type: string; message?: string };
+          if (msg.type === 'authed') {
+            ws.off('message', onMsg);
+            resolve();
+          } else if (msg.type === 'error') {
+            ws.off('message', onMsg);
+            reject(new Error(msg.message ?? 'auth failed'));
+          }
+        };
+        ws.on('message', onMsg);
+      });
+      ws.send(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'a1', token })
+      );
+      await authed;
+      return ws;
+    };
+
+    // 1. Mid-stream timeout (tested across Pod B -> Pod A peer forwarding)
+    const wsTimeout = await openAuthedWs('conn-stream-timeout');
+    wsTimeout.on('message', (raw: Buffer) => {
+      const msg = JSON.parse(raw.toString('utf8')) as { type: string; streamId?: string };
+      if (msg.type === 'stream.open' && msg.streamId) {
+        // Send one data chunk, then never send stream.end so timeout fires mid-stream
+        wsTimeout.send(
+          JSON.stringify({
+            protocol: GATEWAY_WS_PROTOCOL,
+            type: 'stream.data',
+            streamId: msg.streamId,
+            payload: { partial: true }
+          })
+        );
+      }
+    });
+
+    const clientB = new ConnectionGatewayClient({ baseUrl: podB.podAddr, authToken: AUTH_TOKEN });
+    const timeoutChunks = [];
+    for await (const chunk of clientB.stream('conn-stream-timeout', {
+      streamId: 's-timeout-1',
+      payload: { wait: true },
+      timeoutMs: 80
+    })) {
+      timeoutChunks.push(chunk);
+    }
+    expect(timeoutChunks).toEqual([
+      { type: 'data', streamId: 's-timeout-1', payload: { partial: true } },
+      expect.objectContaining({
+        type: 'error',
+        streamId: 's-timeout-1',
+        code: GatewayProtocolErrorCode.streamTimeout
+      })
+    ]);
+    wsTimeout.close();
+
+    // 2. Mid-stream WS disconnect
+    const wsDrop = await openAuthedWs('conn-stream-drop');
+    wsDrop.on('message', (raw: Buffer) => {
+      const msg = JSON.parse(raw.toString('utf8')) as { type: string; streamId?: string };
+      if (msg.type === 'stream.open' && msg.streamId) {
+        wsDrop.send(
+          JSON.stringify({
+            protocol: GATEWAY_WS_PROTOCOL,
+            type: 'stream.data',
+            streamId: msg.streamId,
+            payload: { step: 1 }
+          })
+        );
+        setTimeout(() => wsDrop.terminate(), 20);
+      }
+    });
+
+    const dropChunks = [];
+    for await (const chunk of clientB.stream('conn-stream-drop', {
+      streamId: 's-drop-1',
+      payload: { run: true },
+      timeoutMs: 5_000
+    })) {
+      dropChunks.push(chunk);
+    }
+    expect(dropChunks).toEqual([
+      { type: 'data', streamId: 's-drop-1', payload: { step: 1 } },
+      expect.objectContaining({
+        type: 'error',
+        streamId: 's-drop-1',
+        code: GatewayProtocolErrorCode.connectionClosed
+      })
+    ]);
   });
 });

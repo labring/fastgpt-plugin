@@ -349,4 +349,116 @@ describe('InboundPoolManager', () => {
     expect(pool.hasLocalConnection('conn-redis-fail')).toBe(false);
     expect(events.filter((e) => e.kind === 'inbound.disconnected')).toHaveLength(0);
   });
+
+  it('enforces per-connection maxFrameBytes on inbound text and binary frames', async () => {
+    const { pool, tokenVerifier, events } = makePool();
+    const fake = createFakeTransport('t-max-frame');
+    const now = Date.now();
+    const token = tokenVerifier.sign({
+      connId: 'conn-small-limit',
+      namespace: 'plugin-debug',
+      maxFrameBytes: 128,
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'r-small', token })
+      )
+    });
+    expect(pool.hasLocalConnection('conn-small-limit')).toBe(true);
+
+    // Oversized text frame (> 128 bytes) must be rejected with frameTooLarge and not delivered
+    const bigText = JSON.stringify({
+      protocol: GATEWAY_WS_PROTOCOL,
+      type: 'frame',
+      frameId: 'f-big',
+      payload: { blob: 'x'.repeat(256) }
+    });
+    await pool.handleRawMessage(fake.conn, { isBinary: false, data: Buffer.from(bigText) });
+    expect(fake.sent.at(-1)).toMatchObject({
+      type: 'error',
+      code: GatewayProtocolErrorCode.frameTooLarge
+    });
+
+    // Oversized binary frame (> 128 bytes) must also be rejected
+    await pool.handleRawMessage(fake.conn, { isBinary: true, data: Buffer.alloc(200, 1) });
+    expect(fake.sent.at(-1)).toMatchObject({
+      type: 'error',
+      code: GatewayProtocolErrorCode.frameTooLarge
+    });
+    expect(events.filter((e) => e.kind === 'inbound.frame')).toHaveLength(0);
+  });
+
+  it('delivers stream chunks even when Redis lease renewal fails and throttles per-frame Redis writes', async () => {
+    const { pool, tokenVerifier, clusterState } = makePool();
+    const fake = createFakeTransport('t-redis-hiccup');
+    const now = Date.now();
+    const token = tokenVerifier.sign({
+      connId: 'conn-stream-resilient',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'r-stream', token })
+      )
+    });
+
+    const renewSpy = vi
+      .spyOn(clusterState, 'renewConnectionRoute')
+      .mockRejectedValue(new Error('transient redis hiccup'));
+
+    const opened = await pool.openStream('conn-stream-resilient', {
+      streamId: 's-resilient',
+      payload: { hello: 1 }
+    });
+
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({
+          protocol: GATEWAY_WS_PROTOCOL,
+          type: 'stream.data',
+          streamId: 's-resilient',
+          payload: { chunk: 1 }
+        })
+      )
+    });
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({
+          protocol: GATEWAY_WS_PROTOCOL,
+          type: 'stream.end',
+          streamId: 's-resilient',
+          payload: { done: true }
+        })
+      )
+    });
+
+    const received: unknown[] = [];
+    for await (const chunk of opened.chunks) {
+      received.push(chunk);
+    }
+    expect(received).toEqual([
+      { type: 'data', streamId: 's-resilient', payload: { chunk: 1 } },
+      { type: 'end', streamId: 's-resilient', payload: { done: true } }
+    ]);
+    // Immediately after auth, stream.data/stream.end must be throttled and not hammer Redis per frame
+    expect(renewSpy).toHaveBeenCalledTimes(0);
+
+    // Explicit heartbeat still attempts renewal and responds even if Redis transiently rejects
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'heartbeat', ts: 1 }))
+    });
+    expect(renewSpy).toHaveBeenCalledTimes(1);
+    expect(fake.sent.at(-1)).toMatchObject({ type: 'heartbeat' });
+  });
 });

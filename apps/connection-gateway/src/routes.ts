@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import {
   GATEWAY_FORWARDED_HEADER,
   GATEWAY_TARGET_NODE_HEADER,
@@ -257,6 +259,12 @@ export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
           abortController.abort(requestSignal?.reason);
         });
 
+        const requestStreamId = body.streamId ?? randomUUID();
+        const streamRequest = {
+          ...body,
+          streamId: requestStreamId
+        };
+
         const streamOutcome = await (async () => {
           try {
             return await executeConnectionRoute(deps, connId, extractForwardHeaders(c), {
@@ -266,18 +274,18 @@ export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
               }),
               onLocal: async () => {
                 const opened = await deps.inboundPool!.openStream(connId, {
-                  ...body,
+                  ...streamRequest,
                   signal: abortController.signal
                 });
-                return { kind: 'stream' as const, chunks: opened.chunks };
+                return { kind: 'stream' as const, streamId: opened.streamId, chunks: opened.chunks };
               },
               onPeer: async (route) => {
                 const peerChunks = await deps.peerTransport.stream(
                   route,
-                  body,
+                  streamRequest,
                   abortController.signal
                 );
-                return { kind: 'stream' as const, chunks: peerChunks };
+                return { kind: 'stream' as const, streamId: requestStreamId, chunks: peerChunks };
               }
             });
           } catch (error) {
@@ -313,6 +321,18 @@ export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
                 }
                 enqueue(encoder.encode(`${JSON.stringify(chunk)}\n`));
               }
+            },
+            onError: (error, { enqueue }) => {
+              const normalized = normalizeError(error);
+              const errorChunk: GatewayStreamChunk = {
+                type: 'error',
+                streamId: streamOutcome.streamId,
+                code: isGatewayError(error)
+                  ? error.code
+                  : GatewayProtocolErrorCode.peerForwardFailed,
+                message: normalized.message
+              };
+              enqueue(encoder.encode(`${JSON.stringify(errorChunk)}\n`));
             },
             onCancel: () => {
               abortController.abort(requestSignal?.reason);

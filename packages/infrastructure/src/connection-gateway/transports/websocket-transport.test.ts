@@ -229,4 +229,61 @@ describe('WebSocketConnectionGatewayTransport (ws)', () => {
     expect(limiter.getActiveConnections()).toBe(1);
     ws.close();
   });
+
+  it('serializes incoming WebSocket messages per connection in strict arrival order', async () => {
+    const order: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const limiter = new ConnectionGatewayResourceLimiter({
+      maxConnections: 10,
+      maxInFlightPerConnection: 10,
+      maxFrameBytes: 64 * 1024,
+      slowConsumerBufferBytes: 64 * 1024
+    });
+
+    const transport = new WebSocketConnectionGatewayTransport({
+      path: '/gw',
+      maxFrameBytes: 64 * 1024,
+      slowConsumerBufferBytes: 64 * 1024,
+      limiter,
+      handlers: {
+        onMessage: async (_conn, raw) => {
+          const label = raw.data.toString('utf8');
+          order.push(`start:${label}`);
+          if (label === 'first') {
+            await firstGate;
+          }
+          order.push(`end:${label}`);
+        }
+      }
+    });
+
+    const srv = await startServer(transport);
+    cleanups.push(srv.close);
+
+    const ws = new WsClient(`ws://127.0.0.1:${srv.port}/gw`);
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve());
+      ws.once('error', reject);
+    });
+
+    ws.send('first');
+    ws.send('second');
+
+    await vi.waitFor(() => {
+      expect(order).toEqual(['start:first']);
+    });
+    // Second frame must not start while first is still processing
+    await new Promise((r) => setTimeout(r, 30));
+    expect(order).toEqual(['start:first']);
+
+    releaseFirst();
+    await vi.waitFor(() => {
+      expect(order).toEqual(['start:first', 'end:first', 'start:second', 'end:second']);
+    });
+    ws.close();
+  });
 });

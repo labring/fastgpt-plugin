@@ -371,6 +371,30 @@ describe.skipIf(!HAS_REAL_REDIS)(
       // Active c-2 deactivate cleans up cleanly
       expect(await store.deactivate({ connId: 'c-2' })).toBe(true);
       expect(await store.getActiveBySource(source)).toBeNull();
+
+      // Newer registerPending atomically invalidates prior pending for the same source
+      await store.registerPending({
+        connId: 'c-p1',
+        tmbId: 't1',
+        source,
+        keyId: 'k1',
+        ttlMs: 60_000
+      });
+      await store.registerPending({
+        connId: 'c-p2',
+        tmbId: 't1',
+        source,
+        keyId: 'k1',
+        ttlMs: 60_000
+      });
+      expect(await store.getPending('c-p1')).toBeNull();
+      expect(await store.activate({ connId: 'c-p1' })).toBeNull();
+      expect((await store.getPending('c-p2'))?.keyId).toBe('k1');
+
+      // clearBySource atomically invalidates unconsumed pending tokens as well
+      await store.clearBySource(source);
+      expect(await store.getPending('c-p2')).toBeNull();
+      expect(await store.activate({ connId: 'c-p2' })).toBeNull();
     });
 
     it('supports cross-pod stream abort, cross-pod DELETE eviction, and slow-consumer disconnect over real Redis', async () => {
@@ -585,6 +609,53 @@ describe.skipIf(!HAS_REAL_REDIS)(
       for (const id of endpointIds) {
         expect(sharedDriver.maxConcurrentByEndpoint.get(id)).toBe(1);
       }
+    });
+
+    it('auto-recovers outbound endpoint via periodic reconcile after hard crash lease expiry without broadcast', async () => {
+      const prefix = `gw:crash:${Date.now()}`;
+      const redisB = createGatewayRedisClient(redisUrl);
+      cleanups.push(async () => {
+        await redisB.quit().catch(() => {});
+      });
+
+      const storeB = new RedisOutboundEndpointStore(redisB, prefix);
+      const stateB = new RedisClusterState(redisB, { prefix });
+      const driver = new MockOutboundDriver();
+
+      // Seed endpoint and simulate a hard-crashed Pod A holding a short-lived Redis lease
+      // (no Pub/Sub broadcast, no graceful releaseLease, Pod A node heartbeat absent/expired).
+      await storeB.upsert('ep-hard-crash', {
+        namespace: 'im-feishu',
+        driver: 'mock',
+        enabled: true,
+        config: { bot: 'hard-crash' }
+      });
+      const acquired = await stateB.acquireLease('outbound:ep-hard-crash', 'pod-a-crashed', 300);
+      expect(acquired).toBe(true);
+
+      const podB = await startGatewayPod({
+        nodeId: 'redis-out-survivor',
+        clusterState: stateB,
+        outboundEndpointStore: storeB,
+        outboundDrivers: [driver],
+        leaseTtlMs: 3_000,
+        outboundReconcileIntervalMs: 80
+      });
+      cleanups.push(podB.close);
+
+      // Initially Pod B cannot acquire while crashed Pod A's lease has not yet expired
+      expect(podB.deps.outboundScheduler?.getOwnedEndpointIds()).toEqual([]);
+      expect(driver.getTotalActiveCount()).toBe(0);
+
+      // Without calling reconcile() or publishBroadcast(), Pod B's periodic reconcile takes over after lease TTL expires
+      await vi.waitFor(
+        () => {
+          expect(podB.deps.outboundScheduler?.getOwnedEndpointIds()).toEqual(['ep-hard-crash']);
+          expect(driver.getTotalActiveCount()).toBe(1);
+        },
+        { timeout: 3_000 }
+      );
+      expect(await stateB.getLeaseOwner('outbound:ep-hard-crash')).toBe('redis-out-survivor');
     });
   }
 );

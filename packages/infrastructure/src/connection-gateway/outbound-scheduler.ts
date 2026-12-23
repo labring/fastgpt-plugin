@@ -36,6 +36,7 @@ export class OutboundShardScheduler {
   private unsubscribeBroadcast: (() => Promise<void>) | null = null;
   private reconcilePromise: Promise<void> | null = null;
   private renewPromise: Promise<void> | null = null;
+  private lockTail: Promise<void> = Promise.resolve();
   private reconcilePending = false;
   private stopped = false;
 
@@ -84,10 +85,13 @@ export class OutboundShardScheduler {
     }
 
     let run: Promise<void> | null = null;
-    run = (async () => {
+    run = this.runExclusive(async () => {
       try {
         do {
           this.reconcilePending = false;
+          if (this.stopped) {
+            return;
+          }
           await this.runReconcilePass();
         } while (this.reconcilePending && !this.stopped);
       } catch (error) {
@@ -99,7 +103,7 @@ export class OutboundShardScheduler {
           this.reconcilePromise = null;
         }
       }
-    })();
+    });
 
     this.reconcilePromise = run;
     return run;
@@ -122,16 +126,13 @@ export class OutboundShardScheduler {
       await unsub().catch(() => {});
     }
 
-    // 等待在途对账与续租全部收尾，避免 stop 返回后仍有新租约被抢占或未释放。
-    await Promise.all([
-      this.reconcilePromise?.catch(() => {}),
-      this.renewPromise?.catch(() => {})
-    ]);
-
-    // 优雅退出：先断开外部连接，再释放租约，防止 peer 节点在旧连接未关时双连。
-    for (const endpointId of [...this.leasedVersions.keys()]) {
-      await this.releaseOwnedEndpoint(endpointId);
-    }
+    // 通过互斥队列等待在途对账与续租收尾后再统一释放，消除 stop 与建连/续租的并发窗口。
+    await this.runExclusive(async () => {
+      // 优雅退出：先断开外部连接，再释放租约，防止 peer 节点在旧连接未关时双连。
+      for (const endpointId of [...this.leasedVersions.keys()]) {
+        await this.releaseOwnedEndpoint(endpointId);
+      }
+    });
   }
 
   private async runReconcilePass(): Promise<void> {
@@ -181,7 +182,18 @@ export class OutboundShardScheduler {
         }
         if (currentVersion !== record.version) {
           this.leasedVersions.set(endpointId, record.version);
-          await this.options.onUpdate(record);
+          try {
+            await this.options.onUpdate(record);
+          } catch (error) {
+            this.options.onError?.(normalizeError(error), {
+              endpointId,
+              phase: 'onUpdate'
+            });
+            await this.releaseOwnedEndpoint(endpointId);
+          }
+          if (this.stopped) {
+            return;
+          }
         }
         continue;
       }
@@ -222,7 +234,8 @@ export class OutboundShardScheduler {
     }
 
     let run: Promise<void> | null = null;
-    run = (async () => {
+    // 与 reconcile 共享同一互斥锁，避免 onUpdate 重建连接期间被并发续租失败删表致无租约双活。
+    run = this.runExclusive(async () => {
       try {
         for (const endpointId of [...this.leasedVersions.keys()]) {
           if (this.stopped) {
@@ -245,10 +258,22 @@ export class OutboundShardScheduler {
           this.renewPromise = null;
         }
       }
-    })();
+    });
 
     this.renewPromise = run;
     await run;
+  }
+
+  private runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.lockTail;
+    let release!: () => void;
+    this.lockTail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    return prev.then(fn).finally(() => {
+      release();
+    });
   }
 
   private async releaseOwnedEndpoint(endpointId: string, releaseRedisLease = true): Promise<void> {

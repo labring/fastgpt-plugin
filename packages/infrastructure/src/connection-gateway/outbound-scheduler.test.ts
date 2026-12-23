@@ -180,4 +180,128 @@ describe('Rendezvous Hashing & OutboundShardScheduler', () => {
     expect(onAcquire).not.toHaveBeenCalled();
     expect(await clusterState.getLeaseOwner(makeOutboundLeaseKey('ep-race'))).toBeNull();
   });
+
+  it('serializes reconcile onUpdate and renewOwnedLeases to prevent split-brain orphan connections', async () => {
+    const clusterState = new InMemoryClusterState();
+    const store = new InMemoryOutboundEndpointStore();
+    await clusterState.upsertNodeHeartbeat(
+      {
+        nodeId: 'node-mutex',
+        podAddr: 'http://10.0.0.10:3010',
+        roles: ['outbound'],
+        startedAt: Date.now()
+      },
+      60_000
+    );
+    await store.upsert('ep-mutex', {
+      namespace: 'im-feishu',
+      driver: 'mock',
+      enabled: true,
+      config: { v: 1 }
+    });
+
+    let activeCount = 0;
+    let releaseUpdateGate!: () => void;
+    const updateGate = new Promise<void>((resolve) => {
+      releaseUpdateGate = resolve;
+    });
+
+    const scheduler = new OutboundShardScheduler({
+      nodeId: 'node-mutex',
+      clusterState,
+      endpointStore: store,
+      leaseTtlMs: 30_000,
+      reconcileIntervalMs: 60_000,
+      onAcquire: async () => {
+        activeCount += 1;
+      },
+      onUpdate: async () => {
+        activeCount -= 1;
+        await updateGate;
+        activeCount += 1;
+      },
+      onRelease: async () => {
+        activeCount = Math.max(0, activeCount - 1);
+      }
+    });
+
+    await scheduler.reconcile();
+    expect(activeCount).toBe(1);
+
+    // Bump version and start reconcile; mid-onUpdate, simulate lease lost + trigger renewOwnedLeases
+    await store.upsert('ep-mutex', {
+      namespace: 'im-feishu',
+      driver: 'mock',
+      enabled: true,
+      config: { v: 2 }
+    });
+
+    const reconcilePromise = scheduler.reconcile();
+    await vi.waitFor(() => {
+      expect(activeCount).toBe(0);
+    });
+
+    // Simulate external lease loss while onUpdate is awaiting, and kick off concurrent renew
+    await clusterState.releaseLease(makeOutboundLeaseKey('ep-mutex'), 'node-mutex');
+    const renewPromise = (scheduler as unknown as { renewOwnedLeases: () => Promise<void> }).renewOwnedLeases();
+
+    releaseUpdateGate();
+    await Promise.all([reconcilePromise, renewPromise]);
+
+    // Because renewOwnedLeases serialized behind reconcile, it saw the lost lease AFTER onUpdate finished
+    // and properly released the newly opened connection (zero unleased orphan connection!)
+    expect(scheduler.getOwnedEndpointIds()).toEqual([]);
+    expect(activeCount).toBe(0);
+    await scheduler.stop();
+  });
+
+  it('auto-recovers endpoint via periodic reconcile after lease expiry when broadcast is lost', async () => {
+    const clusterState = new InMemoryClusterState();
+    const store = new InMemoryOutboundEndpointStore();
+    await clusterState.upsertNodeHeartbeat(
+      {
+        nodeId: 'node-b',
+        podAddr: 'http://10.0.0.11:3010',
+        roles: ['outbound'],
+        startedAt: Date.now()
+      },
+      60_000
+    );
+    await store.upsert('ep-drift', {
+      namespace: 'im-feishu',
+      driver: 'mock',
+      enabled: true,
+      config: {}
+    });
+
+    // Simulate crashed node-a still holding a short-lived lease (no broadcast, no graceful release)
+    await clusterState.acquireLease(makeOutboundLeaseKey('ep-drift'), 'node-a-crashed', 120);
+
+    const onAcquire = vi.fn(async () => {});
+    const schedulerB = new OutboundShardScheduler({
+      nodeId: 'node-b',
+      clusterState,
+      endpointStore: store,
+      leaseTtlMs: 2_000,
+      reconcileIntervalMs: 50,
+      onAcquire,
+      onUpdate: vi.fn(async () => {}),
+      onRelease: vi.fn(async () => {})
+    });
+
+    await schedulerB.start();
+    // Initially blocked by node-a-crashed's unexpired lease
+    expect(onAcquire).not.toHaveBeenCalled();
+
+    // Wait for lease TTL (120ms) to expire and periodic reconcile (50ms) to take over automatically
+    await vi.waitFor(
+      () => {
+        expect(onAcquire).toHaveBeenCalledTimes(1);
+        expect(schedulerB.getOwnedEndpointIds()).toEqual(['ep-drift']);
+      },
+      { timeout: 2_000 }
+    );
+    expect(await clusterState.getLeaseOwner(makeOutboundLeaseKey('ep-drift'))).toBe('node-b');
+    await schedulerB.stop();
+  });
 });

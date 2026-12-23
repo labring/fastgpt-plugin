@@ -131,6 +131,8 @@ class WsGatewayConnection implements GatewayTransportConnection {
   readonly id = randomUUID();
   readonly remoteAddress?: string;
   private closed = false;
+  // 按连接串行化入向 WS 帧处理，避免并发热更新或异步重试导致帧乱序覆盖。
+  private messageQueue: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly options: {
@@ -149,8 +151,12 @@ class WsGatewayConnection implements GatewayTransportConnection {
 
     options.ws.on('message', (data: RawData, isBinary: boolean) => {
       const buffer = rawDataToBuffer(data);
-      void Promise.resolve(this.options.onMessage({ data: buffer, isBinary })).catch((error) => {
-        this.options.onError(normalizeError(error));
+      this.messageQueue = this.messageQueue.then(async () => {
+        try {
+          await this.options.onMessage({ data: buffer, isBinary });
+        } catch (error) {
+          this.options.onError(normalizeError(error));
+        }
       });
     });
 
