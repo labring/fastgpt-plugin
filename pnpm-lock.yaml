@@ -116,8 +116,8 @@ importers:
         specifier: ^3.4.2
         version: 3.4.2
       es-toolkit:
-        specifier: ^1.44.0
-        version: 1.47.0
+        specifier: ^1.53.1
+        version: 1.54.0
       ink:
         specifier: ^7.1.0
         version: 7.1.0(@types/react@19.2.17)(react@19.2.7)
@@ -175,10 +175,10 @@ importers:
         version: link:../../packages/shared
       '@hono/node-server':
         specifier: ^2.1.6
-        version: 2.1.11(hono@4.13.22)
+        version: 2.1.11(hono@4.13.26)
       hono:
-        specifier: ^4.13.16
-        version: 4.13.22
+        specifier: ^4.13.26
+        version: 4.13.26
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -224,7 +224,7 @@ importers:
         version: 0.9.1
       '@hono/node-server':
         specifier: ^2.1.6
-        version: 2.1.11(hono@4.13.22)
+        version: 2.1.11(hono@4.13.26)
       '@t3-oss/env-core':
         specifier: ^0.13.10
         version: 0.13.10(typescript@5.9.3)(zod@4.6.7)
@@ -232,14 +232,14 @@ importers:
         specifier: ^1.11.19
         version: 1.11.19
       es-toolkit:
-        specifier: ^1.44.0
-        version: 1.47.0
+        specifier: ^1.53.1
+        version: 1.54.0
       glob:
         specifier: ^14.0.6
         version: 14.0.6
       hono:
-        specifier: ^4.13.16
-        version: 4.13.22
+        specifier: ^4.13.26
+        version: 4.13.26
       openai:
         specifier: 'catalog:'
         version: 7.57.0(@aws-sdk/credential-provider-node@3.972.80)(@smithy/signature-v4@5.7.2)(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)
@@ -289,7 +289,7 @@ importers:
         version: 0.9.1
       '@scalar/hono-api-reference':
         specifier: ^0.11.14
-        version: 0.11.14(hono@4.13.22)
+        version: 0.11.14(hono@4.13.26)
       '@t3-oss/env-core':
         specifier: ^0.13.10
         version: 0.13.10(typescript@5.9.3)(zod@4.6.7)
@@ -297,11 +297,11 @@ importers:
         specifier: ^2.8.26
         version: 2.8.26
       es-toolkit:
-        specifier: ^1.44.0
-        version: 1.47.0
+        specifier: ^1.53.1
+        version: 1.54.0
       hono:
-        specifier: ^4.13.16
-        version: 4.13.22
+        specifier: ^4.13.26
+        version: 4.13.26
       ioredis:
         specifier: ^5.9.2
         version: 5.10.0
@@ -366,8 +366,8 @@ importers:
   packages/usecase:
     dependencies:
       es-toolkit:
-        specifier: ^1.44.0
-        version: 1.47.0
+        specifier: ^1.53.1
+        version: 1.54.0
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -2547,8 +2547,8 @@ packages:
     resolution: {integrity: sha512-j6vWzfrGVfyXxge+O0x5sh6cvxAog0a/4Rdd2K36zCMV5eJ+/+tOAngRO8cODMNWbVRdVlmGZQL2YS3yR8bIUA==}
     engines: {node: '>= 0.4'}
 
-  es-toolkit@1.47.0:
-    resolution: {integrity: sha512-n1GuoD0WEQZMBk5tttoZSqwgyLx01oqa5XsBmCHwPyNe1S9jPBEmtR2pSgp2kJuWE3ciFZ6yRHmY4pM4C3OOkw==}
+  es-toolkit@1.54.0:
+    resolution: {integrity: sha512-FJGi3boRWj37yPXkjLxSJnz0NZoDrBZbmWFz1EBu4bi57oeiOubUrucPwm4TEF4z5G4RIfD28utqMrXa/evTNQ==}
 
   esbuild@0.25.12:
     resolution: {integrity: sha512-bbPBYYrtZbkt6Os6FiTLCTFxvq4tt3JKall1vRwshA3fdVztsLAatFaZobhkBC8/BrPetoa0oksYoKXoG4ryJg==}
@@ -2800,8 +2800,8 @@ packages:
     resolution: {integrity: sha512-T2UbfbBEF32wiepXIsMlTW9+dDYC6wMh/t/vYA4tuOMKqWz/n3vr1NFSxQiyP+zk2mXsoMA/i/7qV6LKut1t1A==}
     engines: {node: '>= 0.4'}
 
-  hono@4.13.22:
-    resolution: {integrity: sha512-wncKd5/40Pj8grx0RZ2fgNIicFEmVFwIHT5UFLTnphR8I6AQWFf9c2JoM6ZJ9g8y4pMzg3sNlCVNe0m2Yclg0Q==}
+  hono@4.13.26:
+    resolution: {integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==}
     engines: {node: '>=16.9.0'}
 
   hookable@6.1.1:
@@ -4301,7 +4301,7 @@ snapshots:
   '@commitlint/ensure@21.0.1':
     dependencies:
       '@commitlint/types': 21.0.1
-      es-toolkit: 1.47.0
+      es-toolkit: 1.54.0
 
   '@commitlint/execute-rule@21.0.1': {}
 
@@ -4330,7 +4330,7 @@ snapshots:
       '@commitlint/types': 21.0.1
       cosmiconfig: 9.0.1(typescript@5.9.3)
       cosmiconfig-typescript-loader: 6.3.0(@types/node@25.5.0)(cosmiconfig@9.0.1(typescript@5.9.3))(typescript@5.9.3)
-      es-toolkit: 1.47.0
+      es-toolkit: 1.54.0
       is-plain-obj: 4.1.0
       picocolors: 1.1.1
     transitivePeerDependencies:
@@ -4359,7 +4359,7 @@ snapshots:
     dependencies:
       '@commitlint/config-validator': 21.0.1
       '@commitlint/types': 21.0.1
-      es-toolkit: 1.47.0
+      es-toolkit: 1.54.0
       global-directory: 5.0.0
       resolve-from: 5.0.0
 
@@ -4647,15 +4647,15 @@ snapshots:
       '@aws-sdk/s3-request-presigner': 3.1113.0
       ali-oss: 6.23.0
       cos-nodejs-sdk-v5: 3.0.0
-      es-toolkit: 1.47.0
+      es-toolkit: 1.54.0
       minio: 8.0.7
     transitivePeerDependencies:
       - proxy-agent
       - supports-color
 
-  '@hono/node-server@2.1.11(hono@4.13.22)':
+  '@hono/node-server@2.1.11(hono@4.13.26)':
     dependencies:
-      hono: 4.13.22
+      hono: 4.13.26
 
   '@humanfs/core@0.19.2':
     dependencies:
@@ -5303,10 +5303,10 @@ snapshots:
 
   '@scalar/helpers@0.10.0': {}
 
-  '@scalar/hono-api-reference@0.11.14(hono@4.13.22)':
+  '@scalar/hono-api-reference@0.11.14(hono@4.13.26)':
     dependencies:
       '@scalar/client-side-rendering': 0.3.7
-      hono: 4.13.22
+      hono: 4.13.26
 
   '@scalar/schemas@0.8.1':
     dependencies:
@@ -6001,7 +6001,7 @@ snapshots:
       has-tostringtag: 1.0.2
       hasown: 2.0.4
 
-  es-toolkit@1.47.0: {}
+  es-toolkit@1.54.0: {}
 
   esbuild@0.25.12:
     optionalDependencies:
@@ -6312,7 +6312,7 @@ snapshots:
     dependencies:
       function-bind: 1.1.2
 
-  hono@4.13.22: {}
+  hono@4.13.26: {}
 
   hookable@6.1.1: {}
 
@@ -6370,7 +6370,7 @@ snapshots:
       cli-cursor: 4.0.0
       cli-truncate: 6.0.1
       code-excerpt: 4.0.0
-      es-toolkit: 1.47.0
+      es-toolkit: 1.54.0
       indent-string: 5.0.0
       is-in-ci: 2.0.0
       patch-console: 2.0.0
