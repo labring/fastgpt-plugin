@@ -4,7 +4,7 @@ import type {
   ExternalDatasetValidateRunInputType
 } from '@domain/value-objects/external-dataset.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import { toUsecaseErrorLog } from '@usecase/log-error';
+import { logUsecaseError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 export type ExternalDatasetValidateUCDeps = {
@@ -28,7 +28,7 @@ export const makeExternalDatasetValidateUC =
     logger.debug('ExternalDataset Validate', { input: logInput });
     const [result, error] = await externalDatasetManager.validate(input, options);
     if (error) {
-      logger.error('ExternalDataset Validate Error', toUsecaseErrorLog(error, { input: logInput }));
+      logUsecaseError(logger, 'ExternalDataset Validate Error', error, { input: logInput });
       return failureResult(error);
     }
 

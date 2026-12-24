@@ -4,7 +4,7 @@ import type {
   ExternalDatasetManagerPort
 } from '@domain/ports/plugin/external-dataset.port';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import { toUsecaseErrorLog } from '@usecase/log-error';
+import { logUsecaseError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 export type ExternalDatasetDetailUCDeps = {
@@ -18,7 +18,7 @@ export const makeExternalDatasetDetailUC =
     logger.debug('ExternalDataset Detail', { input });
     const [result, error] = await externalDatasetManager.detail(input);
     if (error) {
-      logger.error('ExternalDataset Detail Error', toUsecaseErrorLog(error, { input }));
+      logUsecaseError(logger, 'ExternalDataset Detail Error', error, { input });
       return failureResult(error);
     }
     return successResult(result);

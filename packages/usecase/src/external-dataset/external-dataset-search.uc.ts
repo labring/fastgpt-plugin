@@ -4,7 +4,7 @@ import type {
   ExternalDatasetSearchRunInputType
 } from '@domain/value-objects/external-dataset.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import { toUsecaseErrorLog } from '@usecase/log-error';
+import { logUsecaseError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 export type ExternalDatasetSearchUCDeps = {
@@ -22,7 +22,7 @@ export const makeExternalDatasetSearchUC =
     logger.debug('ExternalDataset Search', { input: logInput });
     const [result, error] = await externalDatasetManager.search(input, options);
     if (error) {
-      logger.error('ExternalDataset Search Error', toUsecaseErrorLog(error, { input: logInput }));
+      logUsecaseError(logger, 'ExternalDataset Search Error', error, { input: logInput });
       return failureResult(error);
     }
 

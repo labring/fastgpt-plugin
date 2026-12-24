@@ -7,8 +7,10 @@ import {
   isPluginEventSupported,
   PluginTypeEventNames
 } from '@domain/ports/plugin/plugin-runtime-manager.port';
+import { createError } from '@domain/value-objects/error.vo';
 import { failureResult, successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
+import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { externalDatasetPluginCodec } from './codec/external-dataset.codec';
 import { ExternalDatasetManager } from './external-dataset.impl';
@@ -210,18 +212,41 @@ describe('ExternalDatasetManager', () => {
     );
   });
 
-  it('returns error when plugin is not found', async () => {
+  it('preserves 4xx not-found vs 5xx unexpected errors in lookup and detail', async () => {
     const plugin = makeExternalDatasetPlugin();
     const { manager, pluginRepo } = createManager(plugin, {});
-    pluginRepo.getPluginByUserPluginId.mockResolvedValueOnce(
-      failureResult(new Error('not found'))
-    );
 
-    const [, err] = await manager.search({
+    pluginRepo.getPluginByUserPluginId.mockResolvedValueOnce(
+      failureResult(createError(ErrorCode.notFound, { message: 'missing' }))
+    );
+    const [, notFoundErr] = await manager.search({
       pluginId: 'missing',
       input: { query: 'test' },
       systemVar
     });
-    expect(err).not.toBeNull();
+    expect(notFoundErr?.code).toBe(ErrorCode.pluginRuntimePluginNotFound);
+
+    pluginRepo.getPluginByUserPluginId.mockResolvedValueOnce(
+      failureResult(createError(ErrorCode.operationFailed, { message: 'db timeout' }))
+    );
+    const [, serverErr] = await manager.search({
+      pluginId: 'dify-dataset',
+      input: { query: 'test' },
+      systemVar
+    });
+    expect(serverErr?.code).toBe(ErrorCode.operationFailed);
+
+    pluginRepo.getPluginByUserPluginId.mockResolvedValueOnce(
+      failureResult(createError(ErrorCode.notFound, { message: 'missing' }))
+    );
+    const [, detailNotFoundErr] = await manager.detail({ pluginId: 'missing' });
+    expect(detailNotFoundErr?.code).toBe(ErrorCode.notFound);
+
+    pluginRepo.getPluginByUserPluginId.mockResolvedValueOnce(
+      failureResult(createError(ErrorCode.operationFailed, { message: 'db down' }))
+    );
+    const [, detailServerErr] = await manager.detail({ pluginId: 'dify-dataset' });
+    expect(detailServerErr?.code).not.toBe(ErrorCode.notFound);
+    expect(detailServerErr?.code).not.toBe(ErrorCode.pluginRuntimePluginNotFound);
   });
 });

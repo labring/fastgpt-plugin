@@ -37,6 +37,7 @@ import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { consumePluginResult } from './utils/consume-plugin-result';
 import { createPluginInvokeOptions, toPluginInvokeError } from './utils/plugin-invoke';
+import { wrapPluginDetailError, wrapPluginLookupError } from './utils/plugin-lookup-error';
 import { Semver } from './utils/semver';
 
 export type ExternalDatasetManagerDeps = {
@@ -100,21 +101,11 @@ export class ExternalDatasetManager implements ExternalDatasetManagerPort {
     });
 
     if (pluginErr) {
-      return failureResult(
-        createError(ErrorCode.pluginRuntimePluginNotFound, {
-          message: 'Failed to get external dataset plugin by plugin id',
-          reason: {
-            en: 'Failed to get external dataset plugin by plugin id',
-            'zh-CN': '获取第三方知识库插件失败'
-          },
-          cause: pluginErr.error,
-          data: {
-            pluginId,
-            source,
-            ...(version ? { version } : {})
-          }
-        })
-      );
+      return wrapPluginLookupError(pluginErr, {
+        pluginId,
+        source,
+        ...(version ? { version } : {})
+      });
     }
 
     if (plugin.type !== 'externalDataset') {
@@ -197,13 +188,10 @@ export class ExternalDatasetManager implements ExternalDatasetManagerPort {
         }
       }
 
-      return failureResult(
-        {
-          en: 'Failed to get external dataset plugin detail',
-          'zh-CN': '获取第三方知识库插件详情失败'
-        },
-        detailErr
-      );
+      return wrapPluginDetailError(detailErr, {
+        en: 'Failed to get external dataset plugin detail',
+        'zh-CN': '获取第三方知识库插件详情失败'
+      });
     }
 
     if (plugin.type !== 'externalDataset') {

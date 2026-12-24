@@ -1,7 +1,7 @@
 import z from 'zod';
 
 import { PluginSourceSchema } from './plugin.vo';
-import { SystemVarSchema } from './system-var.vo';
+import { PluginRuntimeSystemVarSchema, SystemVarSchema } from './system-var.vo';
 
 /**
  * 第三方只读知识库（externalDataset）标准检索与管理契约。
@@ -148,14 +148,14 @@ export const ExternalDatasetSearchPayloadSchema = z.object({
   input: ExternalDatasetSearchInputSchema,
   remoteDatasetId: z.string().optional(),
   secrets: z.record(z.string(), z.unknown()).optional(),
-  systemVar: SystemVarSchema
+  systemVar: PluginRuntimeSystemVarSchema
 });
 export type ExternalDatasetSearchPayloadType = z.infer<typeof ExternalDatasetSearchPayloadSchema>;
 
 export const ExternalDatasetValidatePayloadSchema = z.object({
   remoteDatasetId: z.string().optional(),
   secrets: z.record(z.string(), z.unknown()).optional(),
-  systemVar: SystemVarSchema
+  systemVar: PluginRuntimeSystemVarSchema
 });
 export type ExternalDatasetValidatePayloadType = z.infer<
   typeof ExternalDatasetValidatePayloadSchema
@@ -164,7 +164,7 @@ export type ExternalDatasetValidatePayloadType = z.infer<
 export const ExternalDatasetListDatasetsPayloadSchema = z.object({
   input: ExternalDatasetListDatasetsInputSchema.optional(),
   secrets: z.record(z.string(), z.unknown()).optional(),
-  systemVar: SystemVarSchema
+  systemVar: PluginRuntimeSystemVarSchema
 });
 export type ExternalDatasetListDatasetsPayloadType = z.infer<
   typeof ExternalDatasetListDatasetsPayloadSchema
@@ -174,7 +174,7 @@ export const ExternalDatasetGetDocumentPayloadSchema = z.object({
   input: ExternalDatasetGetDocumentInputSchema,
   remoteDatasetId: z.string().optional(),
   secrets: z.record(z.string(), z.unknown()).optional(),
-  systemVar: SystemVarSchema
+  systemVar: PluginRuntimeSystemVarSchema
 });
 export type ExternalDatasetGetDocumentPayloadType = z.infer<
   typeof ExternalDatasetGetDocumentPayloadSchema
