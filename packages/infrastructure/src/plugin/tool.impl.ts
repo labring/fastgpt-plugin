@@ -18,7 +18,11 @@ import type { SystemVarType } from '@domain/value-objects/system-var.vo';
 import type { ToolRunInputType } from '@domain/value-objects/tool.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 
-import { createPluginInvokeOptions, toPluginInvokeError } from './utils/plugin-invoke';
+import {
+  createPluginInvokeOptions,
+  createPluginRuntimeIncompatibleError,
+  toPluginInvokeError
+} from './utils/plugin-invoke';
 import { wrapPluginDetailError, wrapPluginLookupError } from './utils/plugin-lookup-error';
 import { Semver } from './utils/semver';
 
@@ -28,6 +32,7 @@ export type ToolManagerDeps = {
   pluginRepo: PluginRepoPort;
   pluginRuntimeManager: PluginRuntimeManagerPort;
   fastgptBaseUrl: string;
+  getServerVersion?: () => string;
 };
 
 export type PluginToolRunPayloadType = {
@@ -240,6 +245,16 @@ export class ToolManager implements ToolManagerPort {
     }
 
     const plugin = res;
+    const normalizedSource = source ?? 'system';
+
+    const incompatibleError = createPluginRuntimeIncompatibleError({
+      plugin,
+      source: normalizedSource,
+      getServerVersion: this.deps.getServerVersion
+    });
+    if (incompatibleError) {
+      return failureResult(incompatibleError);
+    }
 
     const payload = {
       input,

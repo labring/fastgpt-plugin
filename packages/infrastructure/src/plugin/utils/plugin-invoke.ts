@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import type { PluginRuntimeInvokeOptions } from '@domain/ports/plugin/plugin-runtime-manager.port';
 import { createError, getErrorDefinition, type RegisteredError } from '@domain/value-objects/error.vo';
 import type { PluginSourceType } from '@domain/value-objects/plugin.vo';
+import type { PluginEnginesType } from '@domain/value-objects/plugin/plugin-engines.vo';
+import { isPluginServerVersionCompatible } from '@domain/value-objects/plugin/plugin-engines.vo';
 import {
   isPluginDebugSource,
   parsePluginDebugSessionSource
@@ -114,6 +116,49 @@ export function toPluginInvokeError(
     },
     cause: error,
     data: context
+  });
+}
+
+/**
+ * 执行插件前检查 engines.pluginServer 与当前服务版本的兼容性：
+ * 降级服务后启动阶段会跳过不兼容插件的运行时注册，此处在 invoke 前显式返回可读版本错误，
+ * 避免上游收到笼统的 plugin_not_found。
+ */
+export function createPluginRuntimeIncompatibleError({
+  plugin,
+  source,
+  getServerVersion
+}: {
+  plugin: { pluginId: string; version: string; engines?: PluginEnginesType };
+  source: PluginSourceType;
+  getServerVersion?: () => string;
+}): RegisteredError | undefined {
+  const requiredRange = plugin.engines?.pluginServer?.trim();
+  if (!requiredRange || !getServerVersion) {
+    return undefined;
+  }
+
+  const serverVersion = getServerVersion();
+  if (isPluginServerVersionCompatible({ serverVersion, range: requiredRange })) {
+    return undefined;
+  }
+
+  const displayVersion = serverVersion || 'unknown';
+  const reason = {
+    en: `Plugin ${plugin.pluginId}@${plugin.version} requires fastgpt-plugin server ${requiredRange}, current version is ${displayVersion}`,
+    'zh-CN': `插件 ${plugin.pluginId}@${plugin.version} 需要 fastgpt-plugin 服务版本 ${requiredRange}，当前版本为 ${displayVersion}`
+  };
+
+  return createError(ErrorCode.operationFailed, {
+    message: reason.en,
+    reason,
+    data: {
+      pluginId: plugin.pluginId,
+      source,
+      version: plugin.version,
+      requiredPluginServer: requiredRange,
+      serverVersion: displayVersion
+    }
   });
 }
 
