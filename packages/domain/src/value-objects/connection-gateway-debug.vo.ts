@@ -14,7 +14,8 @@ export const ConnectionGatewayPluginDebugRequestPayloadSchema = z.object({
   eventName: PluginInvokeEventnameSchema,
   payload: z.object({
     pluginId: z.string().min(1).optional(),
-    input: z.record(z.string(), z.unknown()),
+    input: z.record(z.string(), z.unknown()).optional(),
+    remoteDatasetId: z.string().optional(),
     secrets: z.record(z.string(), z.unknown()).optional(),
     systemVar: SystemVarSchema,
     source: z.string().optional(),

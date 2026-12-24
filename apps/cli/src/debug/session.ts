@@ -41,7 +41,10 @@ type PackablePluginExport = {
   getPluginType(): PluginTypeType;
   getUserToolManifest(): Record<string, unknown>;
   getUserModerationManifest(): Record<string, unknown>;
+  getUserExternalDatasetManifest?(): Record<string, unknown>;
   getSecretSchema(): z.ZodType<any>;
+  getInputSchema?(): z.ZodType<any>;
+  getSupportedEvents?(): string[];
   getToolHandler(childId?: string): PackableToolHandler | undefined;
   getChildManifests(): PackableToolChild[];
 };
@@ -79,7 +82,10 @@ export type DebugPluginSnapshot = {
   tags?: string[];
   permissions?: string[];
   secretSchema: Record<string, unknown>;
-  /** moderation 插件的 provider / docUrl */
+  /** externalDataset 插件的检索参数能力 Schema 与事件列表 */
+  inputSchema?: Record<string, unknown>;
+  supportedEvents?: string[];
+  /** moderation / externalDataset 插件的 provider / docUrl */
   meta?: Record<string, unknown>;
   isToolSet: boolean;
   tools: DebugToolSnapshot[];
@@ -159,6 +165,7 @@ export async function runDebugPlugin({
   toolId,
   eventName,
   input,
+  remoteDatasetId,
   secrets,
   systemVar,
   requestId,
@@ -170,7 +177,8 @@ export async function runDebugPlugin({
   snapshot: DebugPluginSnapshot;
   toolId?: string;
   eventName?: PluginInvokeEventNameType;
-  input: Record<string, unknown>;
+  input?: Record<string, unknown>;
+  remoteDatasetId?: string;
   secrets?: Record<string, unknown>;
   systemVar?: Partial<SystemVarType>;
   requestId?: string;
@@ -234,7 +242,8 @@ export async function runDebugPlugin({
   try {
     const response = await runtime.invokePlugin<
       {
-        input: Record<string, unknown>;
+        input?: Record<string, unknown>;
+        remoteDatasetId?: string;
         systemVar: SystemVarType;
         childId?: string;
         secrets?: Record<string, unknown>;
@@ -245,7 +254,8 @@ export async function runDebugPlugin({
     >(
       resolvedEventName,
       {
-        input,
+        ...(input !== undefined ? { input } : {}),
+        ...(remoteDatasetId !== undefined ? { remoteDatasetId } : {}),
         systemVar: mergedSystemVar,
         ...(snapshot.isToolSet && targetTool ? { childId: targetTool.id } : {}),
         ...(secrets ? { secrets } : {})
@@ -339,9 +349,54 @@ function createDebugSnapshot(
     indexPath: string;
   }
 ): DebugPluginSnapshot {
-  return plugin.getPluginType() === 'moderation'
-    ? buildModerationSnapshot(plugin, location)
-    : buildToolSnapshot(plugin, location);
+  const pluginType = plugin.getPluginType();
+  if (pluginType === 'moderation') {
+    return buildModerationSnapshot(plugin, location);
+  }
+  if (pluginType === 'externalDataset') {
+    return buildExternalDatasetSnapshot(plugin, location);
+  }
+  return buildToolSnapshot(plugin, location);
+}
+
+function buildExternalDatasetSnapshot(
+  plugin: PackablePluginExport,
+  location: {
+    entryDir: string;
+    indexPath: string;
+  }
+): DebugPluginSnapshot {
+  if (typeof plugin.getUserExternalDatasetManifest !== 'function') {
+    throw new Error('externalDataset 插件缺少 getUserExternalDatasetManifest()');
+  }
+  const userManifest = plugin.getUserExternalDatasetManifest();
+  const meta =
+    userManifest.meta && typeof userManifest.meta === 'object' && !Array.isArray(userManifest.meta)
+      ? ensurePlainObject(userManifest.meta)
+      : undefined;
+
+  return {
+    entryDir: location.entryDir,
+    indexPath: location.indexPath,
+    type: 'externalDataset',
+    pluginId: getRequiredString(userManifest.pluginId, '缺少 pluginId'),
+    version: getRequiredString(userManifest.version, '缺少 version'),
+    name: pickLocalizedText(userManifest.name),
+    description: pickLocalizedText(userManifest.description),
+    author: getOptionalString(userManifest.author),
+    tags: toStringArray(userManifest.tags),
+    permissions: toStringArray(userManifest.permission),
+    secretSchema: ensurePlainObject(z.toJSONSchema(plugin.getSecretSchema())),
+    inputSchema:
+      typeof plugin.getInputSchema === 'function'
+        ? ensurePlainObject(z.toJSONSchema(plugin.getInputSchema()))
+        : undefined,
+    supportedEvents:
+      typeof plugin.getSupportedEvents === 'function' ? plugin.getSupportedEvents() : ['search'],
+    ...(meta ? { meta } : {}),
+    isToolSet: false,
+    tools: []
+  };
 }
 
 function buildModerationSnapshot(
