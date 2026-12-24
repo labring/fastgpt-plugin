@@ -4,7 +4,7 @@ import type {
   ExternalDatasetListDatasetsRunInputType
 } from '@domain/value-objects/external-dataset.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import { toUsecaseErrorLog } from '@usecase/log-error';
+import { logUsecaseError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
 export type ExternalDatasetListDatasetsUCDeps = {
@@ -30,10 +30,7 @@ export const makeExternalDatasetListDatasetsUC =
     logger.debug('ExternalDataset ListDatasets', { input: logInput });
     const [result, error] = await externalDatasetManager.listDatasets(input, options);
     if (error) {
-      logger.error(
-        'ExternalDataset ListDatasets Error',
-        toUsecaseErrorLog(error, { input: logInput })
-      );
+      logUsecaseError(logger, 'ExternalDataset ListDatasets Error', error, { input: logInput });
       return failureResult(error);
     }
 
