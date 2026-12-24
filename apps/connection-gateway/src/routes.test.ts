@@ -1,455 +1,368 @@
-import { describe, expect, it, vi } from 'vitest';
+import http from 'node:http';
 
+import {
+  ConnectionGatewayClient,
+  GATEWAY_FORWARDED_HEADER,
+  GATEWAY_TARGET_NODE_HEADER,
+  GATEWAY_WS_PROTOCOL,
+  GatewayProtocolErrorCode,
+  HmacGatewayConnectToken
+} from '@fastgpt-plugin/connection-gateway-protocol';
+import { serve } from '@hono/node-server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WebSocket as WsClient } from 'ws';
+
+import { InMemoryClusterState } from '@infrastructure/connection-gateway/memory-cluster-state';
+import { UplinkSinkRegistry } from '@infrastructure/connection-gateway/uplink-sink.registry';
+
+import { makeConnectionGatewayDeps } from './deps';
 import { createConnectionGatewayApp } from './routes';
 
-describe('connection gateway routes', () => {
-  it('delete session should disconnect live connection before returning success', async () => {
-    const deleteSession = vi.fn(async () => undefined);
-    const disconnectSession = vi.fn(() => true);
-    const app = createConnectionGatewayApp({
-      nodeId: 'node-a',
-      service: {
-        deleteSession
-      } as never,
-      isSessionConnected: vi.fn(() => false),
-      disconnectSession
-    });
+const AUTH_TOKEN = 'test-gateway-auth-token-32-chars-min';
+const JWT_SECRET = 'test-gateway-jwt-secret-32-chars-min';
 
-    const response = await app.request('/internal/sessions/session-live', {
-      method: 'DELETE',
-      headers: {
-        Authorization: 'Bearer token'
-      }
-    });
+async function startGatewayInstance(options: {
+  nodeId: string;
+  clusterState: InMemoryClusterState;
+  uplinkSinks?: UplinkSinkRegistry;
+}) {
+  const httpServerPlaceholder = http.createServer();
+  await new Promise<void>((resolve) => httpServerPlaceholder.listen(0, '127.0.0.1', resolve));
+  const httpAddr = httpServerPlaceholder.address();
+  if (!httpAddr || typeof httpAddr === 'string') {
+    throw new Error('Failed to bind ephemeral port');
+  }
+  const httpPort = httpAddr.port;
+  await new Promise<void>((resolve) => httpServerPlaceholder.close(() => resolve()));
 
-    expect(response.status).toBe(200);
-    expect(disconnectSession).toHaveBeenCalledWith(
-      'session-live',
-      expect.objectContaining({
-        message: 'Gateway session revoked'
-      })
-    );
-    expect(deleteSession).toHaveBeenCalledWith('session-live');
+  const podAddr = `http://127.0.0.1:${httpPort}`;
+  const deps = makeConnectionGatewayDeps({
+    nodeId: options.nodeId,
+    podAddr,
+    roles: ['inbound'],
+    authToken: AUTH_TOKEN,
+    jwtSecret: JWT_SECRET,
+    clusterState: options.clusterState,
+    uplinkSinks: options.uplinkSinks ?? new UplinkSinkRegistry(),
+    wsPath: '/connection-gateway/v1'
   });
 
-  it('delete session should fall back to deleting registry state when no live connection exists', async () => {
-    const deleteSession = vi.fn(async () => undefined);
-    const disconnectSession = vi.fn(() => false);
-    const app = createConnectionGatewayApp({
-      nodeId: 'node-a',
-      service: {
-        deleteSession
-      } as never,
-      isSessionConnected: vi.fn(() => false),
-      disconnectSession
+  const app = createConnectionGatewayApp(deps);
+  const httpServer = await new Promise<ReturnType<typeof serve>>((resolve) => {
+    const server = serve({ fetch: app.fetch, port: httpPort, hostname: '127.0.0.1' }, () => {
+      resolve(server);
     });
-
-    const response = await app.request('/internal/sessions/session-offline', {
-      method: 'DELETE',
-      headers: {
-        Authorization: 'Bearer token'
-      }
-    });
-
-    expect(response.status).toBe(200);
-    expect(disconnectSession).toHaveBeenCalledWith(
-      'session-offline',
-      expect.objectContaining({
-        message: 'Gateway session revoked'
-      })
-    );
-    expect(deleteSession).toHaveBeenCalledWith('session-offline');
+  });
+  const wsServer = http.createServer((_req, res) => {
+    res.statusCode = 404;
+    res.end();
+  });
+  wsServer.on('upgrade', (req, socket, head) => {
+    deps.websocketTransport?.handleUpgrade(req, socket, head);
   });
 
-  it('marks local-owner status offline when the websocket binding is gone', async () => {
-    const app = createConnectionGatewayApp({
-      nodeId: 'node-a',
-      service: {
-        getLatestStatusBySource: vi.fn(async () => ({
-          session: {
-            id: 'session-stale',
-            consumerType: 'plugin-debug',
-            subject: 'tmb-1',
-            sessionScope: {
-              userId: 'tmb-1',
-              source: 'debug:tmbId:tmb-1'
-            },
-            transport: 'websocket',
-            capabilities: ['gateway.bind', 'invoke'],
-            generation: 0,
-            ownerNodeId: 'node-a',
-            status: 'connected',
-            connectedAt: Date.now(),
-            lastSeenAt: Date.now(),
-            expiresAt: Date.now() + 15_000,
-            metadata: {
-              pluginDebug: {
-                targets: [
-                  {
-                    pluginId: 'dailyHot'
-                  }
-                ]
-              }
-            }
-          },
-          ownerAlive: true,
-          mailboxLag: 0,
-          logs: []
-        }))
-      } as never,
-      isSessionConnected: vi.fn(() => false),
-      disconnectSession: vi.fn(() => false)
+  await new Promise<void>((resolve) => wsServer.listen(0, '127.0.0.1', resolve));
+  const wsAddr = wsServer.address();
+  if (!wsAddr || typeof wsAddr === 'string') {
+    throw new Error('Failed to bind ws port');
+  }
+  await deps.startClusterHeartbeat();
+
+  return {
+    deps,
+    podAddr,
+    wsUrl: `ws://127.0.0.1:${wsAddr.port}/connection-gateway/v1`,
+    close: async () => {
+      await deps.stop();
+      await new Promise<void>((resolve) => wsServer.close(() => resolve()));
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  };
+}
+
+describe('connection-gateway HTTP routes + cross-pod forwarding', () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()?.();
+    }
+  });
+
+  it('forwards status, send, stream, abort cancel, and close across pods via podAddr', async () => {
+    const clusterState = new InMemoryClusterState();
+    const podA = await startGatewayInstance({ nodeId: 'pod-a', clusterState });
+    const podB = await startGatewayInstance({ nodeId: 'pod-b', clusterState });
+    cleanups.push(podA.close, podB.close);
+
+    const tokenSigner = new HmacGatewayConnectToken(JWT_SECRET);
+    const now = Date.now();
+    const token = tokenSigner.sign({
+      connId: 'conn-cross-pod',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
     });
 
-    const response = await app.request(
-      '/internal/sessions/by-source/debug%3AtmbId%3Atmb-1/status',
+    // Client connects to Pod A
+    const ws = new WsClient(podA.wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve());
+      ws.once('error', reject);
+    });
+
+    const receivedFrames: unknown[] = [];
+    const authed = new Promise<void>((resolve, reject) => {
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString('utf8'));
+        if (msg.type === 'authed') {
+          resolve();
+        } else if (msg.type === 'error') {
+          reject(new Error(msg.message));
+        } else if (msg.type === 'frame') {
+          receivedFrames.push(msg.payload);
+        } else if (msg.type === 'stream.open') {
+          ws.send(
+            JSON.stringify({
+              protocol: GATEWAY_WS_PROTOCOL,
+              type: 'stream.data',
+              streamId: msg.streamId,
+              payload: { echo: msg.payload, step: 1 }
+            })
+          );
+          ws.send(
+            JSON.stringify({
+              protocol: GATEWAY_WS_PROTOCOL,
+              type: 'stream.end',
+              streamId: msg.streamId
+            })
+          );
+        }
+      });
+    });
+
+    ws.send(
+      JSON.stringify({
+        protocol: GATEWAY_WS_PROTOCOL,
+        type: 'auth',
+        requestId: 'auth-1',
+        token
+      })
+    );
+    await authed;
+
+    // Business client hits Pod B (non-owner)
+    const clientViaPodB = new ConnectionGatewayClient({
+      baseUrl: podB.podAddr,
+      authToken: AUTH_TOKEN
+    });
+
+    const status = await clientViaPodB.getConnection('conn-cross-pod');
+    expect(status?.nodeId).toBe('pod-a');
+    expect(status?.connected).toBe(true);
+
+    await clientViaPodB.send('conn-cross-pod', { payload: { hello: 'via-pod-b' } });
+    await vi.waitFor(() => {
+      expect(receivedFrames).toEqual([{ hello: 'via-pod-b' }]);
+    });
+
+    const chunks = [];
+    for await (const chunk of clientViaPodB.stream('conn-cross-pod', {
+      streamId: 'stream-cross-1',
+      payload: { task: 'ping' }
+    })) {
+      chunks.push(chunk);
+    }
+    expect(chunks).toEqual([
+      { type: 'data', streamId: 'stream-cross-1', payload: { echo: { task: 'ping' }, step: 1 } },
+      { type: 'end', streamId: 'stream-cross-1' }
+    ]);
+
+    // Target-node mismatch guard prevents stale-IP misrouting
+    const mismatchRes = await fetch(`${podA.podAddr}/internal/connections/conn-cross-pod`, {
+      headers: {
+        Authorization: `Bearer ${AUTH_TOKEN}`,
+        [GATEWAY_FORWARDED_HEADER]: '1',
+        [GATEWAY_TARGET_NODE_HEADER]: 'wrong-node'
+      }
+    });
+    expect(mismatchRes.status).toBe(404);
+
+    // Cross-pod close via Pod B closes the actual WebSocket on Pod A
+    const wsClosed = new Promise<void>((resolve) => {
+      ws.once('close', () => resolve());
+    });
+    const closeResult = await clientViaPodB.close('conn-cross-pod', 'replaced');
+    expect(closeResult).toEqual({ closed: true });
+    await wsClosed;
+
+    expect(podB.deps.metrics.snapshot().forwardedRequests).toBeGreaterThanOrEqual(4);
+  });
+
+  it('cleans up stale cluster routes when send or stream peer forwarding receives 404', async () => {
+    const clusterState = new InMemoryClusterState();
+    const podA = await startGatewayInstance({ nodeId: 'pod-stale-a', clusterState });
+    const podB = await startGatewayInstance({ nodeId: 'pod-stale-b', clusterState });
+    cleanups.push(podA.close, podB.close);
+
+    const now = Date.now();
+    // Inject a stale route pointing to pod-stale-a (which has no local WS for it)
+    await clusterState.setConnectionRoute(
       {
-        headers: {
-          Authorization: 'Bearer token'
-        }
-      }
-    );
-    const payload = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(payload).toMatchObject({
-      data: {
-        session: {
-          id: 'session-stale',
-          status: 'connected'
-        },
-        ownerAlive: false
-      }
-    });
-  });
-
-  it('keeps remote-owner status lease based so multi-node routing stays valid', async () => {
-    const app = createConnectionGatewayApp({
-      nodeId: 'node-b',
-      service: {
-        getStatus: vi.fn(async () => ({
-          session: {
-            id: 'session-remote',
-            consumerType: 'plugin-debug',
-            subject: 'tmb-1',
-            sessionScope: {
-              userId: 'tmb-1',
-              source: 'debug:tmbId:tmb-1'
-            },
-            transport: 'websocket',
-            capabilities: ['gateway.bind', 'invoke'],
-            generation: 0,
-            ownerNodeId: 'node-a',
-            status: 'connected',
-            connectedAt: Date.now(),
-            lastSeenAt: Date.now(),
-            expiresAt: Date.now() + 15_000
-          },
-          ownerAlive: true,
-          mailboxLag: 0,
-          logs: []
-        }))
-      } as never,
-      isSessionConnected: vi.fn(() => false),
-      disconnectSession: vi.fn(() => false)
-    });
-
-    const response = await app.request('/internal/sessions/session-remote/status', {
-      headers: {
-        Authorization: 'Bearer token'
-      }
-    });
-    const payload = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(payload).toMatchObject({
-      data: {
-        session: {
-          id: 'session-remote'
-        },
-        ownerAlive: true
-      }
-    });
-  });
-
-  it('publishes cancelRequest and aborts wait signal when requests:stream consumer disconnects', async () => {
-    let waitSignal: AbortSignal | undefined;
-    const cancelRequest = vi.fn(async () => undefined);
-    const publishRequestAndWait = vi.fn(async (input: { signal?: AbortSignal }) => {
-      waitSignal = input.signal;
-      return {
-        requestId: 'req-cancel-1',
-        responses: {
-          [Symbol.asyncIterator]: () => ({
-            next: async () => {
-              await new Promise<void>((resolve) => {
-                input.signal?.addEventListener('abort', () => resolve(), { once: true });
-              });
-              return { done: true as const, value: undefined };
-            }
-          })
-        }
-      };
-    });
-
-    const app = createConnectionGatewayApp({
-      nodeId: 'node-a',
-      service: {
-        publishRequestAndWait,
-        cancelRequest
-      } as never,
-      isSessionConnected: vi.fn(() => true),
-      disconnectSession: vi.fn(() => false)
-    });
-
-    const response = await app.request('/internal/sessions/session-1/requests:stream', {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer token',
-        'Content-Type': 'application/json'
+        connId: 'conn-stale-send',
+        namespace: 'plugin-debug',
+        nodeId: 'pod-stale-a',
+        podAddr: podA.podAddr,
+        connectedAt: now,
+        lastSeenAt: now,
+        expiresAt: now + 60_000
       },
-      body: JSON.stringify({
-        timeoutMs: 5_000,
-        cancelPayload: {
-          kind: 'plugin-debug.cancel',
-          reason: 'client_aborted'
-        },
-        envelope: {
-          protocol: 'connection-gateway.v1',
-          sessionId: 'session-1',
-          generation: 0,
-          requestId: 'req-cancel-1',
-          type: 'request',
-          consumerType: 'plugin-debug',
-          capability: 'invoke',
-          createdAt: Date.now(),
-          payload: { kind: 'plugin-debug.run' }
-        }
-      })
-    });
-
-    expect(response.status).toBe(200);
-    expect(waitSignal?.aborted).toBe(false);
-
-    await response.body?.cancel();
-
-    expect(waitSignal?.aborted).toBe(true);
-    expect(cancelRequest).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: 'session-1',
-        requestId: 'req-cancel-1',
-        payload: {
-          kind: 'plugin-debug.cancel',
-          reason: 'client_aborted'
-        }
-      })
+      60_000
     );
-  });
-
-  it('aborts wait signal without publishing cancelRequest when cancelPayload is omitted', async () => {
-    let waitSignal: AbortSignal | undefined;
-    const cancelRequest = vi.fn(async () => undefined);
-    const publishRequestAndWait = vi.fn(async (input: { signal?: AbortSignal }) => {
-      waitSignal = input.signal;
-      return {
-        requestId: 'req-cancel-none',
-        responses: {
-          [Symbol.asyncIterator]: () => ({
-            next: async () => {
-              await new Promise<void>((resolve) => {
-                input.signal?.addEventListener('abort', () => resolve(), { once: true });
-              });
-              return { done: true as const, value: undefined };
-            }
-          })
-        }
-      };
-    });
-
-    const app = createConnectionGatewayApp({
-      nodeId: 'node-a',
-      service: {
-        publishRequestAndWait,
-        cancelRequest
-      } as never,
-      isSessionConnected: vi.fn(() => true),
-      disconnectSession: vi.fn(() => false)
-    });
-
-    const response = await app.request('/internal/sessions/session-1/requests:stream', {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer token',
-        'Content-Type': 'application/json'
+    await clusterState.setConnectionRoute(
+      {
+        connId: 'conn-stale-stream',
+        namespace: 'plugin-debug',
+        nodeId: 'pod-stale-a',
+        podAddr: podA.podAddr,
+        connectedAt: now,
+        lastSeenAt: now,
+        expiresAt: now + 60_000
       },
-      body: JSON.stringify({
-        timeoutMs: 5_000,
-        envelope: {
-          protocol: 'connection-gateway.v1',
-          sessionId: 'session-1',
-          generation: 0,
-          requestId: 'req-cancel-none',
-          type: 'request',
-          consumerType: 'other-consumer',
-          capability: 'invoke',
-          createdAt: Date.now(),
-          payload: { kind: 'other.run' }
-        }
-      })
+      60_000
+    );
+
+    const clientViaPodB = new ConnectionGatewayClient({
+      baseUrl: podB.podAddr,
+      authToken: AUTH_TOKEN
     });
 
-    expect(response.status).toBe(200);
-    await response.body?.cancel();
+    await expect(
+      clientViaPodB.send('conn-stale-send', { payload: { ping: 1 } })
+    ).rejects.toMatchObject({ status: 404 });
+    expect(await clusterState.getConnectionRoute('conn-stale-send')).toBeNull();
 
-    expect(waitSignal?.aborted).toBe(true);
-    expect(cancelRequest).not.toHaveBeenCalled();
+    const consumeStream = async () => {
+      const received: unknown[] = [];
+      for await (const chunk of clientViaPodB.stream('conn-stale-stream', {
+        payload: { ping: 2 }
+      })) {
+        received.push(chunk);
+      }
+      return received;
+    };
+    await expect(consumeStream()).rejects.toMatchObject({ status: 404 });
+    expect(await clusterState.getConnectionRoute('conn-stale-stream')).toBeNull();
   });
 
-  it('errors the response stream cleanly without throwing on close when responses fails', async () => {
-    const publishRequestAndWait = vi.fn(async () => ({
-      requestId: 'req-err-1',
-      responses: {
-        [Symbol.asyncIterator]: () => ({
-          next: async () => {
-            throw new Error('Gateway request timed out waiting for response');
+  it('emits structured NDJSON error chunks on mid-stream timeout and mid-stream WS disconnect', async () => {
+    const clusterState = new InMemoryClusterState();
+    const podA = await startGatewayInstance({ nodeId: 'pod-err-a', clusterState });
+    const podB = await startGatewayInstance({ nodeId: 'pod-err-b', clusterState });
+    cleanups.push(podA.close, podB.close);
+
+    const tokenSigner = new HmacGatewayConnectToken(JWT_SECRET);
+    const openAuthedWs = async (connId: string) => {
+      const ws = new WsClient(podA.wsUrl);
+      await new Promise<void>((resolve, reject) => {
+        ws.once('open', () => resolve());
+        ws.once('error', reject);
+      });
+      const now = Date.now();
+      const token = tokenSigner.sign({
+        connId,
+        namespace: 'plugin-debug',
+        issuedAt: now,
+        expiresAt: now + 60_000
+      });
+      const authed = new Promise<void>((resolve, reject) => {
+        const onMsg = (raw: Buffer) => {
+          const msg = JSON.parse(raw.toString('utf8')) as { type: string; message?: string };
+          if (msg.type === 'authed') {
+            ws.off('message', onMsg);
+            resolve();
+          } else if (msg.type === 'error') {
+            ws.off('message', onMsg);
+            reject(new Error(msg.message ?? 'auth failed'));
           }
-        })
+        };
+        ws.on('message', onMsg);
+      });
+      ws.send(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'a1', token })
+      );
+      await authed;
+      return ws;
+    };
+
+    // 1. Mid-stream timeout (tested across Pod B -> Pod A peer forwarding)
+    const wsTimeout = await openAuthedWs('conn-stream-timeout');
+    wsTimeout.on('message', (raw: Buffer) => {
+      const msg = JSON.parse(raw.toString('utf8')) as { type: string; streamId?: string };
+      if (msg.type === 'stream.open' && msg.streamId) {
+        // Send one data chunk, then never send stream.end so timeout fires mid-stream
+        wsTimeout.send(
+          JSON.stringify({
+            protocol: GATEWAY_WS_PROTOCOL,
+            type: 'stream.data',
+            streamId: msg.streamId,
+            payload: { partial: true }
+          })
+        );
       }
-    }));
-
-    const app = createConnectionGatewayApp({
-      nodeId: 'node-a',
-      service: {
-        publishRequestAndWait,
-        cancelRequest: vi.fn(async () => undefined)
-      } as never,
-      isSessionConnected: vi.fn(() => true),
-      disconnectSession: vi.fn(() => false)
     });
 
-    const response = await app.request('/internal/sessions/session-1/requests:stream', {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer token',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        timeoutMs: 5_000,
-        envelope: {
-          protocol: 'connection-gateway.v1',
-          sessionId: 'session-1',
-          generation: 0,
-          requestId: 'req-err-1',
-          type: 'request',
-          consumerType: 'plugin-debug',
-          capability: 'invoke',
-          createdAt: Date.now(),
-          payload: { kind: 'plugin-debug.run' }
-        }
+    const clientB = new ConnectionGatewayClient({ baseUrl: podB.podAddr, authToken: AUTH_TOKEN });
+    const timeoutChunks = [];
+    for await (const chunk of clientB.stream('conn-stream-timeout', {
+      streamId: 's-timeout-1',
+      payload: { wait: true },
+      timeoutMs: 80
+    })) {
+      timeoutChunks.push(chunk);
+    }
+    expect(timeoutChunks).toEqual([
+      { type: 'data', streamId: 's-timeout-1', payload: { partial: true } },
+      expect.objectContaining({
+        type: 'error',
+        streamId: 's-timeout-1',
+        code: GatewayProtocolErrorCode.streamTimeout
       })
+    ]);
+    wsTimeout.close();
+
+    // 2. Mid-stream WS disconnect
+    const wsDrop = await openAuthedWs('conn-stream-drop');
+    wsDrop.on('message', (raw: Buffer) => {
+      const msg = JSON.parse(raw.toString('utf8')) as { type: string; streamId?: string };
+      if (msg.type === 'stream.open' && msg.streamId) {
+        wsDrop.send(
+          JSON.stringify({
+            protocol: GATEWAY_WS_PROTOCOL,
+            type: 'stream.data',
+            streamId: msg.streamId,
+            payload: { step: 1 }
+          })
+        );
+        setTimeout(() => wsDrop.terminate(), 20);
+      }
     });
 
-    expect(response.status).toBe(200);
-    const reader = response.body!.getReader();
-    await expect(reader.read()).rejects.toThrow('Gateway request timed out waiting for response');
-  });
-
-  it('does not publish request when requests:stream arrives already aborted', async () => {
-    const publishRequestAndWait = vi.fn();
-    const cancelRequest = vi.fn();
-
-    const app = createConnectionGatewayApp({
-      nodeId: 'node-a',
-      service: {
-        publishRequestAndWait,
-        cancelRequest
-      } as never,
-      isSessionConnected: vi.fn(() => true),
-      disconnectSession: vi.fn(() => false)
-    });
-
-    const controller = new AbortController();
-    controller.abort();
-
-    const response = await app.request('/internal/sessions/session-1/requests:stream', {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        Authorization: 'Bearer token',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        timeoutMs: 5_000,
-        envelope: {
-          protocol: 'connection-gateway.v1',
-          sessionId: 'session-1',
-          generation: 0,
-          requestId: 'req-pre-aborted',
-          type: 'request',
-          consumerType: 'plugin-debug',
-          capability: 'invoke',
-          createdAt: Date.now(),
-          payload: { kind: 'plugin-debug.run' }
-        }
+    const dropChunks = [];
+    for await (const chunk of clientB.stream('conn-stream-drop', {
+      streamId: 's-drop-1',
+      payload: { run: true },
+      timeoutMs: 5_000
+    })) {
+      dropChunks.push(chunk);
+    }
+    expect(dropChunks).toEqual([
+      { type: 'data', streamId: 's-drop-1', payload: { step: 1 } },
+      expect.objectContaining({
+        type: 'error',
+        streamId: 's-drop-1',
+        code: GatewayProtocolErrorCode.connectionClosed
       })
-    });
-
-    expect(response.status).toBe(499);
-    expect(publishRequestAndWait).not.toHaveBeenCalled();
-    expect(cancelRequest).not.toHaveBeenCalled();
-  });
-
-  it('returns 499 and propagates abort signal if client disconnects while publishRequestAndWait is pending', async () => {
-    const controller = new AbortController();
-    let capturedSignal: AbortSignal | undefined;
-    const cancelRequest = vi.fn(async () => undefined);
-    const publishRequestAndWait = vi.fn(async (input: { signal?: AbortSignal }) => {
-      capturedSignal = input.signal;
-      controller.abort();
-      const abortError = new Error('Request aborted');
-      abortError.name = 'AbortError';
-      throw abortError;
-    });
-
-    const app = createConnectionGatewayApp({
-      nodeId: 'node-a',
-      service: {
-        publishRequestAndWait,
-        cancelRequest
-      } as never,
-      isSessionConnected: vi.fn(() => true),
-      disconnectSession: vi.fn(() => false)
-    });
-
-    const response = await app.request('/internal/sessions/session-1/requests:stream', {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        Authorization: 'Bearer token',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        timeoutMs: 5_000,
-        cancelPayload: {
-          kind: 'plugin-debug.cancel',
-          reason: 'client_aborted'
-        },
-        envelope: {
-          protocol: 'connection-gateway.v1',
-          sessionId: 'session-1',
-          generation: 0,
-          requestId: 'req-inflight-abort',
-          type: 'request',
-          consumerType: 'plugin-debug',
-          capability: 'invoke',
-          createdAt: Date.now(),
-          payload: { kind: 'plugin-debug.run' }
-        }
-      })
-    });
-
-    expect(response.status).toBe(499);
-    expect(capturedSignal?.aborted).toBe(true);
-    expect(cancelRequest).not.toHaveBeenCalled();
+    ]);
   });
 });

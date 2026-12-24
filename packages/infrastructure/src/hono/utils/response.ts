@@ -79,6 +79,17 @@ const openAPIState = new WeakMap<object, OpenAPIState>();
 
 export const createRoute = <const Route extends OpenAPIRouteDefinition>(route: Route) => route;
 
+export function jsonResponse(schema: ZodType, description = 'JSON response') {
+  return {
+    description,
+    content: {
+      'application/json': {
+        schema
+      }
+    }
+  };
+}
+
 export function appendHeaders(headers: Headers, appendHeaders?: HeadersInit) {
   const h = new Headers(headers);
   if (isNotNil(appendHeaders)) {

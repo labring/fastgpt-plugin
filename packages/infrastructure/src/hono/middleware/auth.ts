@@ -15,6 +15,10 @@ function getBearerToken(authHeader: string | undefined) {
 
 export const createBearerHonoAuthMiddleware = (authToken: string) =>
   createMiddleware<Env>(async (c, next) => {
+    if (!authToken) {
+      throw new HTTPException(401, { message: 'Unauthorized' });
+    }
+
     const token = getBearerToken(c.req.header('Authorization'));
     if (token !== authToken) {
       throw new HTTPException(401, { message: 'Unauthorized' });

@@ -1,23 +1,28 @@
-import { ErrorResponseDTOSchema } from '@interface-adapter/contracts/dto/common.dto';
+import { randomUUID } from 'node:crypto';
+
 import {
-  ConnectionGatewayCreateSessionResponseDTOSchema,
-  ConnectionGatewayMetricsDTOSchema,
-  ConnectionGatewayRequestAcceptedDTOSchema,
-  ConnectionGatewayRequestDTOSchema,
-  ConnectionGatewaySessionStatusViewDTOSchema,
-  ConnectionGatewayStreamRequestDTOSchema,
-  ConnectionGatewayUpdateSessionMetadataRequestDTOSchema
-} from '@interface-adapter/contracts/dto/connection-gateway.dto';
+  GATEWAY_FORWARDED_HEADER,
+  GATEWAY_TARGET_NODE_HEADER,
+  GatewayCloseConnectionRequestSchema,
+  GatewayConnectionStatusSchema,
+  GatewayMetricsSchema,
+  GatewayOpenStreamRequestSchema,
+  GatewayProtocolErrorCode,
+  GatewaySendFrameRequestSchema,
+  type GatewayStreamChunk
+} from '@fastgpt-plugin/connection-gateway-protocol';
 import { cors } from 'hono/cors';
 import { requestId } from 'hono/request-id';
-import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import z from 'zod';
 
 import type {
-  ConnectionGatewayEnvelope,
-  ConnectionGatewaySessionStatusView
-} from '@domain/value-objects/connection-gateway.vo';
-import { RegisteredError } from '@domain/value-objects/error.vo';
+  ClusterStatePort,
+  GatewayConnectionRoute
+} from '@infrastructure/connection-gateway/cluster-state.port';
+import { isGatewayError } from '@infrastructure/connection-gateway/gateway-error';
+import type { InboundPoolManager } from '@infrastructure/connection-gateway/inbound-pool';
+import type { InMemoryConnectionGatewayMetrics } from '@infrastructure/connection-gateway/metrics';
+import type { NodePeerTransport } from '@infrastructure/connection-gateway/peer-transport';
 import { gatewayEnv } from '@infrastructure/env';
 import { createBearerHonoAuthMiddleware } from '@infrastructure/hono/middleware/auth';
 import { loggerHonoMiddleware } from '@infrastructure/hono/middleware/logger';
@@ -30,25 +35,49 @@ import {
 } from '@infrastructure/hono/utils/response';
 import { bindAbortListener } from '@shared/utils/abort';
 
-import type { ConnectionGatewayDeps } from './deps';
+import {
+  errorResponse,
+  isForwardedRequest,
+  jsonRequest,
+  jsonResponse,
+  normalizeError,
+  requiredParam,
+  statusFromError
+} from './route-helpers';
 
-export function createConnectionGatewayApp(
-  deps: Pick<ConnectionGatewayDeps, 'nodeId' | 'service' | 'isSessionConnected' | 'disconnectSession'>
-) {
+export type ConnectionGatewayAppDeps = {
+  nodeId: string;
+  authToken?: string;
+  clusterState: ClusterStatePort;
+  inboundPool?: InboundPoolManager;
+  peerTransport: NodePeerTransport;
+  metrics: InMemoryConnectionGatewayMetrics;
+  mountExtraRoutes?: (app: ReturnType<typeof createOpenAPIHono>) => void;
+};
+
+export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
   const app = createOpenAPIHono();
 
   app.use(
     '*',
     cors({
       origin: '*',
-      allowHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token'],
+      allowHeaders: [
+        'Content-Type',
+        'Authorization',
+        'X-CSRF-Token',
+        GATEWAY_FORWARDED_HEADER,
+        GATEWAY_TARGET_NODE_HEADER
+      ],
       allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
       credentials: true
     })
   );
   app.use('*', requestId());
   app.use('*', loggerHonoMiddleware);
-  const gatewayAuthMiddleware = createBearerHonoAuthMiddleware(gatewayEnv.AUTH_TOKEN);
+  const gatewayAuthMiddleware = createBearerHonoAuthMiddleware(
+    deps.authToken ?? gatewayEnv.AUTH_TOKEN
+  );
   app.use('/metrics', gatewayAuthMiddleware);
   app.use('/internal/*', gatewayAuthMiddleware);
 
@@ -56,7 +85,7 @@ export function createConnectionGatewayApp(
     openapi: '3.1.0',
     info: {
       title: 'FastGPT Connection Gateway API',
-      version: '1.0.0'
+      version: '2.0.0'
     },
     security: [{ bearerAuth: [] }]
   });
@@ -80,6 +109,7 @@ export function createConnectionGatewayApp(
               schema: z.object({
                 data: z.object({
                   status: z.string(),
+                  nodeId: z.string(),
                   timestamp: z.string()
                 })
               })
@@ -88,33 +118,12 @@ export function createConnectionGatewayApp(
         }
       }
     }),
-    (c) => R.success(c, { status: 'ok', timestamp: new Date().toISOString() })
-  );
-
-  app.openapi(
-    createRoute({
-      method: 'get',
-      path: '/internal/sessions/by-source/:source/status',
-      summary: 'Get latest gateway session status by source',
-      tags: ['connection-gateway'],
-      security: [{ bearerAuth: [] }],
-      responses: {
-        200: jsonResponse(ConnectionGatewaySessionStatusViewDTOSchema),
-        404: errorResponse()
-      }
-    }),
-    async (c) => {
-      const source = decodeURIComponent(requiredParam(c.req.param('source')));
-      const status = applyLocalOwnerLiveness(
-        await deps.service.getLatestStatusBySource(source),
-        deps
-      );
-      if (!status.session) {
-        return R.fail(c, 404, 'Gateway session not found');
-      }
-
-      return R.success(c, status);
-    }
+    (c) =>
+      R.success(c, {
+        status: 'ok',
+        nodeId: deps.nodeId,
+        timestamp: new Date().toISOString()
+      })
   );
 
   app.openapi(
@@ -125,23 +134,98 @@ export function createConnectionGatewayApp(
       tags: ['connection-gateway'],
       security: [{ bearerAuth: [] }],
       responses: {
-        200: jsonResponse(ConnectionGatewayMetricsDTOSchema)
+        200: jsonResponse(GatewayMetricsSchema)
       }
     }),
-    (c) => R.success(c, deps.service.metrics())
+    (c) => R.success(c, deps.metrics.snapshot())
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'get',
+      path: '/internal/connections/:connId',
+      summary: 'Get connection status (local or forwarded to owner pod)',
+      tags: ['connection-gateway'],
+      security: [{ bearerAuth: [] }],
+      responses: {
+        200: jsonResponse(GatewayConnectionStatusSchema),
+        404: errorResponse()
+      }
+    }),
+    async (c) => {
+      try {
+        const connId = requiredParam(c.req.param('connId'));
+        return await executeConnectionRoute(deps, connId, extractForwardHeaders(c), {
+          onMiss: (miss) => R.fail(c, 404, miss.message),
+          onLocal: async () => {
+            const local = deps.inboundPool?.getLocalConnectionStatus(connId);
+            return local ? R.success(c, local) : R.fail(c, 404, 'Gateway connection not found');
+          },
+          onPeer: async (route) => {
+            const remoteStatus = await deps.peerTransport.getConnection(route, c.req.raw.signal);
+            if (!remoteStatus) {
+              await deps.clusterState.deleteConnectionRoute(connId, route.nodeId).catch(() => {});
+              return R.fail(c, 404, 'Gateway connection not found');
+            }
+            return R.success(c, remoteStatus);
+          }
+        });
+      } catch (error) {
+        return R.fail(c, statusFromError(error), normalizeError(error));
+      }
+    }
   );
 
   app.openapi(
     createRoute({
       method: 'post',
-      path: '/internal/sessions/:sessionId/requests:stream',
-      summary: 'Publish a request envelope and stream response envelopes',
+      path: '/internal/connections/:connId/send',
+      summary: 'Send an opaque frame to a connection',
       tags: ['connection-gateway'],
       security: [{ bearerAuth: [] }],
-      request: jsonRequest(ConnectionGatewayStreamRequestDTOSchema),
+      request: jsonRequest(GatewaySendFrameRequestSchema),
+      responses: {
+        202: jsonResponse(z.object({ accepted: z.literal(true) })),
+        400: errorResponse(),
+        404: errorResponse(),
+        409: errorResponse(),
+        413: errorResponse(),
+        429: errorResponse(),
+        502: errorResponse()
+      }
+    }),
+    async (c) => {
+      try {
+        const connId = requiredParam(c.req.param('connId'));
+        const body = GatewaySendFrameRequestSchema.parse(c.req.valid('json'));
+        return await executeConnectionRoute(deps, connId, extractForwardHeaders(c), {
+          onMiss: (miss) => R.fail(c, 404, miss.message),
+          onLocal: async () => {
+            await deps.inboundPool!.sendFrame(connId, body);
+            return c.json({ data: { accepted: true as const } }, 202);
+          },
+          onPeer: async (route) => {
+            await deps.peerTransport.send(route, body, c.req.raw.signal);
+            return c.json({ data: { accepted: true as const } }, 202);
+          }
+        });
+      } catch (error) {
+        return R.fail(c, statusFromError(error), normalizeError(error));
+      }
+    }
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'post',
+      path: '/internal/connections/:connId/stream',
+      summary: 'Open an opaque request-response NDJSON stream on a connection',
+      tags: ['connection-gateway'],
+      security: [{ bearerAuth: [] }],
+      request: jsonRequest(GatewayOpenStreamRequestSchema),
       responses: {
         200: {
-          description: 'NDJSON response envelope stream',
+          description: 'NDJSON GatewayStreamChunk stream',
           content: {
             'application/x-ndjson': {
               schema: z.string()
@@ -149,89 +233,110 @@ export function createConnectionGatewayApp(
           }
         },
         400: errorResponse(),
-        403: errorResponse(),
         404: errorResponse(),
         409: errorResponse(),
         413: errorResponse(),
         429: errorResponse(),
         499: {
           description: 'Client closed request before streaming began'
-        }
+        },
+        502: errorResponse(),
+        504: errorResponse()
       }
     }),
     async (c) => {
       try {
-        const sessionId = requiredParam(c.req.param('sessionId'));
-        const body = ConnectionGatewayStreamRequestDTOSchema.parse(c.req.valid('json'));
+        const connId = requiredParam(c.req.param('connId'));
+        const body = GatewayOpenStreamRequestSchema.parse(c.req.valid('json'));
         const requestSignal = c.req.raw.signal;
+
         if (requestSignal?.aborted) {
           return createClientClosedResponse();
         }
 
         const abortController = new AbortController();
-        let completed = false;
-        let cancelPublished = false;
-        let activeRequestId: string | undefined;
-
-        const triggerCancel = () => {
+        const cleanupAbortListener = bindAbortListener(requestSignal, () => {
           abortController.abort(requestSignal?.reason);
-          if (completed || cancelPublished || !activeRequestId) {
-            return;
-          }
-          cancelPublished = true;
-          if (body.cancelPayload !== undefined) {
-            void deps.service.cancelRequest({
-              sessionId,
-              envelope: body.envelope,
-              requestId: activeRequestId,
-              payload: body.cancelPayload
-            });
-          }
+        });
+
+        const requestStreamId = body.streamId ?? randomUUID();
+        const streamRequest = {
+          ...body,
+          streamId: requestStreamId
         };
 
-        const cleanupAbortListener = bindAbortListener(requestSignal, triggerCancel);
-
-        let responses: AsyncIterable<ConnectionGatewayEnvelope>;
-        try {
-          const published = await deps.service.publishRequestAndWait({
-            sessionId,
-            envelope: body.envelope,
-            timeoutMs: body.timeoutMs,
-            signal: abortController.signal
-          });
-          activeRequestId = published.requestId;
-          responses = published.responses;
-        } catch (error) {
-          cleanupAbortListener();
-          if (abortController.signal.aborted) {
-            return createClientClosedResponse();
+        const streamOutcome = await (async () => {
+          try {
+            return await executeConnectionRoute(deps, connId, extractForwardHeaders(c), {
+              onMiss: (miss) => ({
+                kind: 'miss' as const,
+                response: R.fail(c, 404, miss.message)
+              }),
+              onLocal: async () => {
+                const opened = await deps.inboundPool!.openStream(connId, {
+                  ...streamRequest,
+                  signal: abortController.signal
+                });
+                return { kind: 'stream' as const, streamId: opened.streamId, chunks: opened.chunks };
+              },
+              onPeer: async (route) => {
+                const peerChunks = await deps.peerTransport.stream(
+                  route,
+                  streamRequest,
+                  abortController.signal
+                );
+                return { kind: 'stream' as const, streamId: requestStreamId, chunks: peerChunks };
+              }
+            });
+          } catch (error) {
+            cleanupAbortListener();
+            if (abortController.signal.aborted) {
+              return { kind: 'aborted' as const };
+            }
+            throw error;
           }
-          throw error;
-        }
+        })();
 
+        if (streamOutcome.kind === 'aborted') {
+          return createClientClosedResponse();
+        }
+        if (streamOutcome.kind === 'miss') {
+          cleanupAbortListener();
+          return streamOutcome.response;
+        }
         if (abortController.signal.aborted) {
           cleanupAbortListener();
-          triggerCancel();
           return createClientClosedResponse();
         }
 
+        const activeChunks: AsyncIterable<GatewayStreamChunk> = streamOutcome.chunks;
         const encoder = new TextEncoder();
-
         return new Response(
           createAbortableByteStream({
             signal: abortController.signal,
             start: async ({ enqueue, isClosed }) => {
-              for await (const envelope of responses) {
+              for await (const chunk of activeChunks) {
                 if (isClosed()) {
                   return;
                 }
-                enqueue(encoder.encode(`${JSON.stringify(envelope)}\n`));
-              }
-              if (!abortController.signal.aborted) {
-                completed = true;
+                enqueue(encoder.encode(`${JSON.stringify(chunk)}\n`));
               }
             },
-            onCancel: triggerCancel,
+            onError: (error, { enqueue }) => {
+              const normalized = normalizeError(error);
+              const errorChunk: GatewayStreamChunk = {
+                type: 'error',
+                streamId: streamOutcome.streamId,
+                code: isGatewayError(error)
+                  ? error.code
+                  : GatewayProtocolErrorCode.peerForwardFailed,
+                message: normalized.message
+              };
+              enqueue(encoder.encode(`${JSON.stringify(errorChunk)}\n`));
+            },
+            onCancel: () => {
+              abortController.abort(requestSignal?.reason);
+            },
             onFinally: cleanupAbortListener
           }),
           {
@@ -251,179 +356,149 @@ export function createConnectionGatewayApp(
 
   app.openapi(
     createRoute({
-      method: 'get',
-      path: '/internal/sessions/:sessionId/status',
-      summary: 'Get gateway session status',
-      tags: ['connection-gateway'],
-      security: [{ bearerAuth: [] }],
-      responses: {
-        200: jsonResponse(ConnectionGatewaySessionStatusViewDTOSchema),
-        404: errorResponse()
-      }
-    }),
-    async (c) => {
-      const status = applyLocalOwnerLiveness(
-        await deps.service.getStatus(requiredParam(c.req.param('sessionId'))),
-        deps
-      );
-      if (!status.session) {
-        return R.fail(c, 404, 'Gateway session not found');
-      }
-
-      return R.success(c, status);
-    }
-  );
-
-  app.openapi(
-    createRoute({
-      method: 'patch',
-      path: '/internal/sessions/:sessionId/metadata',
-      summary: 'Update gateway session metadata',
-      tags: ['connection-gateway'],
-      security: [{ bearerAuth: [] }],
-      request: jsonRequest(ConnectionGatewayUpdateSessionMetadataRequestDTOSchema),
-      responses: {
-        200: jsonResponse(ConnectionGatewayCreateSessionResponseDTOSchema),
-        404: errorResponse()
-      }
-    }),
-    async (c) => {
-      try {
-        const body = ConnectionGatewayUpdateSessionMetadataRequestDTOSchema.parse(
-          c.req.valid('json')
-        );
-        const session = await deps.service.updateSessionMetadata({
-          sessionId: requiredParam(c.req.param('sessionId')),
-          metadata: body.metadata
-        });
-
-        return R.success(c, { session });
-      } catch (error) {
-        return R.fail(c, statusFromError(error), normalizeError(error));
-      }
-    }
-  );
-
-  app.openapi(
-    createRoute({
-      method: 'post',
-      path: '/internal/sessions/:sessionId/requests',
-      summary: 'Publish a request envelope to a session mailbox',
-      tags: ['connection-gateway'],
-      security: [{ bearerAuth: [] }],
-      request: jsonRequest(ConnectionGatewayRequestDTOSchema),
-      responses: {
-        202: jsonResponse(ConnectionGatewayRequestAcceptedDTOSchema),
-        400: errorResponse(),
-        403: errorResponse(),
-        404: errorResponse(),
-        409: errorResponse(),
-        413: errorResponse(),
-        429: errorResponse()
-      }
-    }),
-    async (c) => {
-      try {
-        const body = c.req.valid('json');
-        const parsed = ConnectionGatewayRequestDTOSchema.parse(body);
-        const result = await deps.service.publishRequest({
-          sessionId: requiredParam(c.req.param('sessionId')),
-          envelope: parsed.envelope
-        });
-
-        return c.json({ data: result }, 202);
-      } catch (error) {
-        return R.fail(c, statusFromError(error), normalizeError(error));
-      }
-    }
-  );
-
-  app.openapi(
-    createRoute({
       method: 'delete',
-      path: '/internal/sessions/:sessionId',
-      summary: 'Delete a gateway session',
+      path: '/internal/connections/:connId',
+      summary: 'Close a connection (local or forwarded to owner pod)',
       tags: ['connection-gateway'],
       security: [{ bearerAuth: [] }],
       responses: {
-        200: jsonResponse(z.object({ deleted: z.boolean() }))
+        200: jsonResponse(z.object({ closed: z.boolean() })),
+        404: errorResponse()
       }
     }),
     async (c) => {
-      const sessionId = requiredParam(c.req.param('sessionId'));
-      deps.disconnectSession(sessionId, new Error('Gateway session revoked'));
-      await deps.service.deleteSession(sessionId);
-      return R.success(c, { deleted: true });
+      try {
+        const connId = requiredParam(c.req.param('connId'));
+        const rawBody = await c.req.json().catch(() => undefined);
+        const parsedBody = GatewayCloseConnectionRequestSchema.safeParse(rawBody);
+        const reason = parsedBody.success ? parsedBody.data?.reason : undefined;
+
+        return await executeConnectionRoute(deps, connId, extractForwardHeaders(c), {
+          onMiss: (miss) =>
+            miss.reason === 'target_mismatch' || miss.reason === 'forwarded_miss'
+              ? R.fail(c, 404, miss.message)
+              : R.success(c, { closed: false }),
+          onLocal: async () => {
+            const closed = await deps.inboundPool!.closeLocalConnection(connId, reason);
+            return R.success(c, { closed });
+          },
+          onPeer: async (route) => {
+            const remote = await deps.peerTransport
+              .close(route, reason, c.req.raw.signal)
+              .catch((error) => {
+                if (isConnectionNotFoundError(error)) {
+                  return { closed: false };
+                }
+                throw error;
+              });
+            if (!remote.closed) {
+              await deps.clusterState.deleteConnectionRoute(connId, route.nodeId).catch(() => {});
+            }
+            return R.success(c, remote);
+          }
+        });
+      } catch (error) {
+        return R.fail(c, statusFromError(error), normalizeError(error));
+      }
     }
   );
+
+  deps.mountExtraRoutes?.(app);
 
   return app;
 }
 
-function applyLocalOwnerLiveness(
-  status: ConnectionGatewaySessionStatusView,
-  deps: Pick<ConnectionGatewayDeps, 'nodeId' | 'isSessionConnected'>
-): ConnectionGatewaySessionStatusView {
-  if (!status.session || status.session.ownerNodeId !== deps.nodeId) {
-    return status;
+type ConnectionRouteResolution =
+  | { kind: 'local' }
+  | { kind: 'peer'; route: GatewayConnectionRoute }
+  | {
+      kind: 'miss';
+      reason: 'target_mismatch' | 'forwarded_miss' | 'not_found';
+      message: string;
+    };
+
+function extractForwardHeaders(c: {
+  req: { header: (name: string) => string | undefined };
+}): { forwarded: boolean; targetNode: string | undefined } {
+  return {
+    forwarded: isForwardedRequest(c.req.header(GATEWAY_FORWARDED_HEADER)),
+    targetNode: c.req.header(GATEWAY_TARGET_NODE_HEADER)
+  };
+}
+
+/**
+ * 统一调度本机 / 跨 Pod 转发，并在目标 Pod 返回 404/connectionNotFound 时自动清理失效路由。
+ */
+async function executeConnectionRoute<TL, TP, TM>(
+  deps: Pick<ConnectionGatewayAppDeps, 'nodeId' | 'inboundPool' | 'clusterState'>,
+  connId: string,
+  headers: { forwarded: boolean; targetNode: string | undefined },
+  handlers: {
+    onLocal: () => Promise<TL>;
+    onPeer: (route: GatewayConnectionRoute) => Promise<TP>;
+    onMiss: (miss: Extract<ConnectionRouteResolution, { kind: 'miss' }>) => TM;
+  }
+): Promise<TL | TP | TM> {
+  const target = await resolveConnectionTarget(deps, connId, headers);
+  if (target.kind === 'miss') {
+    return handlers.onMiss(target);
   }
 
-  return {
-    ...status,
-    ownerAlive: status.ownerAlive && deps.isSessionConnected(status.session.id)
-  };
-}
-
-function jsonRequest(schema: z.ZodType) {
-  return {
-    body: {
-      content: {
-        'application/json': {
-          schema
-        }
-      }
-    }
-  };
-}
-
-function jsonResponse(schema: z.ZodType) {
-  return {
-    description: 'JSON response',
-    content: {
-      'application/json': {
-        schema: z.object({ data: schema })
-      }
-    }
-  };
-}
-
-function errorResponse() {
-  return {
-    description: 'Error response',
-    content: {
-      'application/json': {
-        schema: z.object({ error: ErrorResponseDTOSchema })
-      }
-    }
-  };
-}
-
-function normalizeError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
-}
-
-function statusFromError(error: unknown): ContentfulStatusCode {
-  if (error instanceof RegisteredError) {
-    return error.httpStatus as ContentfulStatusCode;
+  if (target.kind === 'local') {
+    return handlers.onLocal();
   }
 
-  return 500;
+  try {
+    return await handlers.onPeer(target.route);
+  } catch (error) {
+    if (isConnectionNotFoundError(error)) {
+      await deps.clusterState.deleteConnectionRoute(connId, target.route.nodeId).catch(() => {});
+    }
+    throw error;
+  }
 }
 
-function requiredParam(value: string | undefined): string {
-  if (!value) {
-    throw new Error('Missing required route param');
+/**
+ * 统一解析连接归属节点：校验 targetNode 防 IP 复用串台、O(1) 本机命中、防环检查与失效本机路由清理。
+ */
+async function resolveConnectionTarget(
+  deps: Pick<ConnectionGatewayAppDeps, 'nodeId' | 'inboundPool' | 'clusterState'>,
+  connId: string,
+  headers: { forwarded: boolean; targetNode: string | undefined }
+): Promise<ConnectionRouteResolution> {
+  if (headers.targetNode && headers.targetNode !== deps.nodeId) {
+    return { kind: 'miss', reason: 'target_mismatch', message: 'Gateway target node mismatch' };
   }
 
-  return value;
+  if (deps.inboundPool?.hasLocalConnection(connId)) {
+    return { kind: 'local' };
+  }
+
+  if (headers.forwarded) {
+    return {
+      kind: 'miss',
+      reason: 'forwarded_miss',
+      message: 'Gateway connection not found on target node'
+    };
+  }
+
+  const route = await deps.clusterState.getConnectionRoute(connId);
+  if (!route) {
+    return { kind: 'miss', reason: 'not_found', message: 'Gateway connection not found' };
+  }
+
+  if (route.nodeId === deps.nodeId) {
+    await deps.clusterState.deleteConnectionRoute(connId, deps.nodeId).catch(() => {});
+    return { kind: 'miss', reason: 'not_found', message: 'Gateway connection not found' };
+  }
+
+  return { kind: 'peer', route };
 }
+
+function isConnectionNotFoundError(error: unknown): boolean {
+  return (
+    isGatewayError(error) &&
+    (error.code === GatewayProtocolErrorCode.connectionNotFound || error.httpStatus === 404)
+  );
+}
+

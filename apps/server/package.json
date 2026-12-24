@@ -17,6 +17,7 @@
     "typescript": "^5.0.0"
   },
   "dependencies": {
+    "@fastgpt-plugin/connection-gateway-protocol": "workspace:*",
     "@fastgpt-plugin/domain": "workspace:*",
     "@fastgpt-plugin/infrastructure": "workspace:*",
     "@fastgpt-plugin/interface-adapter": "workspace:*",

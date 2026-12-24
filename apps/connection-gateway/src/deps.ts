@@ -1,285 +1,308 @@
-import { ConnectionGatewayResourceLimitsSchema } from '@domain/value-objects/connection-gateway.vo';
-import { RegisteredError } from '@domain/value-objects/error.vo';
-import { RedisConnectionGatewayMailbox } from '@infrastructure/connection-gateway/mailbox';
+import {
+  type GatewayResourceLimits,
+  GatewayResourceLimitsSchema,
+  type GatewayRole,
+  HmacGatewayConnectToken
+} from '@fastgpt-plugin/connection-gateway-protocol';
+
+import type { ClusterStatePort } from '@infrastructure/connection-gateway/cluster-state.port';
+import { InboundPoolManager } from '@infrastructure/connection-gateway/inbound-pool';
+import { InMemoryClusterState } from '@infrastructure/connection-gateway/memory-cluster-state';
 import { InMemoryConnectionGatewayMetrics } from '@infrastructure/connection-gateway/metrics';
+import { MockOutboundDriver } from '@infrastructure/connection-gateway/mock-outbound.driver';
+import type { OutboundDriver } from '@infrastructure/connection-gateway/outbound-driver.port';
+import {
+  InMemoryOutboundEndpointStore,
+  type OutboundEndpointStorePort,
+  RedisOutboundEndpointStore
+} from '@infrastructure/connection-gateway/outbound-endpoint.store';
+import { OutboundPoolManager } from '@infrastructure/connection-gateway/outbound-pool';
+import { OutboundShardScheduler } from '@infrastructure/connection-gateway/outbound-scheduler';
+import { HttpNodePeerTransport } from '@infrastructure/connection-gateway/peer-transport';
+import {
+  createGatewayRedisClient,
+  RedisClusterState
+} from '@infrastructure/connection-gateway/redis-cluster-state';
 import { ConnectionGatewayResourceLimiter } from '@infrastructure/connection-gateway/resource-limiter';
-import { ConnectionGatewayService } from '@infrastructure/connection-gateway/service';
-import { RedisConnectionGatewaySessionRegistry } from '@infrastructure/connection-gateway/session-registry';
-import { HmacConnectionGatewayToken } from '@infrastructure/connection-gateway/token';
-import type { ConnectionGatewayTransportConnection } from '@infrastructure/connection-gateway/transports/transport';
 import { WebSocketConnectionGatewayTransport } from '@infrastructure/connection-gateway/transports/websocket-transport';
+import { UplinkSinkRegistry } from '@infrastructure/connection-gateway/uplink-sink.registry';
 import { gatewayEnv } from '@infrastructure/env';
 import { getLogger, root } from '@infrastructure/logger';
 import { getServiceInstanceId, registerConnectionGatewayGaugeSource } from '@infrastructure/metrics';
-import { RedisClient } from '@infrastructure/redis/redis-client';
 
-export function makeConnectionGatewayDeps() {
+import { mountOutboundRoutes } from './outbound.routes';
+import { resolveGatewayInternalUrl } from './pod-address';
+
+export type MakeConnectionGatewayDepsOverrides = {
+  nodeId?: string;
+  podAddr?: string;
+  roles?: GatewayRole[];
+  authToken?: string;
+  jwtSecret?: string;
+  clusterState?: ClusterStatePort;
+  outboundEndpointStore?: OutboundEndpointStorePort;
+  outboundDrivers?: OutboundDriver[];
+  uplinkSinks?: UplinkSinkRegistry;
+  wsPath?: string;
+  heartbeatIntervalMs?: number;
+  nodeHeartbeatTtlMs?: number;
+  leaseTtlMs?: number;
+  outboundReconcileIntervalMs?: number;
+  limits?: Partial<GatewayResourceLimits>;
+};
+
+export function makeConnectionGatewayDeps(overrides: MakeConnectionGatewayDepsOverrides = {}) {
   const logger = getLogger(root);
-  const redisClient = RedisClient.create({ redisUrl: gatewayEnv.REDIS_URL });
-  const nodeId = gatewayEnv.CONNECTION_GATEWAY_NODE_ID ?? getServiceInstanceId();
-  const limits = ConnectionGatewayResourceLimitsSchema.parse({
-    maxConnections: gatewayEnv.CONNECTION_GATEWAY_MAX_CONNECTIONS,
-    maxSessionsPerSubject: gatewayEnv.CONNECTION_GATEWAY_MAX_SESSIONS_PER_SUBJECT,
-    maxInFlightPerSession: gatewayEnv.CONNECTION_GATEWAY_MAX_IN_FLIGHT_PER_SESSION,
-    maxEnvelopeBytes: gatewayEnv.CONNECTION_GATEWAY_MAX_ENVELOPE_BYTES,
-    slowConsumerBufferBytes: gatewayEnv.CONNECTION_GATEWAY_SLOW_CONSUMER_BUFFER_BYTES
+  const roles = overrides.roles ?? gatewayEnv.CONNECTION_GATEWAY_ROLES;
+  const nodeId = overrides.nodeId ?? gatewayEnv.CONNECTION_GATEWAY_NODE_ID ?? getServiceInstanceId();
+  const podAddr =
+    overrides.podAddr ??
+    resolveGatewayInternalUrl({
+      explicitUrl: gatewayEnv.CONNECTION_GATEWAY_INTERNAL_URL,
+      podIp: gatewayEnv.POD_IP,
+      port: gatewayEnv.CONNECTION_GATEWAY_PORT
+    });
+  const authToken = overrides.authToken ?? gatewayEnv.AUTH_TOKEN;
+  const jwtSecret = overrides.jwtSecret ?? gatewayEnv.JWT_SECRET;
+  const heartbeatIntervalMs =
+    overrides.heartbeatIntervalMs ?? gatewayEnv.CONNECTION_GATEWAY_HEARTBEAT_INTERVAL_MS;
+  const nodeHeartbeatTtlMs =
+    overrides.nodeHeartbeatTtlMs ?? gatewayEnv.CONNECTION_GATEWAY_NODE_HEARTBEAT_TTL_MS;
+  const leaseTtlMs = overrides.leaseTtlMs ?? gatewayEnv.CONNECTION_GATEWAY_LEASE_TTL_MS;
+  const outboundReconcileIntervalMs =
+    overrides.outboundReconcileIntervalMs ??
+    gatewayEnv.CONNECTION_GATEWAY_OUTBOUND_RECONCILE_INTERVAL_MS;
+
+  const limits = GatewayResourceLimitsSchema.parse({
+    maxConnections: overrides.limits?.maxConnections ?? gatewayEnv.CONNECTION_GATEWAY_MAX_CONNECTIONS,
+    maxInFlightPerConnection:
+      overrides.limits?.maxInFlightPerConnection ??
+      gatewayEnv.CONNECTION_GATEWAY_MAX_IN_FLIGHT_PER_CONNECTION,
+    maxFrameBytes: overrides.limits?.maxFrameBytes ?? gatewayEnv.CONNECTION_GATEWAY_MAX_FRAME_BYTES,
+    slowConsumerBufferBytes:
+      overrides.limits?.slowConsumerBufferBytes ??
+      gatewayEnv.CONNECTION_GATEWAY_SLOW_CONSUMER_BUFFER_BYTES
   });
-  const metrics = new InMemoryConnectionGatewayMetrics(nodeId, limits);
+
+  const metrics = new InMemoryConnectionGatewayMetrics(nodeId, roles, limits);
   const unregisterMetrics = registerConnectionGatewayGaugeSource({
     getConnectionGatewayMetrics: () => metrics.snapshot()
   });
+
+  let rawRedis: ReturnType<typeof createGatewayRedisClient> | null = null;
+  const clusterState: ClusterStatePort =
+    overrides.clusterState ??
+    (gatewayEnv.CONNECTION_GATEWAY_STATE_DRIVER === 'memory'
+      ? new InMemoryClusterState()
+      : (() => {
+          rawRedis = createGatewayRedisClient(gatewayEnv.REDIS_URL, {
+            onError: (error) => {
+              logger.error('Connection Gateway Redis error', { error });
+            }
+          });
+          return new RedisClusterState(rawRedis, {
+            prefix: gatewayEnv.CONNECTION_GATEWAY_REDIS_PREFIX,
+            onRoundTrip: (ms) => metrics.recordRedisRoundTrip(ms),
+            onError: (error) => {
+              logger.error('Connection Gateway Redis subscriber error', { error });
+            }
+          });
+        })());
+
+  const uplinkSinks =
+    overrides.uplinkSinks ??
+    UplinkSinkRegistry.fromConfigMap(gatewayEnv.CONNECTION_GATEWAY_UPSTREAM_SINKS, {
+      defaultAuthToken: authToken
+    });
+
   const limiter = new ConnectionGatewayResourceLimiter(limits);
-  const tokenVerifier = new HmacConnectionGatewayToken(gatewayEnv.JWT_SECRET);
-  const sessionRegistry = new RedisConnectionGatewaySessionRegistry(
-    redisClient.getClient,
-    gatewayEnv.CONNECTION_GATEWAY_SESSION_TTL_MS
-  );
-  const mailbox = new RedisConnectionGatewayMailbox(redisClient.getClient, {
-    maxLen: gatewayEnv.CONNECTION_GATEWAY_MAILBOX_MAXLEN,
-    metrics
+  const tokenVerifier = new HmacGatewayConnectToken(jwtSecret);
+  const peerTransport = new HttpNodePeerTransport({
+    authToken,
+    onForwarded: () => metrics.recordForwardedRequest()
   });
-  const service = new ConnectionGatewayService({
-    tokenVerifier,
-    sessionRegistry,
-    mailbox,
-    metrics,
-    limiter,
-    options: {
-      nodeId,
-      sessionTtlMs: gatewayEnv.CONNECTION_GATEWAY_SESSION_TTL_MS,
-      ownerLeaseTtlMs: gatewayEnv.CONNECTION_GATEWAY_OWNER_LEASE_TTL_MS,
-      mailboxBlockMs: gatewayEnv.CONNECTION_GATEWAY_MAILBOX_BLOCK_MS,
-      mailboxMaxLen: gatewayEnv.CONNECTION_GATEWAY_MAILBOX_MAXLEN
-    }
-  });
-  const boundConnections = new Map<string, { sessionId: string; closed: boolean }>();
-  const isSessionConnected = (sessionId: string): boolean =>
-    [...boundConnections.values()].some(
-      (binding) => binding.sessionId === sessionId && !binding.closed
-    );
-  const disconnectSession = (sessionId: string, reason?: Error): boolean => {
-    for (const [connectionId, binding] of boundConnections.entries()) {
-      if (binding.sessionId !== sessionId || binding.closed) {
-        continue;
-      }
 
-      binding.closed = true;
-      boundConnections.delete(connectionId);
-      connectionById.get(connectionId)?.close(reason);
-      return true;
-    }
+  const inboundEnabled = roles.includes('inbound');
+  const outboundEnabled = roles.includes('outbound');
 
-    return false;
-  };
-  const connectionById = new Map<string, ConnectionGatewayTransportConnection>();
-  const websocketTransport = new WebSocketConnectionGatewayTransport({
-    path: gatewayEnv.CONNECTION_GATEWAY_WS_PATH,
-    maxFrameBytes: gatewayEnv.CONNECTION_GATEWAY_MAX_ENVELOPE_BYTES,
-    limiter,
-    handlers: {
-      onConnection: () => metrics.recordConnectionOpened(),
-      onClose: (connection) => {
-        connectionById.delete(connection.id);
-        metrics.recordConnectionClosed();
-        const binding = boundConnections.get(connection.id);
-        if (binding) {
-          binding.closed = true;
-          boundConnections.delete(connection.id);
-          void service.closeSession(binding.sessionId, 'websocket_connection_closed').catch((error) => {
-            logger.warn('Connection Gateway WebSocket session close status update failed', {
-              connectionId: connection.id,
-              sessionId: binding.sessionId,
+  const outboundEndpointStore: OutboundEndpointStorePort =
+    overrides.outboundEndpointStore ??
+    (rawRedis
+      ? new RedisOutboundEndpointStore(rawRedis, gatewayEnv.CONNECTION_GATEWAY_REDIS_PREFIX)
+      : new InMemoryOutboundEndpointStore());
+
+  const outboundPool = outboundEnabled
+    ? new OutboundPoolManager({
+        nodeId,
+        uplinkSinks,
+        metrics,
+        onError: (error, context) => {
+          logger.warn('Connection Gateway outbound pool error', { ...context, error });
+        }
+      })
+    : undefined;
+
+  if (outboundPool) {
+    for (const driver of overrides.outboundDrivers ?? [new MockOutboundDriver()]) {
+      outboundPool.registerDriver(driver);
+    }
+  }
+
+  const outboundScheduler = outboundPool
+    ? new OutboundShardScheduler({
+        nodeId,
+        clusterState,
+        endpointStore: outboundEndpointStore,
+        leaseTtlMs,
+        reconcileIntervalMs: outboundReconcileIntervalMs,
+        onAcquire: (record) => outboundPool.acquireEndpoint(record),
+        onUpdate: (record) => outboundPool.updateEndpoint(record),
+        onRelease: (endpointId) => outboundPool.releaseEndpoint(endpointId),
+        onError: (error, context) => {
+          logger.warn('Connection Gateway outbound scheduler error', { ...context, error });
+        }
+      })
+    : undefined;
+
+  const inboundPool = inboundEnabled
+    ? new InboundPoolManager({
+        nodeId,
+        podAddr,
+        heartbeatIntervalMs,
+        leaseTtlMs,
+        tokenVerifier,
+        clusterState,
+        uplinkSinks,
+        limiter,
+        metrics,
+        onError: (error, context) => {
+          logger.warn('Connection Gateway inbound pool error', { ...context, error });
+        }
+      })
+    : undefined;
+
+  const websocketTransport = inboundPool
+    ? new WebSocketConnectionGatewayTransport({
+        path: overrides.wsPath ?? gatewayEnv.CONNECTION_GATEWAY_WS_PATH,
+        maxFrameBytes: limits.maxFrameBytes,
+        slowConsumerBufferBytes: limits.slowConsumerBufferBytes,
+        limiter,
+        handlers: {
+          onConnection: () => metrics.recordConnectionOpened(),
+          onClose: (connection, code, reason) => {
+            metrics.recordConnectionClosed();
+            void inboundPool.handleDisconnect(connection, code, reason);
+          },
+          onMessage: (connection, raw) => inboundPool.handleRawMessage(connection, raw),
+          onSlowConsumer: (connection, bufferedBytes) => {
+            metrics.recordSlowConsumer();
+            logger.warn('Connection Gateway slow consumer disconnected', {
+              transportId: connection.id,
+              bufferedBytes,
+              limit: limits.slowConsumerBufferBytes
+            });
+          },
+          onBufferBytes: (bufferedBytes) => metrics.recordStreamBufferBytes(bufferedBytes),
+          onError: (connection, error) => {
+            logger.warn('Connection Gateway WebSocket transport error', {
+              transportId: connection?.id,
+              remoteAddress: connection?.remoteAddress,
               error
             });
-          });
-        }
-      },
-      onMessage: async (connection, message) => {
-        if (message.type === 'bind') {
-          try {
-            connectionById.set(connection.id, connection);
-            const session = await service.bindConnection({
-              token: message.token,
-              metadata: message.metadata
-            });
-            const binding = { sessionId: session.id, closed: false };
-            boundConnections.set(connection.id, binding);
-            await connection.send({
-              protocol: 'connection-gateway.ws.v1',
-              type: 'bound',
-              requestId: message.requestId,
-              session
-            });
-            void pumpSessionMailbox({
-              service,
-              connection,
-              binding,
-              logger
-            });
-          } catch (error) {
-            const normalized = error instanceof Error ? error : new Error(String(error));
-            await connection.send({
-              protocol: 'connection-gateway.ws.v1',
-              type: 'error',
-              requestId: message.requestId,
-              code:
-                error instanceof RegisteredError
-                  ? error.code
-                  : 'connection_gateway.bind_failed',
-              message: normalized.message
-            });
-            connection.close(normalized);
           }
-          return;
         }
+      })
+    : undefined;
 
-        if (message.type === 'heartbeat') {
-          const binding = boundConnections.get(connection.id);
-          if (binding && !binding.closed) {
-            await service.renewOwnerLease(binding.sessionId);
-          }
-          await connection.send({
-            protocol: 'connection-gateway.ws.v1',
-            type: 'heartbeat',
-            ts: Date.now()
-          });
-          return;
-        }
+  const startedAt = Date.now();
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
-        const binding = boundConnections.get(connection.id);
-        if (!binding || binding.closed) {
-          await connection.send({
-            protocol: 'connection-gateway.ws.v1',
-            type: 'error',
-            requestId: message.type === 'metadata' ? message.requestId : message.envelope.requestId,
-            code: 'connection_gateway.unbound',
-            message: 'Gateway WebSocket connection is not bound'
-          });
-          return;
-        }
+  const startClusterHeartbeat = async () => {
+    const beat = async () => {
+      await clusterState.upsertNodeHeartbeat(
+        {
+          nodeId,
+          podAddr,
+          roles,
+          startedAt
+        },
+        nodeHeartbeatTtlMs
+      );
+    };
 
-        await service.renewOwnerLease(binding.sessionId);
-
-        if (message.type === 'metadata') {
-          try {
-            await service.updateSessionMetadata({
-              sessionId: binding.sessionId,
-              metadata: message.metadata
-            });
-          } catch (error) {
-            const normalized = error instanceof Error ? error : new Error(String(error));
-            await connection.send({
-              protocol: 'connection-gateway.ws.v1',
-              type: 'error',
-              requestId: message.requestId,
-              code:
-                error instanceof RegisteredError
-                  ? error.code
-                  : 'connection_gateway.metadata_update_failed',
-              message: normalized.message
-            });
-          }
-          return;
-        }
-
-        const envelope = message.envelope;
-        if (envelope.sessionId !== binding.sessionId) {
-          await connection.send({
-            protocol: 'connection-gateway.ws.v1',
-            type: 'error',
-            requestId: envelope.requestId,
-            code: 'connection_gateway.session_mismatch',
-            message: 'Gateway envelope session does not match bound connection'
-          });
-          return;
-        }
-
-        if (envelope.type === 'request') {
-          await service.publishRequest({
-            sessionId: envelope.sessionId,
-            envelope
-          });
-          return;
-        }
-
-        await service.publishResponse({
-          sessionId: envelope.sessionId,
-          envelope
-        });
-      },
-      onError: (connection, error) => {
-        logger.warn('Connection Gateway WebSocket transport error', {
-          connectionId: connection?.id,
-          remoteAddress: connection?.remoteAddress,
-          error
-        });
-      }
+    await beat();
+    await outboundScheduler?.start();
+    heartbeatTimer = setInterval(() => {
+      void beat().catch((error) => {
+        logger.warn('Connection Gateway node heartbeat failed', { nodeId, error });
+      });
+    }, heartbeatIntervalMs);
+    if (typeof heartbeatTimer === 'object' && 'unref' in heartbeatTimer) {
+      heartbeatTimer.unref();
     }
-  });
+  };
+
+  const drainConnections = async () => {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+
+    await outboundScheduler?.stop();
+    await outboundPool?.stop();
+    await inboundPool?.shutdown();
+    await websocketTransport?.stop();
+    await clusterState.removeNode(nodeId).catch(() => {});
+  };
+
+  const closeInfra = async () => {
+    await uplinkSinks.close().catch(() => {});
+    unregisterMetrics();
+    await clusterState.close?.().catch(() => {});
+    if (rawRedis) {
+      await rawRedis.quit().catch(() => {});
+      rawRedis = null;
+    }
+  };
+
+  const stop = async () => {
+    await drainConnections();
+    await closeInfra();
+  };
 
   return {
     nodeId,
-    redisClient,
-    mailbox,
-    service,
-    isSessionConnected,
-    disconnectSession,
+    podAddr,
+    roles,
+    inboundEnabled,
+    outboundEnabled,
+    authToken,
+    clusterState,
+    rawRedis,
+    uplinkSinks,
+    inboundPool,
+    outboundEndpointStore,
+    outboundPool,
+    outboundScheduler,
+    peerTransport,
     websocketTransport,
     metrics,
     limiter,
-    unregisterMetrics
+    mountExtraRoutes: (app: Parameters<typeof mountOutboundRoutes>[0]) => {
+      mountOutboundRoutes(app, {
+        nodeId,
+        clusterState,
+        outboundEndpointStore,
+        outboundPool,
+        peerTransport
+      });
+    },
+    startClusterHeartbeat,
+    drainConnections,
+    closeInfra,
+    stop
   };
 }
 
 export type ConnectionGatewayDeps = ReturnType<typeof makeConnectionGatewayDeps>;
 
-async function pumpSessionMailbox({
-  service,
-  connection,
-  binding,
-  logger
-}: {
-  service: ConnectionGatewayService;
-  connection: ConnectionGatewayTransportConnection;
-  binding: { sessionId: string; closed: boolean };
-  logger: ReturnType<typeof getLogger>;
-}) {
-  let afterId: string | undefined = '0-0';
-
-  while (!binding.closed) {
-    try {
-      const messages = await service.readSessionRequests({
-        sessionId: binding.sessionId,
-        afterId,
-        count: 10
-      });
-
-      if (messages.length === 0) {
-        continue;
-      }
-
-      afterId = messages[messages.length - 1].id;
-
-      for (const message of messages) {
-        await connection.send({
-          protocol: 'connection-gateway.ws.v1',
-          type: 'envelope',
-          envelope: message.envelope
-        });
-      }
-
-      await service.ackSessionRequests(
-        binding.sessionId,
-        messages.map((message) => message.id)
-      );
-    } catch (error) {
-      logger.warn('Connection Gateway WebSocket mailbox pump failed', {
-        connectionId: connection.id,
-        sessionId: binding.sessionId,
-        error
-      });
-      connection.close(error instanceof Error ? error : new Error(String(error)));
-      return;
-    }
-  }
-}

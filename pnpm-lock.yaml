@@ -161,6 +161,9 @@ importers:
 
   apps/connection-gateway:
     dependencies:
+      '@fastgpt-plugin/connection-gateway-protocol':
+        specifier: workspace:*
+        version: link:../../packages/connection-gateway-protocol
       '@fastgpt-plugin/domain':
         specifier: workspace:*
         version: link:../../packages/domain
@@ -179,10 +182,16 @@ importers:
       hono:
         specifier: ^4.13.26
         version: 4.13.26
+      ws:
+        specifier: ^8.18.3
+        version: 8.23.1
       zod:
         specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.2
       tsdown:
         specifier: 'catalog:'
         version: 0.21.10(typescript@5.9.3)
@@ -204,6 +213,9 @@ importers:
 
   apps/server:
     dependencies:
+      '@fastgpt-plugin/connection-gateway-protocol':
+        specifier: workspace:*
+        version: link:../../packages/connection-gateway-protocol
       '@fastgpt-plugin/domain':
         specifier: workspace:*
         version: link:../../packages/domain
@@ -266,6 +278,16 @@ importers:
         specifier: ^4.23.15
         version: 4.23.15
 
+  packages/connection-gateway-protocol:
+    dependencies:
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+
   packages/domain:
     dependencies:
       zod:
@@ -281,6 +303,9 @@ importers:
 
   packages/infrastructure:
     dependencies:
+      '@fastgpt-plugin/connection-gateway-protocol':
+        specifier: workspace:*
+        version: link:../connection-gateway-protocol
       '@fastgpt-sdk/otel':
         specifier: ^0.2.0
         version: 0.2.0
@@ -314,6 +339,9 @@ importers:
       undici:
         specifier: ^7.29.1
         version: 7.30.2
+      ws:
+        specifier: ^8.18.3
+        version: 8.23.1
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -327,6 +355,9 @@ importers:
       '@fastgpt-plugin/usecase':
         specifier: workspace:*
         version: link:../usecase
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.2
       date-fns:
         specifier: ^4.1.0
         version: 4.1.0
@@ -2000,6 +2031,9 @@ packages:
 
   '@types/whatwg-url@13.0.0':
     resolution: {integrity: sha512-N8WXpbE6Wgri7KUSvrmQcqrMllKZ9uxkYWMt+mCSGwNc0Hsw9VQTW7ApqI4XNrx6/SaM2QQJCzMPDEXE058s+Q==}
+
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
   '@types/yazl@3.3.0':
     resolution: {integrity: sha512-mFL6lGkk2N5u5nIxpNV/K5LW3qVSbxhJrMxYGOOxZndWxMgCamr/iCsq/1t9kd8pEwhuNP91LC5qZm/qS9pOEw==}
@@ -5439,6 +5473,10 @@ snapshots:
   '@types/whatwg-url@13.0.0':
     dependencies:
       '@types/webidl-conversions': 7.0.3
+
+  '@types/ws@8.18.2':
+    dependencies:
+      '@types/node': 25.5.0
 
   '@types/yazl@3.3.0':
     dependencies:

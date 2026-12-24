@@ -1,30 +1,30 @@
+import type {
+  ConnectionGatewayClient,
+  GatewayStreamChunk
+} from '@fastgpt-plugin/connection-gateway-protocol';
+
 import type { PluginRuntimeConfigType } from '@domain/entities/plugin.entity';
+import type { PluginDebugConnectionPort } from '@domain/ports/plugin/plugin-debug-connection.port';
 import {
   isKnownPluginEvent,
   type PluginInvokeEventNameType,
   type PluginRuntimeInvokeOptions,
   type PluginRuntimeManagerPort
 } from '@domain/ports/plugin/plugin-runtime-manager.port';
-import type { ConnectionGatewayEnvelope } from '@domain/value-objects/connection-gateway.vo';
-import {
-  CONNECTION_GATEWAY_PLUGIN_DEBUG_CONSUMER_TYPE,
-  CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
-  ConnectionGatewayPluginDebugResponsePayloadSchema,
-  ConnectionGatewayPluginDebugStreamPayloadSchema,
-  createPluginDebugCancelPayload
-} from '@domain/value-objects/connection-gateway-debug.vo';
 import { createError } from '@domain/value-objects/error.vo';
 import type { PluginUniqueIdType } from '@domain/value-objects/plugin.vo';
 import { makePluginDebugSessionSource } from '@domain/value-objects/plugin-debug-session.vo';
+import { PluginStreamMessageSchema } from '@domain/value-objects/plugin-stream.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
-import { bindAbortListener, linkAbortController } from '@shared/utils/abort';
+import { resolveDebugConnectionState } from '@infrastructure/plugin/debug-connection-liveness';
+import { linkAbortController } from '@shared/utils/abort';
 
 export type ConnectionGatewayDebugRuntimeManagerOptions = {
   enabled: boolean;
-  baseUrl?: string;
-  authToken?: string;
+  debugConnectionStore: PluginDebugConnectionPort;
+  gatewayClient?: Pick<ConnectionGatewayClient, 'getConnection' | 'stream'>;
   requestTimeoutMs: number;
   sourceForUser?: (input: { userId: string }) => string;
 };
@@ -96,7 +96,7 @@ export class ConnectionGatewayDebugRuntimeManager
       return failureResult(createError(ErrorCode.pluginRuntimeEventNotSupported));
     }
 
-    if (!this.options.enabled || !this.options.baseUrl) {
+    if (!this.options.enabled || !this.options.gatewayClient) {
       return failureResult(createError(ErrorCode.pluginRemoteDebugDisabled));
     }
 
@@ -118,23 +118,31 @@ export class ConnectionGatewayDebugRuntimeManager
     }
 
     try {
-      const session = await this.findSessionBySource(source, options?.signal);
+      const connId = await this.resolveLiveConnId(source, options?.signal);
       const requestAbortController = new AbortController();
       const abortRequest = () => {
         requestAbortController.abort(options?.signal?.reason);
       };
       const cleanupListeners = linkAbortController(options?.signal, requestAbortController);
 
-      const responses = this.publishRequestAndReadStream({
-        session,
-        invocationId: options?.invocationId,
-        timeoutMs: options?.timeout ?? this.options.requestTimeoutMs,
-        source,
-        pluginId: uniqueId.pluginId,
-        eventName,
-        payload,
-        signal: requestAbortController.signal
-      });
+      const chunks = this.options.gatewayClient.stream(
+        connId,
+        {
+          streamId: options?.invocationId,
+          timeoutMs: options?.timeout ?? this.options.requestTimeoutMs,
+          cancelReason: 'client_aborted',
+          payload: {
+            kind: 'plugin-debug.run',
+            eventName,
+            payload: {
+              ...toObjectPayload(payload),
+              pluginId: uniqueId.pluginId,
+              source
+            }
+          }
+        },
+        requestAbortController.signal
+      );
 
       return successResult(
         StreamData.create<R>((stream) => {
@@ -142,13 +150,13 @@ export class ConnectionGatewayDebugRuntimeManager
 
           stream.onClose(() => {
             cleanupListeners();
-            // 仅消费端提前关闭流时才中止网关请求，避免正常结束（end 帧）误触发 plugin-debug.cancel。
+            // 仅消费端提前关闭流时才中止网关请求，避免正常 end 误触发 stream.cancel。
             if (!producerEnded) {
               abortRequest();
             }
           });
 
-          void consumeGatewayResponses(responses, stream, requestAbortController.signal)
+          void consumeGatewayStreamChunks(chunks, stream, requestAbortController.signal)
             .then(() => {
               producerEnded = true;
               stream.close();
@@ -175,114 +183,31 @@ export class ConnectionGatewayDebugRuntimeManager
     }
   }
 
-  private async findSessionBySource(
-    source: string,
-    signal?: AbortSignal
-  ): Promise<GatewayDebugSession> {
-    const status = await this.getJson<GatewayStatusResponse>(
-      `/internal/sessions/by-source/${encodeURIComponent(source)}/status`,
+  private async resolveLiveConnId(source: string, signal?: AbortSignal): Promise<string> {
+    const resolved = await resolveDebugConnectionState({
+      source,
+      debugConnectionStore: this.options.debugConnectionStore,
+      getConnection: (connId, abortSignal) =>
+        this.options.gatewayClient!.getConnection(connId, abortSignal),
       signal
-    );
-    const session = status.data.session;
+    });
+    if (!resolved) {
+      throw createError(ErrorCode.connectionGatewaySessionNotFound, {
+        data: { source }
+      });
+    }
 
-    if (
-      !session ||
-      session.consumerType !== CONNECTION_GATEWAY_PLUGIN_DEBUG_CONSUMER_TYPE ||
-      session.status !== 'connected' ||
-      status.data.ownerAlive !== true
-    ) {
+    if (!resolved.ownerAlive) {
       throw createError(ErrorCode.connectionGatewaySessionNotFound, {
         data: {
           source,
-          status: session?.status,
-          ownerAlive: status.data.ownerAlive
+          connId: resolved.active.connId,
+          ownerAlive: false
         }
       });
     }
 
-    return session;
-  }
-
-  private async *publishRequestAndReadStream({
-    session,
-    invocationId,
-    timeoutMs,
-    source,
-    pluginId,
-    eventName,
-    payload,
-    signal
-  }: {
-    session: GatewayDebugSession;
-    invocationId?: string;
-    timeoutMs: number;
-    source: string;
-    pluginId: string;
-    eventName: PluginInvokeEventNameType;
-    payload: unknown;
-    signal?: AbortSignal;
-  }): AsyncIterable<ConnectionGatewayEnvelope> {
-    const response = await fetch(
-      `${this.baseUrl}/internal/sessions/${encodeURIComponent(session.id)}/requests:stream`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.options.authToken}`,
-          'Content-Type': 'application/json'
-        },
-        ...(signal ? { signal } : {}),
-        body: JSON.stringify({
-          timeoutMs,
-          cancelPayload: createPluginDebugCancelPayload('client_aborted'),
-          envelope: {
-            protocol: 'connection-gateway.v1',
-            sessionId: session.id,
-            generation: session.generation,
-            requestId: invocationId,
-            type: 'request',
-            consumerType: session.consumerType,
-            capability: CONNECTION_GATEWAY_PLUGIN_DEBUG_INVOKE_CAPABILITY,
-            createdAt: Date.now(),
-            payload: {
-              kind: 'plugin-debug.run',
-              eventName,
-              payload: {
-                ...toObjectPayload(payload),
-                pluginId,
-                source
-              }
-            }
-          }
-        })
-      }
-    );
-
-    if (!response.ok || !response.body) {
-      const text = await response.text();
-      throw new Error(`Gateway stream request failed: ${response.status} ${text}`);
-    }
-
-    yield* readNdjsonEnvelopes(response.body, signal);
-  }
-
-  private async getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-    const response = await fetch(`${this.baseUrl}${path}`, {
-      headers: {
-        Authorization: `Bearer ${this.options.authToken}`
-      },
-      ...(signal ? { signal } : {})
-    });
-    const text = await response.text();
-
-    if (!response.ok) {
-      throw new Error(`Gateway request failed: ${response.status} ${text}`);
-    }
-
-    return JSON.parse(text) as T;
-  }
-
-  private get baseUrl(): string {
-    return this.options.baseUrl?.replace(/\/+$/, '') ?? '';
+    return resolved.active.connId;
   }
 
   private resolveSource(debug: ConnectionGatewayDebugRuntimeInvokeOptions['debug']): string | null {
@@ -308,104 +233,29 @@ function toObjectPayload(payload: unknown): Record<string, unknown> {
     : {};
 }
 
-type GatewayDebugSession = {
-  id: string;
-  consumerType: string;
-  generation: number;
-  status: string;
-};
-
-type GatewayStatusResponse = {
-  data: {
-    session: GatewayDebugSession | null;
-    ownerAlive?: boolean;
-  };
-};
-
-async function consumeGatewayResponses<R>(
-  responses: AsyncIterable<ConnectionGatewayEnvelope>,
+async function consumeGatewayStreamChunks<R>(
+  chunks: AsyncIterable<GatewayStreamChunk>,
   stream: StreamData<R>,
   signal?: AbortSignal
 ): Promise<void> {
-  for await (const envelope of responses) {
+  for await (const chunk of chunks) {
     if (signal?.aborted) {
       return;
     }
 
-    if (envelope.type === 'response') {
-      const response = ConnectionGatewayPluginDebugResponsePayloadSchema.parse(envelope.payload);
-      if (response.kind === 'plugin-debug.error') {
-        throw new Error(response.message);
-      }
+    if (chunk.type === 'data') {
+      const parsed = PluginStreamMessageSchema.parse(chunk.payload);
+      stream.write(parsed as R);
       continue;
     }
 
-    if (envelope.type !== 'stream') {
-      continue;
+    if (chunk.type === 'error') {
+      throw new Error(chunk.message);
     }
 
-    const frame = ConnectionGatewayPluginDebugStreamPayloadSchema.parse(envelope.payload);
-    if (frame.event === 'chunk') {
-      stream.write(frame.data as R);
-      continue;
+    if (chunk.type === 'end') {
+      return;
     }
-
-    if (frame.event === 'error') {
-      throw new Error(frame.message);
-    }
-
-    return;
   }
 }
 
-async function* readNdjsonEnvelopes(
-  body: ReadableStream<Uint8Array>,
-  signal?: AbortSignal
-): AsyncIterable<ConnectionGatewayEnvelope> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-
-  const cleanupAbort = bindAbortListener(signal, () => {
-    void reader.cancel().catch(() => {});
-  });
-
-  try {
-    while (true) {
-      if (signal?.aborted) {
-        return;
-      }
-
-      const { done, value } = await reader.read();
-      if (signal?.aborted) {
-        return;
-      }
-
-      buffer += decoder.decode(value, { stream: !done });
-
-      while (true) {
-        const newlineIndex = buffer.indexOf('\n');
-        if (newlineIndex < 0) {
-          break;
-        }
-
-        const line = buffer.slice(0, newlineIndex).trim();
-        buffer = buffer.slice(newlineIndex + 1);
-        if (line) {
-          yield JSON.parse(line) as ConnectionGatewayEnvelope;
-        }
-      }
-
-      if (done) {
-        const trailing = buffer.trim();
-        if (trailing) {
-          yield JSON.parse(trailing) as ConnectionGatewayEnvelope;
-        }
-        return;
-      }
-    }
-  } finally {
-    cleanupAbort();
-    reader.releaseLock();
-  }
-}

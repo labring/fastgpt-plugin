@@ -1,6 +1,10 @@
 import os from 'node:os';
 import path from 'node:path';
 
+import {
+  type GatewayRole,
+  GatewayRoleSchema
+} from '@fastgpt-plugin/connection-gateway-protocol';
 import { z } from 'zod';
 
 import { BoolStringSchema, PositiveIntSchema } from '@domain/value-objects/baisc.vo';
@@ -96,7 +100,85 @@ function normalizeRuntimeEnv(runtimeEnv: NodeJS.ProcessEnv): Record<string, stri
 
 const NodeEnvSchema = z.enum(['development', 'production', 'test']).default('development');
 
-const CommonEnvSchema = {
+const GatewayRolesEnvSchema = z
+  .string()
+  .default('inbound,outbound')
+  .transform((value, ctx): GatewayRole[] => {
+    const items = value
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+
+    if (items.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'CONNECTION_GATEWAY_ROLES must contain at least one role (inbound, outbound)'
+      });
+      return [];
+    }
+
+    const parsed: GatewayRole[] = [];
+    for (const item of items) {
+      const role = GatewayRoleSchema.safeParse(item);
+      if (!role.success) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Invalid CONNECTION_GATEWAY_ROLES entry: ${item}`
+        });
+        return [];
+      }
+      if (!parsed.includes(role.data)) {
+        parsed.push(role.data);
+      }
+    }
+
+    return parsed;
+  });
+
+export const GatewayUpstreamSinkConfigSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('http'),
+    url: z.url(),
+    authToken: z.string().min(1).optional(),
+    hmacSecret: z.string().min(1).optional(),
+    timeoutMs: z.number().int().positive().default(5_000),
+    maxRetries: z.number().int().min(0).max(5).default(2)
+  })
+]);
+export type GatewayUpstreamSinkConfig = z.infer<typeof GatewayUpstreamSinkConfigSchema>;
+
+const GatewayUpstreamSinksEnvSchema = z
+  .string()
+  .optional()
+  .transform((value, ctx): Record<string, GatewayUpstreamSinkConfig> => {
+    if (!value) {
+      return {};
+    }
+
+    let raw: unknown;
+    try {
+      raw = JSON.parse(value);
+    } catch {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'CONNECTION_GATEWAY_UPSTREAM_SINKS must be valid JSON'
+      });
+      return {};
+    }
+
+    const parsed = z.record(z.string().min(1), GatewayUpstreamSinkConfigSchema).safeParse(raw);
+    if (!parsed.success) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Invalid CONNECTION_GATEWAY_UPSTREAM_SINKS: ${parsed.error.message}`
+      });
+      return {};
+    }
+
+    return parsed.data;
+  });
+
+const SharedRuntimeEnvSchema = {
   NODE_ENV: NodeEnvSchema,
 
   // 代理
@@ -105,15 +187,7 @@ const CommonEnvSchema = {
   NO_PROXY: z.string().optional(),
   ALL_PROXY: z.string().optional(),
 
-  // 数据库
-  MONGODB_URI: z
-    .string()
-    .nonempty()
-    .default(
-      'mongodb://username:password@localhost:27017/fastgpt?authSource=admin&directConnection=true'
-    ),
-  MONGO_MAX_LINK: PositiveIntSchema.default(20),
-  SYNC_INDEX: BoolStringSchema.default(true),
+  // Redis
   REDIS_URL: z.string().nonempty().default('redis://default:password@localhost:6379/0'),
 
   // 日志
@@ -135,6 +209,20 @@ const CommonEnvSchema = {
   METRICS_INCLUDE_HOSTNAME: BoolStringSchema.default(true),
   SERVICE_INSTANCE_ID: z.string().optional(),
   DEPLOYMENT_ENVIRONMENT: z.string().optional()
+};
+
+const CommonEnvSchema = {
+  ...SharedRuntimeEnvSchema,
+
+  // MongoDB（仅业务服务需要，connection-gateway 不依赖 Mongo）
+  MONGODB_URI: z
+    .string()
+    .nonempty()
+    .default(
+      'mongodb://username:password@localhost:27017/fastgpt?authSource=admin&directConnection=true'
+    ),
+  MONGO_MAX_LINK: PositiveIntSchema.default(20),
+  SYNC_INDEX: BoolStringSchema.default(true)
 };
 
 const ServerEnvShape = {
@@ -254,22 +342,27 @@ const ServerEnvSchema = z
   }));
 
 const GatewayEnvSchema = z.object({
-  ...CommonEnvSchema,
+  ...SharedRuntimeEnvSchema,
 
   // Connection Gateway 服务配置
   CONNECTION_GATEWAY_PORT: PositiveIntSchema.min(1024).max(65535).default(3010),
   CONNECTION_GATEWAY_WS_PORT: PositiveIntSchema.min(1024).max(65535).default(3011),
   CONNECTION_GATEWAY_WS_PATH: z.string().min(1).default('/connection-gateway/v1'),
+  CONNECTION_GATEWAY_ROLES: GatewayRolesEnvSchema,
+  CONNECTION_GATEWAY_STATE_DRIVER: z.enum(['redis', 'memory']).default('redis'),
+  CONNECTION_GATEWAY_REDIS_PREFIX: z.string().min(1).default('gw:'),
   CONNECTION_GATEWAY_NODE_ID: z.string().optional(),
-  CONNECTION_GATEWAY_SESSION_TTL_MS: PositiveIntSchema.default(60_000),
-  CONNECTION_GATEWAY_OWNER_LEASE_TTL_MS: PositiveIntSchema.default(15_000),
-  CONNECTION_GATEWAY_MAILBOX_MAXLEN: PositiveIntSchema.default(1_000),
-  CONNECTION_GATEWAY_MAILBOX_BLOCK_MS: PositiveIntSchema.default(5_000),
+  CONNECTION_GATEWAY_INTERNAL_URL: z.url().optional(),
+  POD_IP: z.string().optional(),
+  CONNECTION_GATEWAY_HEARTBEAT_INTERVAL_MS: PositiveIntSchema.default(5_000),
+  CONNECTION_GATEWAY_NODE_HEARTBEAT_TTL_MS: PositiveIntSchema.default(15_000),
+  CONNECTION_GATEWAY_LEASE_TTL_MS: PositiveIntSchema.default(15_000),
+  CONNECTION_GATEWAY_OUTBOUND_RECONCILE_INTERVAL_MS: PositiveIntSchema.default(10_000),
   CONNECTION_GATEWAY_MAX_CONNECTIONS: PositiveIntSchema.default(5_000),
-  CONNECTION_GATEWAY_MAX_SESSIONS_PER_SUBJECT: PositiveIntSchema.default(5),
-  CONNECTION_GATEWAY_MAX_IN_FLIGHT_PER_SESSION: PositiveIntSchema.default(50),
-  CONNECTION_GATEWAY_MAX_ENVELOPE_BYTES: PositiveIntSchema.default(1024 * 1024),
+  CONNECTION_GATEWAY_MAX_IN_FLIGHT_PER_CONNECTION: PositiveIntSchema.default(50),
+  CONNECTION_GATEWAY_MAX_FRAME_BYTES: PositiveIntSchema.default(1024 * 1024),
   CONNECTION_GATEWAY_SLOW_CONSUMER_BUFFER_BYTES: PositiveIntSchema.default(8 * 1024 * 1024),
+  CONNECTION_GATEWAY_UPSTREAM_SINKS: GatewayUpstreamSinksEnvSchema,
 
   // 认证配置
   AUTH_TOKEN: AuthTokenSchema,
@@ -372,9 +465,6 @@ export type GatewayEnv = Pick<
   | 'HTTPS_PROXY'
   | 'NO_PROXY'
   | 'ALL_PROXY'
-  | 'MONGODB_URI'
-  | 'MONGO_MAX_LINK'
-  | 'SYNC_INDEX'
   | 'REDIS_URL'
   | 'LOG_ENABLE_CONSOLE'
   | 'LOG_CONSOLE_LEVEL'
@@ -398,16 +488,21 @@ export type GatewayEnv = Pick<
   CONNECTION_GATEWAY_PORT: number;
   CONNECTION_GATEWAY_WS_PORT: number;
   CONNECTION_GATEWAY_WS_PATH: string;
+  CONNECTION_GATEWAY_ROLES: GatewayRole[];
+  CONNECTION_GATEWAY_STATE_DRIVER: 'redis' | 'memory';
+  CONNECTION_GATEWAY_REDIS_PREFIX: string;
   CONNECTION_GATEWAY_NODE_ID?: string;
-  CONNECTION_GATEWAY_SESSION_TTL_MS: number;
-  CONNECTION_GATEWAY_OWNER_LEASE_TTL_MS: number;
-  CONNECTION_GATEWAY_MAILBOX_MAXLEN: number;
-  CONNECTION_GATEWAY_MAILBOX_BLOCK_MS: number;
+  CONNECTION_GATEWAY_INTERNAL_URL?: string;
+  POD_IP?: string;
+  CONNECTION_GATEWAY_HEARTBEAT_INTERVAL_MS: number;
+  CONNECTION_GATEWAY_NODE_HEARTBEAT_TTL_MS: number;
+  CONNECTION_GATEWAY_LEASE_TTL_MS: number;
+  CONNECTION_GATEWAY_OUTBOUND_RECONCILE_INTERVAL_MS: number;
   CONNECTION_GATEWAY_MAX_CONNECTIONS: number;
-  CONNECTION_GATEWAY_MAX_SESSIONS_PER_SUBJECT: number;
-  CONNECTION_GATEWAY_MAX_IN_FLIGHT_PER_SESSION: number;
-  CONNECTION_GATEWAY_MAX_ENVELOPE_BYTES: number;
+  CONNECTION_GATEWAY_MAX_IN_FLIGHT_PER_CONNECTION: number;
+  CONNECTION_GATEWAY_MAX_FRAME_BYTES: number;
   CONNECTION_GATEWAY_SLOW_CONSUMER_BUFFER_BYTES: number;
+  CONNECTION_GATEWAY_UPSTREAM_SINKS: Record<string, GatewayUpstreamSinkConfig>;
 };
 
 export const serverEnv: ServerEnv = createLazyValidatedEnv<ServerEnv>(ServerEnvSchema);

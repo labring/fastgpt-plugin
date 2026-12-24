@@ -1,19 +1,28 @@
-import type { ConnectionGatewayResourceLimits } from '@domain/value-objects/connection-gateway.vo';
-import { createError } from '@domain/value-objects/error.vo';
+import {
+  GatewayProtocolErrorCode,
+  type GatewayResourceLimits
+} from '@fastgpt-plugin/connection-gateway-protocol';
 
-import { ErrorCode } from '../errors/error.registry';
+import { GatewayError } from './gateway-error';
 
 export class ConnectionGatewayResourceLimiter {
   private activeConnections = 0;
-  private readonly inFlightBySession = new Map<string, number>();
+  private readonly inFlightByConnection = new Map<string, number>();
 
-  constructor(readonly limits: ConnectionGatewayResourceLimits) {}
+  constructor(readonly limits: GatewayResourceLimits) {}
+
+  hasConnectionCapacity(): boolean {
+    return this.activeConnections < this.limits.maxConnections;
+  }
 
   acquireConnection(): void {
     if (this.activeConnections >= this.limits.maxConnections) {
-      throw createError(ErrorCode.connectionGatewayResourceLimitExceeded, {
-        data: { limit: 'maxConnections', max: this.limits.maxConnections }
-      });
+      throw new GatewayError(
+        GatewayProtocolErrorCode.resourceLimitExceeded,
+        429,
+        `Max connections limit exceeded (${this.limits.maxConnections})`,
+        { limit: 'maxConnections', max: this.limits.maxConnections }
+      );
     }
     this.activeConnections += 1;
   }
@@ -22,53 +31,52 @@ export class ConnectionGatewayResourceLimiter {
     this.activeConnections = Math.max(0, this.activeConnections - 1);
   }
 
-  assertSessionBudget(subject: string, activeSessions: number): void {
-    if (activeSessions >= this.limits.maxSessionsPerSubject) {
-      throw createError(ErrorCode.connectionGatewayResourceLimitExceeded, {
-        data: {
-          limit: 'maxSessionsPerSubject',
-          subject,
-          max: this.limits.maxSessionsPerSubject
+  acquireInFlight(connId: string): void {
+    const current = this.inFlightByConnection.get(connId) ?? 0;
+    if (current >= this.limits.maxInFlightPerConnection) {
+      throw new GatewayError(
+        GatewayProtocolErrorCode.resourceLimitExceeded,
+        429,
+        `Max in-flight streams limit exceeded (${this.limits.maxInFlightPerConnection})`,
+        {
+          limit: 'maxInFlightPerConnection',
+          connId,
+          max: this.limits.maxInFlightPerConnection
         }
-      });
-    }
-  }
-
-  acquireInFlight(sessionId: string): void {
-    const current = this.inFlightBySession.get(sessionId) ?? 0;
-    if (current >= this.limits.maxInFlightPerSession) {
-      throw createError(ErrorCode.connectionGatewayResourceLimitExceeded, {
-        data: {
-          limit: 'maxInFlightPerSession',
-          sessionId,
-          max: this.limits.maxInFlightPerSession
-        }
-      });
+      );
     }
 
-    this.inFlightBySession.set(sessionId, current + 1);
+    this.inFlightByConnection.set(connId, current + 1);
   }
 
-  releaseInFlight(sessionId: string): void {
-    const current = this.inFlightBySession.get(sessionId) ?? 0;
+  releaseInFlight(connId: string): void {
+    const current = this.inFlightByConnection.get(connId) ?? 0;
     if (current <= 1) {
-      this.inFlightBySession.delete(sessionId);
+      this.inFlightByConnection.delete(connId);
       return;
     }
 
-    this.inFlightBySession.set(sessionId, current - 1);
+    this.inFlightByConnection.set(connId, current - 1);
   }
 
-  assertEnvelopeBytes(value: unknown): number {
-    const bytes = Buffer.byteLength(JSON.stringify(value), 'utf8');
+  assertFrameBytes(value: string | Buffer | unknown, overrideMaxBytes?: number): number {
+    const maxBytes = overrideMaxBytes
+      ? Math.min(overrideMaxBytes, this.limits.maxFrameBytes)
+      : this.limits.maxFrameBytes;
+    const bytes =
+      typeof value === 'string'
+        ? Buffer.byteLength(value, 'utf8')
+        : Buffer.isBuffer(value)
+          ? value.byteLength
+          : Buffer.byteLength(JSON.stringify(value), 'utf8');
 
-    if (bytes > this.limits.maxEnvelopeBytes) {
-      throw createError(ErrorCode.connectionGatewayEnvelopeTooLarge, {
-        data: {
-          max: this.limits.maxEnvelopeBytes,
-          actual: bytes
-        }
-      });
+    if (bytes > maxBytes) {
+      throw new GatewayError(
+        GatewayProtocolErrorCode.frameTooLarge,
+        413,
+        `Gateway frame exceeds max size (${bytes} > ${maxBytes})`,
+        { max: maxBytes, actual: bytes }
+      );
     }
 
     return bytes;
@@ -78,11 +86,12 @@ export class ConnectionGatewayResourceLimiter {
     return this.activeConnections;
   }
 
-  getInFlightRequests(): number {
+  getInFlightCount(): number {
     let count = 0;
-    for (const value of this.inFlightBySession.values()) {
+    for (const value of this.inFlightByConnection.values()) {
       count += value;
     }
     return count;
   }
 }
+

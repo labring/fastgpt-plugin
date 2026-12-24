@@ -179,14 +179,9 @@ function registerConnectionGatewayGauges({
       read: (metrics) => metrics.activeConnections
     },
     {
-      name: 'fastgpt.plugin.connection_gateway.sessions.active',
-      unit: '{session}',
-      read: (metrics) => metrics.activeSessions
-    },
-    {
-      name: 'fastgpt.plugin.connection_gateway.requests.in_flight',
-      unit: '{request}',
-      read: (metrics) => metrics.inFlightRequests
+      name: 'fastgpt.plugin.connection_gateway.streams.in_flight',
+      unit: '{stream}',
+      read: (metrics) => metrics.inFlightStreams
     },
     {
       name: 'fastgpt.plugin.connection_gateway.stream.buffer.bytes',
@@ -199,19 +194,29 @@ function registerConnectionGatewayGauges({
       read: (metrics) => metrics.slowConsumers
     },
     {
-      name: 'fastgpt.plugin.connection_gateway.owner_lease.expiries',
-      unit: '{expiry}',
-      read: (metrics) => metrics.ownerLeaseExpiries
+      name: 'fastgpt.plugin.connection_gateway.peer.forwarded',
+      unit: '{request}',
+      read: (metrics) => metrics.forwardedRequests
     },
     {
-      name: 'fastgpt.plugin.connection_gateway.mailbox.lag',
-      unit: '{message}',
-      read: (metrics) => metrics.mailbox.lag
-    },
-    {
-      name: 'fastgpt.plugin.connection_gateway.mailbox.redis_round_trip',
+      name: 'fastgpt.plugin.connection_gateway.redis.round_trip',
       unit: 'ms',
-      read: (metrics) => metrics.mailbox.redisRoundTripMs
+      read: (metrics) => metrics.redisRoundTripMs
+    },
+    {
+      name: 'fastgpt.plugin.connection_gateway.outbound.endpoints.owned',
+      unit: '{endpoint}',
+      read: (metrics) => metrics.outbound.ownedEndpoints
+    },
+    {
+      name: 'fastgpt.plugin.connection_gateway.outbound.endpoints.connected',
+      unit: '{endpoint}',
+      read: (metrics) => metrics.outbound.connectedEndpoints
+    },
+    {
+      name: 'fastgpt.plugin.connection_gateway.outbound.deliveries.failed',
+      unit: '{event}',
+      read: (metrics) => metrics.outbound.failedDeliveries
     },
     {
       name: 'fastgpt.plugin.connection_gateway.limit.connections.max',
@@ -219,19 +224,14 @@ function registerConnectionGatewayGauges({
       read: (metrics) => metrics.limits.maxConnections
     },
     {
-      name: 'fastgpt.plugin.connection_gateway.limit.sessions_per_subject.max',
-      unit: '{session}',
-      read: (metrics) => metrics.limits.maxSessionsPerSubject
+      name: 'fastgpt.plugin.connection_gateway.limit.in_flight_per_connection.max',
+      unit: '{stream}',
+      read: (metrics) => metrics.limits.maxInFlightPerConnection
     },
     {
-      name: 'fastgpt.plugin.connection_gateway.limit.in_flight_per_session.max',
-      unit: '{request}',
-      read: (metrics) => metrics.limits.maxInFlightPerSession
-    },
-    {
-      name: 'fastgpt.plugin.connection_gateway.limit.envelope.bytes',
+      name: 'fastgpt.plugin.connection_gateway.limit.frame.bytes',
       unit: 'By',
-      read: (metrics) => metrics.limits.maxEnvelopeBytes
+      read: (metrics) => metrics.limits.maxFrameBytes
     }
   ];
 

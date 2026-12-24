@@ -1,0 +1,23 @@
+{
+  "name": "@fastgpt-plugin/connection-gateway-protocol",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Business-agnostic protocol, token, and HTTP client for FastGPT Connection Gateway",
+  "type": "module",
+  "scripts": {},
+  "license": "Apache-2.0",
+  "dependencies": {
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "typescript": "catalog:"
+  },
+  "exports": {
+    ".": {
+      "import": "./src/index.ts"
+    },
+    "./*": {
+      "import": "./src/*.ts"
+    }
+  }
+}
