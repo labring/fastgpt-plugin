@@ -82,13 +82,15 @@ export const pluginRuntimeManager = new CompositePluginRuntimeManager({
 export const toolManager = ToolManager.getInstance({
   pluginRepo,
   pluginRuntimeManager,
-  fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL
+  fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL,
+  getServerVersion: getPluginServerVersion
 });
 
 export const moderationManager = ModerationManager.getInstance({
   pluginRepo,
   pluginRuntimeManager,
-  fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL
+  fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL,
+  getServerVersion: getPluginServerVersion
 });
 
 export const pluginDebugSessionRepo = new RedisPluginDebugSessionRepo(

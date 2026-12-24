@@ -219,6 +219,28 @@ describe('ModerationManager.check', () => {
       })
     );
   });
+
+  it('rejects incompatible moderation plugin before runtime invoke with explicit version error', async () => {
+    getPluginByUserPluginId.mockResolvedValue(
+      successResult(
+        makeModeration({
+          version: '2.0.0',
+          engines: { pluginServer: '>=1.4.0' }
+        })
+      )
+    );
+
+    const [result, err] = await createManager({
+      getServerVersion: () => '1.3.2'
+    }).check(checkInput());
+
+    expect(result).toBeNull();
+    expect(err?.code).toBe(ErrorCode.operationFailed);
+    expect(err?.reason.en).toContain('>=1.4.0');
+    expect(err?.reason.en).toContain('1.3.2');
+    expect(err?.reason['zh-CN']).toContain('>=1.4.0');
+    expect(invoke).not.toHaveBeenCalled();
+  });
 });
 
 describe('ModerationManager.detail', () => {
