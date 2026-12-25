@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -108,7 +107,10 @@ function isAllowedWorkerBuiltin(specifier: string): boolean {
   return NODE_COMPAT_BUILTINS.has(specifier) || WORKER_RUNTIME_BUILTINS.has(specifier);
 }
 
-const require = createRequire(import.meta.url);
+function resolveZodEsmEntry(): string {
+  // Resolve zod's ESM entry so Rolldown can tree-shake unused schemas instead of inlining the full CJS bundle.
+  return fileURLToPath(import.meta.resolve('zod'));
+}
 
 const COWORKERD_TENANT_ID_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const COWORKERD_IDENTIFIER_REGEX = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -186,7 +188,7 @@ export async function compileWorker(options: WorkerCompileOptions): Promise<stri
             }
             // tsdown treats peer dependencies as external by default. The Worker build must inline
             // the SDK's runtime schemas rather than emit an unresolved `import "zod"` in its bundle.
-            if (id === 'zod') return require.resolve('zod');
+            if (id === 'zod') return resolveZodEsmEntry();
             if (id === '@fastgpt-plugin/sdk-factory') return localModule('worker');
             if (id === '@fastgpt-plugin/sdk-factory/runtime-shim') return localModule('runtime-shim');
             if (id.startsWith('@fastgpt-plugin/sdk-factory/')) {

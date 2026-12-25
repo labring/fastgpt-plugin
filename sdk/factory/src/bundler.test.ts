@@ -216,6 +216,12 @@ export default defineToolSet({
     ).rejects.toThrow('Worker limits can only be set on an activating upload');
   }, 20000);
 
+  it('resolves zod via its ESM entry so minimal SDK bundles stay tree-shaken', async () => {
+    const result = await buildWorkerBundle(await fixture());
+    expect(Buffer.byteLength(result.code)).toBeLessThan(250 * 1024);
+    expect(JSON.parse(await execute(result.code, false))).toEqual({ text: 'Hi Alice' });
+  }, 20000);
+
   it('allows nodejs_compat builtins and preserves native import.meta.url for createRequire in bundledInput mode', async () => {
     const options = await fixture(`
       import { Buffer } from 'node:buffer';
