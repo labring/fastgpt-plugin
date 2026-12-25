@@ -472,12 +472,6 @@ const createOceanBaseTableLockRunner = (
   logger: Logger
 ): OceanBaseMigrationLockRunner => ({
   withLock: async ({ key, ttlMs, renewIntervalMs, waitTimeoutMs, retryIntervalMs, signal, fn }) => {
-    await ensureTable(
-      db,
-      OCEANBASE_MIGRATION_LOCKS_DDL,
-      `Failed to ensure OceanBase DDL migration lock table "${OCEANBASE_MIGRATION_LOCK_TABLE_NAME}"`
-    );
-
     const ownerToken = randomUUID();
     const ttlMicros = ttlMs * 1_000;
     const deadlineAt = Date.now() + waitTimeoutMs;
@@ -501,6 +495,13 @@ const createOceanBaseTableLockRunner = (
       }
     };
 
+    assertWaitBudget();
+    await ensureTable(
+      db,
+      OCEANBASE_MIGRATION_LOCKS_DDL,
+      `Failed to ensure OceanBase DDL migration lock table "${OCEANBASE_MIGRATION_LOCK_TABLE_NAME}"`
+    );
+
     const tryAcquire = async (): Promise<boolean> => {
       const startedAt = Date.now();
       try {
@@ -521,14 +522,23 @@ const createOceanBaseTableLockRunner = (
       }
 
       const takeoverStartedAt = Date.now();
-      const takeoverResult = await sql`
-        UPDATE ${sql.id(OCEANBASE_MIGRATION_LOCK_TABLE_NAME)}
-        SET \`owner_token\` = ${ownerToken},
-            \`acquired_at\` = UTC_TIMESTAMP(3),
-            \`expires_at\` = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${sql.raw(String(ttlMicros))} MICROSECOND)
-        WHERE \`lock_key\` = ${key}
-          AND \`expires_at\` <= UTC_TIMESTAMP(3)
-      `.execute(db);
+      let takeoverResult;
+      try {
+        takeoverResult = await sql`
+          UPDATE ${sql.id(OCEANBASE_MIGRATION_LOCK_TABLE_NAME)}
+          SET \`owner_token\` = ${ownerToken},
+              \`acquired_at\` = UTC_TIMESTAMP(3),
+              \`expires_at\` = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL ${sql.raw(String(ttlMicros))} MICROSECOND)
+          WHERE \`lock_key\` = ${key}
+            AND \`expires_at\` <= UTC_TIMESTAMP(3)
+        `.execute(db);
+      } catch (takeoverError) {
+        throw new OceanBaseMigrationError({
+          reason: 'execution_failed',
+          message: `Failed to take over expired OceanBase DDL migration lock "${key}"`,
+          cause: takeoverError
+        });
+      }
 
       if ((takeoverResult.numAffectedRows ?? 0n) === 1n) {
         localExpiresAt = takeoverStartedAt + ttlMs;
@@ -757,7 +767,15 @@ export const runOceanBaseMigrations = async ({
           }
 
           const concurrent = await readSingleLedgerRow(db, migration.id);
-          if (concurrent !== undefined && concurrent.checksum === expectedChecksum) {
+          if (concurrent === undefined) {
+            throw new OceanBaseMigrationError({
+              reason: 'execution_failed',
+              migrationId: migration.id,
+              message: `Concurrent ledger conflict for OceanBase DDL migration "${migration.id}" could not be reloaded`,
+              cause: error
+            });
+          }
+          if (concurrent.checksum === expectedChecksum) {
             skippedApplied.push(migration.id);
             continue;
           }

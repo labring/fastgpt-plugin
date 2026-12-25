@@ -358,8 +358,11 @@ const isKyselyMysqlPoolConnection = (value: unknown): value is MysqlPoolConnecti
 
 const isOkPacket = (
   value: unknown
-): value is { insertId?: number | string; affectedRows?: number; changedRows?: number } =>
-  typeof value === 'object' && value !== null && 'insertId' in value && 'affectedRows' in value;
+): value is {
+  insertId?: number | string;
+  affectedRows?: number | string;
+  changedRows?: number | string;
+} => typeof value === 'object' && value !== null && 'insertId' in value && 'affectedRows' in value;
 
 const createManagedOceanBasePool = ({
   poolOptions,
@@ -935,6 +938,9 @@ export class OceanBaseClient {
       this._logger.info('Initing OceanBase');
       const db = this.getDb();
       await sql`SELECT 1 AS ok`.execute(db);
+      if (this._closed) {
+        return;
+      }
       this._initialized = true;
       this._logger.info('OceanBase initialized successfully');
     })().finally(() => {

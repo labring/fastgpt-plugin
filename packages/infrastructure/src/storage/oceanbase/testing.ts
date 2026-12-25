@@ -44,9 +44,11 @@ export const buildIsolatedOceanBaseDatabaseName = (prefix = ISOLATED_DB_PREFIX):
     .toLowerCase()
     .replace(/[^a-z0-9_]/g, '_')
     .replace(/^_+|_+$/g, '');
-  const safePrefix = normalizedPrefix.startsWith(ISOLATED_DB_PREFIX)
-    ? normalizedPrefix
-    : `${ISOLATED_DB_PREFIX}_${normalizedPrefix || 'db'}`;
+  const safePrefix =
+    normalizedPrefix === ISOLATED_DB_PREFIX ||
+    normalizedPrefix.startsWith(`${ISOLATED_DB_PREFIX}_`)
+      ? normalizedPrefix
+      : `${ISOLATED_DB_PREFIX}_${normalizedPrefix || 'db'}`;
   const suffix = `_w${getWorkerToken()}_${randomUUID().replaceAll('-', '').slice(0, 10)}`;
   const maxPrefixLen = MAX_MYSQL_DB_NAME_LENGTH - suffix.length;
   const dbName = `${safePrefix.slice(0, Math.max(ISOLATED_DB_PREFIX.length, maxPrefixLen))}${suffix}`;
