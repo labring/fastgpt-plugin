@@ -19,6 +19,7 @@
     "name": "运行时与运维",
     "children": {
       "local-pool": "本地进程池与热更新",
+      "coworkerd": "Coworkerd 隔离运行时",
       "metrics": "运行时指标与监控"
     }
   },

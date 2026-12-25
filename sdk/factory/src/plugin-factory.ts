@@ -12,41 +12,31 @@ import {
 } from '@infrastructure/plugin/plugin-runtime/ports/channel';
 import { getErrText } from '@shared/utils/err';
 
+import {
+  isPluginBuildMode,
+  PLUGIN_BUILD_GUARD_GLOBAL_KEY,
+  type PluginAppState,
+  type PluginAppStateField,
+  type PluginLifecycleHooks,
+  type PluginShutdownFn,
+  type PluginStartupFn
+} from './lifecycle.type';
 import { configurePluginProxy } from './proxy';
 import {
   LOCAL_DEBUG_RUNTIME_GLOBAL_KEY,
   type LocalDebugRuntimeLike,
-  PLUGIN_BUILD_GUARD_GLOBAL_KEY,
   type PluginRuntimeChannel
 } from './runtime-channel.type';
 
-export { PLUGIN_BUILD_GUARD_GLOBAL_KEY };
-
-export type PluginAppState<TStartup = undefined> = Readonly<TStartup>;
-
-export type PluginAppStateField<TStartup = undefined> = 0 extends 1 & TStartup
-  ? { appState: any }
-  : [TStartup] extends [undefined]
-    ? { appState?: undefined }
-    : { appState: PluginAppState<TStartup> };
-
-export type PluginStartupFn<TStartup = undefined> = () => TStartup | Promise<TStartup>;
-
-export type PluginShutdownFn<TStartup = undefined> = (
-  appState: PluginAppState<TStartup>
-) => void | Promise<void>;
-
-export type PluginLifecycleHooks<TStartup = undefined> = {
-  startup?: PluginStartupFn<TStartup>;
-  shutdown?: PluginShutdownFn<TStartup>;
+export {
+  isPluginBuildMode,
+  PLUGIN_BUILD_GUARD_GLOBAL_KEY,
+  type PluginAppState,
+  type PluginAppStateField,
+  type PluginLifecycleHooks,
+  type PluginShutdownFn,
+  type PluginStartupFn
 };
-
-export function isPluginBuildMode(): boolean {
-  const store = globalThis as typeof globalThis & {
-    [PLUGIN_BUILD_GUARD_GLOBAL_KEY]?: boolean;
-  };
-  return store[PLUGIN_BUILD_GUARD_GLOBAL_KEY] === true;
-}
 
 /**
  * Plugin 侧基类，管理生命周期（startup、ready 信号、shutdown 与信号处理）。
@@ -64,6 +54,10 @@ export abstract class PluginFactory<TStartup = undefined> {
 
   /** 该 factory 声明的插件类型，用于构建产物的 manifest.json 与调试会话 */
   public abstract getPluginType(): PluginTypeType;
+
+  public getLifecycle(): PluginLifecycleHooks<TStartup> {
+    return this.lifecycle;
+  }
 
   protected getChannel() {
     if (!this.channel) {

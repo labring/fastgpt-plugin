@@ -81,6 +81,7 @@ export async function buildPluginPackage(options: PluginBuildOptions): Promise<P
   await assertPathExists(indexPath, `找不到 index.ts 文件: ${indexPath}`);
 
   const readmeFiles = await findReadmeFiles(entryDir);
+  const buildAlias = await loadPluginBuildAlias(entryDir);
 
   const tStart = Date.now();
   let tCopy = 0;
@@ -100,6 +101,7 @@ export async function buildPluginPackage(options: PluginBuildOptions): Promise<P
     const tBuildStart = Date.now();
     await tsdownBuild({
       config: false,
+      ...(buildAlias ? { alias: buildAlias } : {}),
       deps: {
         alwaysBundle: (id) => !isSdkFactoryImport(id),
         neverBundle: [SDK_FACTORY_PACKAGE, `${SDK_FACTORY_PACKAGE}/*`]
@@ -458,6 +460,77 @@ export function toManifestJsonSchema(schema: unknown): unknown {
 
   return normalized;
 }
+const PluginPackageBuildConfigSchema = z.object({
+  fastgptPlugin: z
+    .object({
+      build: z
+        .object({
+          alias: z.record(z.string().min(1), z.string().min(1)).optional()
+        })
+        .optional()
+    })
+    .optional()
+});
+
+async function loadPluginBuildAlias(
+  entryDir: string
+): Promise<Record<string, string> | undefined> {
+  const packageJsonPath = path.join(entryDir, 'package.json');
+  if (!(await pathExists(packageJsonPath))) {
+    return undefined;
+  }
+
+  let rawJson: unknown;
+  try {
+    rawJson = JSON.parse(await fs.readFile(packageJsonPath, 'utf-8'));
+  } catch (error) {
+    throw new Error(
+      `无法解析插件 package.json (${packageJsonPath}): ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+
+  const parsed = PluginPackageBuildConfigSchema.safeParse(rawJson);
+  if (!parsed.success) {
+    throw new Error(
+      `插件 package.json 中的 fastgptPlugin.build.alias 配置无效: ${parsed.error.message}`
+    );
+  }
+
+  const aliasConfig = parsed.data.fastgptPlugin?.build?.alias;
+  if (!aliasConfig || Object.keys(aliasConfig).length === 0) {
+    return undefined;
+  }
+
+  const resolvedAlias: Record<string, string> = {};
+  for (const [specifier, target] of Object.entries(aliasConfig)) {
+    if (path.isAbsolute(target)) {
+      throw new Error(
+        `fastgptPlugin.build.alias["${specifier}"] 不允许使用绝对路径: ${target}`
+      );
+    }
+
+    if (target.startsWith('./') || target.startsWith('../')) {
+      const resolvedTarget = path.resolve(entryDir, target);
+      const relativeTarget = path.relative(entryDir, resolvedTarget);
+      if (relativeTarget.startsWith('..') || path.isAbsolute(relativeTarget)) {
+        throw new Error(
+          `fastgptPlugin.build.alias["${specifier}"] 指向了插件目录之外的路径: ${target}`
+        );
+      }
+
+      await assertPathExists(
+        resolvedTarget,
+        `fastgptPlugin.build.alias["${specifier}"] 指向的文件不存在: ${resolvedTarget}`
+      );
+      resolvedAlias[specifier] = resolvedTarget;
+    } else {
+      resolvedAlias[specifier] = target;
+    }
+  }
+
+  return resolvedAlias;
+}
+
 function isSdkFactoryImport(id: string): boolean {
   return id === SDK_FACTORY_PACKAGE || id.startsWith(`${SDK_FACTORY_PACKAGE}/`);
 }

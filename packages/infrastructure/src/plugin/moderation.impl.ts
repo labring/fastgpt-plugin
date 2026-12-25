@@ -1,4 +1,5 @@
 import type { ModerationType } from '@domain/entities/moderation.entity';
+import type { InternalPluginInvokeTokenIssuerPort } from '@domain/ports/plugin/internal-plugin-invoke-token.port';
 import {
   type ModerationDetailInputType,
   type ModerationDetailType,
@@ -27,6 +28,8 @@ export type ModerationManagerDeps = {
   pluginRepo: PluginRepoPort;
   pluginRuntimeManager: PluginRuntimeManagerPort;
   fastgptBaseUrl: string;
+  internalInvokeGatewayUrl?: string;
+  internalInvokeTokenService?: InternalPluginInvokeTokenIssuerPort;
 };
 
 export class ModerationManager implements ModerationManagerPort {
@@ -181,7 +184,10 @@ export class ModerationManager implements ModerationManagerPort {
     const options = createPluginInvokeOptions({
       systemVar: input.systemVar,
       source,
-      fastgptBaseUrl: this.deps.fastgptBaseUrl
+      fastgptBaseUrl: this.deps.fastgptBaseUrl,
+      pluginId: plugin.pluginId,
+      internalInvokeTokenService: this.deps.internalInvokeTokenService,
+      internalInvokeGatewayUrl: this.deps.internalInvokeGatewayUrl
     });
 
     const [stream, invokeErr] = await this.deps.pluginRuntimeManager.invoke<

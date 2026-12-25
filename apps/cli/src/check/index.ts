@@ -11,16 +11,24 @@ import {
 } from '@domain/value-objects/plugin/plugin-manifest.vo';
 
 import { findReadmeFiles } from '../helpers/readme-files';
+import { verifyCoworkerdCompatibility } from '../runtime/coworkerd-local-runner';
+
+export type CheckRuntime = 'node' | 'coworkerd';
 
 export interface CheckOptions {
   entry: string;
   output: string;
+  runtime?: CheckRuntime;
 }
 
 export interface CheckResult {
   ok: boolean;
   errors: string[];
   warnings: string[];
+  coworkerd?: {
+    bundleBytes?: number;
+    loadDurationMs?: number;
+  };
 }
 
 /**
@@ -90,10 +98,25 @@ export async function checkBuildOutput(options: CheckOptions): Promise<CheckResu
     }
   }
 
+  let coworkerd: CheckResult['coworkerd'];
+  if (options.runtime === 'coworkerd' && (await pathExists(indexJsPath))) {
+    const verify = await verifyCoworkerdCompatibility({
+      entry: indexJsPath,
+      bundledInput: true
+    });
+    warnings.push(...verify.warnings);
+    errors.push(...verify.errors);
+    coworkerd = {
+      bundleBytes: verify.bundleBytes,
+      loadDurationMs: verify.loadDurationMs
+    };
+  }
+
   return {
     ok: errors.length === 0,
     errors,
-    warnings
+    warnings,
+    ...(coworkerd ? { coworkerd } : {})
   };
 }
 
