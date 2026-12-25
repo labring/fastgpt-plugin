@@ -71,6 +71,12 @@ describe('static model provider ordering', () => {
       modelIds.indexOf('qwen3.7-text-rerank')
     );
     expect(modelIds.indexOf('qwen3.7-text-rerank')).toBeLessThan(modelIds.indexOf('qwen3-rerank'));
+    expect(modelIds.indexOf('qwen-audio-3.1-tts-plus')).toBeLessThan(
+      modelIds.indexOf('qwen-audio-3.0-tts-plus')
+    );
+    expect(modelIds.indexOf('qwen-audio-3.1-asr-flash')).toBeLessThan(
+      modelIds.indexOf('qwen-audio-3.0-asr-flash')
+    );
   });
 
   it('places Gemini Flash models in descending version order', () => {
