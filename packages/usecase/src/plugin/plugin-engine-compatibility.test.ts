@@ -254,4 +254,173 @@ describe('plugin engine compatibility enforcement in usecases', () => {
       })
     );
   });
+
+  it('automatically removes incompatible active versions for the same source on install while preserving compatible multi-version coexistence', async () => {
+    const incomingCompat = createToolPlugin({
+      pluginId: 'demo-tool',
+      version: '1.0.0',
+      etag: 'compat01',
+      engines: { pluginServer: '>=1.3.0' }
+    });
+    const existingCompat = createToolPlugin({
+      pluginId: 'demo-tool',
+      version: '1.1.0',
+      etag: 'compat02',
+      engines: { pluginServer: '>=1.3.0' }
+    });
+    const existingIncompatSameSource = createToolPlugin({
+      pluginId: 'demo-tool',
+      version: '2.0.0',
+      etag: 'high0001',
+      engines: { pluginServer: '>=1.5.0' }
+    });
+    const existingIncompatOtherSource = createToolPlugin({
+      pluginId: 'demo-tool',
+      version: '3.0.0',
+      etag: 'high0002',
+      engines: { pluginServer: '>=2.0.0' }
+    });
+
+    const urlFileFetcher = {
+      getFileStream: vi.fn().mockResolvedValue(successResult(Readable.from([Buffer.from('pkg')])))
+    } as unknown as URLFileFetcherPort;
+    const pluginPKGFileResolver = {
+      parsePluginPkg: vi.fn().mockResolvedValue(
+        successResult({
+          info: incomingCompat,
+          files: {} as PkgContentFileObjects
+        })
+      )
+    } as unknown as PluginPKGFilePort;
+    const pluginRepo = {
+      listActive: vi
+        .fn()
+        .mockResolvedValue(
+          successResult([existingCompat, existingIncompatSameSource, existingIncompatOtherSource])
+        ),
+      createPlugin: vi.fn().mockResolvedValue(
+        successResult({
+          runtimeRegistrationRequired: true
+        })
+      ),
+      disableUnreferencedPlugins: vi.fn().mockResolvedValue(successResult({ plugins: [] })),
+      listVersions: vi.fn().mockResolvedValue(
+        successResult([
+          { version: '2.0.0' },
+          { version: '1.1.0' },
+          { version: '1.0.0' }
+        ])
+      ),
+      deletePluginInstallation: vi.fn().mockResolvedValue(
+        successResult({
+          plugins: [{ plugin: existingIncompatSameSource, disabled: true }]
+        })
+      )
+    } as unknown as PluginRepoPort;
+    const pluginRuntimeManager = {
+      register: vi.fn().mockResolvedValue(successResult({})),
+      unregister: vi.fn().mockResolvedValue(successResult({}))
+    } as unknown as PluginRuntimeManagerPort;
+
+    const [result, err] = await makePluginInstallUC({
+      urlFileFetcher,
+      pluginPKGFileResolver,
+      pluginRepo,
+      pluginRuntimeManager,
+      logger: createLogger(),
+      serverVersion: '1.3.2'
+    })({
+      urls: ['https://example.com/demo-tool-1.0.0.pkg'],
+      source: 'system'
+    });
+
+    expect(err).toBeNull();
+    expect(result?.installed).toEqual([
+      { pluginId: 'demo-tool', version: '1.0.0', etag: 'compat01' }
+    ]);
+    expect(result?.failed).toBeUndefined();
+    expect(pluginRepo.listVersions).toHaveBeenCalledWith({
+      pluginId: 'demo-tool',
+      source: 'system'
+    });
+    // 仅删除当前 source 下不兼容的 2.0.0；保留兼容的 1.1.0（多版本共存）且不碰仅存在于其他 source 的 3.0.0
+    expect(pluginRepo.deletePluginInstallation).toHaveBeenCalledTimes(1);
+    expect(pluginRepo.deletePluginInstallation).toHaveBeenCalledWith({
+      pluginId: 'demo-tool',
+      source: 'system',
+      version: '2.0.0',
+      scope: 'version'
+    });
+    expect(pluginRuntimeManager.unregister).toHaveBeenCalledWith({
+      pluginId: 'demo-tool',
+      version: '2.0.0',
+      etag: 'high0001'
+    });
+  });
+
+  it('removes incompatible active versions even on idempotent confirm when target compatible version is already active', async () => {
+    const targetCompat = createToolPlugin({
+      pluginId: 'demo-tool',
+      version: '1.0.0',
+      etag: 'compat01',
+      engines: { pluginServer: '>=1.3.0' }
+    });
+    const existingIncompat = createToolPlugin({
+      pluginId: 'demo-tool',
+      version: '2.0.0',
+      etag: 'high0001',
+      engines: { pluginServer: '>=1.5.0' }
+    });
+    const uniqueId = {
+      pluginId: targetCompat.pluginId,
+      version: targetCompat.version,
+      etag: targetCompat.etag
+    };
+
+    const pluginRepo = {
+      listActive: vi.fn().mockResolvedValue(successResult([targetCompat, existingIncompat])),
+      getPluginMetaById: vi.fn().mockResolvedValue(successResult(targetCompat)),
+      confirmPlugin: vi.fn().mockResolvedValue(
+        successResult({
+          ...targetCompat,
+          idempotent: true,
+          runtimeRegistrationRequired: false
+        })
+      ),
+      listVersions: vi.fn().mockResolvedValue(
+        successResult([{ version: '2.0.0' }, { version: '1.0.0' }])
+      ),
+      deletePluginInstallation: vi.fn().mockResolvedValue(
+        successResult({
+          plugins: [{ plugin: existingIncompat, disabled: false }]
+        })
+      )
+    } as unknown as PluginRepoPort;
+    const pluginRuntimeManager = {
+      register: vi.fn(),
+      unregister: vi.fn()
+    } as unknown as PluginRuntimeManagerPort;
+
+    const [result, err] = await makePluginConfirmUC({
+      pluginRepo,
+      pluginRuntimeManager,
+      logger: createLogger(),
+      serverVersion: '1.3.2'
+    })({
+      uniqueIds: [uniqueId],
+      source: 'teamId:team-1'
+    });
+
+    expect(err).toBeNull();
+    expect(result?.confirmed).toEqual([uniqueId]);
+    expect(result?.failed).toEqual([]);
+    expect(pluginRepo.deletePluginInstallation).toHaveBeenCalledWith({
+      pluginId: 'demo-tool',
+      source: 'teamId:team-1',
+      version: '2.0.0',
+      scope: 'version'
+    });
+    // disabled 为 false（尚有其他 source 引用）时不应注销全局 runtime
+    expect(pluginRuntimeManager.unregister).not.toHaveBeenCalled();
+  });
 });

@@ -25,7 +25,8 @@ import { assertPluginEngineCompatibility } from './plugin-engine-compatibility';
 import { forEachPkgFile } from './plugin-pkg-files';
 import {
   disableAndUnregisterReplacedPlugins,
-  listReplacedActivePlugins,
+  listActivePluginsForReplacement,
+  removeIncompatibleActivePluginVersions,
   rollbackFailedPluginActivation
 } from './plugin-replace-active';
 import { nonSystemSourceArgs } from './plugin-source';
@@ -107,7 +108,11 @@ const persistInstallPkg = async (
   }
 
   const uniqueId = PluginUniqueIdSchema.parse(parsed.info);
-  const [replacedPlugins, replacedErr] = await listReplacedActivePlugins(deps.pluginRepo, uniqueId);
+  const [replacementPlan, replacedErr] = await listActivePluginsForReplacement(
+    deps.pluginRepo,
+    uniqueId,
+    deps.serverVersion
+  );
   if (replacedErr) {
     return failureResult(replacedErr);
   }
@@ -127,7 +132,8 @@ const persistInstallPkg = async (
     pluginType: parsed.info.type,
     runtimeRegistrationRequired: createResult.runtimeRegistrationRequired,
     replacedInstallationIds: createResult.replacedInstallationIds,
-    replacedPlugins
+    replacedPlugins: replacementPlan.replacedPlugins,
+    incompatibleVersions: replacementPlan.incompatibleVersions
   });
 };
 
@@ -195,7 +201,8 @@ const installDownloadedItem = async ({
         pluginType,
         runtimeRegistrationRequired,
         replacedInstallationIds,
-        replacedPlugins
+        replacedPlugins,
+        incompatibleVersions
       } = persisted;
 
       if (isRunnablePluginType(pluginType)) {
@@ -231,6 +238,24 @@ const installDownloadedItem = async ({
           failedInstalls.push({
             url,
             reason: replaceErr.reason
+          });
+          return;
+        }
+
+        const [, removeIncompatErr] = await removeIncompatibleActivePluginVersions({
+          pluginRepo: deps.pluginRepo,
+          pluginRuntimeManager: deps.pluginRuntimeManager,
+          logger: deps.logger,
+          pluginId: uniqueId.pluginId,
+          source,
+          incompatibleVersions,
+          serverVersion: deps.serverVersion
+        });
+
+        if (removeIncompatErr) {
+          failedInstalls.push({
+            url,
+            reason: removeIncompatErr.reason
           });
           return;
         }
