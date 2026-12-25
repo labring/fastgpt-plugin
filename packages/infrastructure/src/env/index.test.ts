@@ -20,6 +20,9 @@ const resetEnv = () => {
   delete process.env.POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD;
   delete process.env.POOL_SERVICE_POD_STARTUP_TIMEOUT;
   delete process.env.PLUGIN_REGISTER_CONCURRENCY;
+  delete process.env.DB_DIALECT;
+  delete process.env.OCEANBASE_DB_URI;
+  delete process.env.OCEANBASE_MAX_LINK;
 };
 
 describe('env AUTH_TOKEN', () => {
@@ -285,5 +288,50 @@ describe('env AUTH_TOKEN', () => {
     const { env } = await import('./index');
 
     expect(env.PLUGIN_REGISTER_CONCURRENCY).toBe(7);
+  });
+
+  it('defaults DB_DIALECT to mongo with optional OCEANBASE_DB_URI', async () => {
+    const { env } = await import('./index');
+
+    expect(env.DB_DIALECT).toBe('mongo');
+    expect(env.OCEANBASE_DB_URI).toBeUndefined();
+    expect(env.OCEANBASE_MAX_LINK).toBe(10);
+  });
+
+  it('requires OCEANBASE_DB_URI when DB_DIALECT is oceanbase', async () => {
+    process.env.DB_DIALECT = 'oceanbase';
+
+    const { env } = await import('./index');
+
+    expect(() => env.DB_DIALECT).toThrow('OCEANBASE_DB_URI');
+  });
+
+  it('rejects non-mysql OCEANBASE_DB_URI protocol when DB_DIALECT is oceanbase', async () => {
+    process.env.DB_DIALECT = 'oceanbase';
+    process.env.OCEANBASE_DB_URI = 'postgres://user:pass@localhost:5432/db';
+
+    const { env } = await import('./index');
+
+    expect(() => env.DB_DIALECT).toThrow('OCEANBASE_DB_URI');
+  });
+
+  it('accepts valid mysql and mysqls OCEANBASE_DB_URI when DB_DIALECT is oceanbase', async () => {
+    process.env.DB_DIALECT = 'oceanbase';
+    process.env.OCEANBASE_DB_URI = 'mysql://user:pass@localhost:2881/fastgpt_plugin';
+    process.env.OCEANBASE_MAX_LINK = '16';
+
+    const { env } = await import('./index');
+
+    expect(env.DB_DIALECT).toBe('oceanbase');
+    expect(env.OCEANBASE_DB_URI).toBe('mysql://user:pass@localhost:2881/fastgpt_plugin');
+    expect(env.OCEANBASE_MAX_LINK).toBe(16);
+
+    vi.resetModules();
+    resetEnv();
+    process.env.DB_DIALECT = 'oceanbase';
+    process.env.OCEANBASE_DB_URI = 'mysqls://user:pass@localhost:2881/fastgpt_plugin';
+
+    const { env: tlsEnv } = await import('./index');
+    expect(tlsEnv.OCEANBASE_DB_URI).toBe('mysqls://user:pass@localhost:2881/fastgpt_plugin');
   });
 });

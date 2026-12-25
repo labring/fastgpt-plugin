@@ -9,10 +9,12 @@ import {
 
 import { env } from '../../env';
 import { getLogger, infra, type Logger } from '../../logger';
+import type { DbTransactionOptions, MongoTransactionHandle } from '../types';
 
 import { type ModelEnumType, models, ModelSchemaMap } from './models';
 
 export class MongoClient {
+  public readonly dialect = 'mongo' as const;
   private _mongodb: Mongoose;
   private _mongoConnectOptions: ConnectOptions = {
     bufferCommands: true,
@@ -148,5 +150,15 @@ export class MongoClient {
     } finally {
       await session.endSession();
     }
+  }
+
+  /** Executes `fn` with the unified dual-engine transaction handle, delegating to `sessionRun`. */
+  public async runTransaction<T>(
+    fn: (tx: MongoTransactionHandle) => Promise<T>,
+    options?: DbTransactionOptions
+  ): Promise<T> {
+    return this.sessionRun((session) => fn({ dialect: 'mongo', session }), {
+      timeout: options?.timeoutMs ?? 60000
+    });
   }
 }

@@ -149,6 +149,63 @@ describe('MongoClient.sessionRun', () => {
   });
 });
 
+describe('MongoClient.runTransaction', () => {
+  it('exposes mongo dialect and delegates unified transaction handle to sessionRun', async () => {
+    const session = createMockSession();
+    const { client } = createClientWithSession(session);
+
+    expect(client.dialect).toBe('mongo');
+
+    const result = await client.runTransaction(
+      async (tx) => {
+        expect(tx.dialect).toBe('mongo');
+        expect(tx.session).toBe(session);
+        return 42;
+      },
+      { timeoutMs: 2500 }
+    );
+
+    expect(result).toBe(42);
+    expect(session.startTransaction).toHaveBeenCalledWith({ maxCommitTimeMS: 2500 });
+    expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+    expect(session.abortTransaction).not.toHaveBeenCalled();
+    expect(session.endSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts active transaction when callback throws and skips abort when not in transaction', async () => {
+    const activeSession = createMockSession();
+    const { client: activeClient } = createClientWithSession(activeSession);
+
+    await expect(
+      activeClient.runTransaction(async () => {
+        throw new Error('tx failure');
+      })
+    ).rejects.toThrow('tx failure');
+
+    expect(activeSession.abortTransaction).toHaveBeenCalledTimes(1);
+    expect(activeSession.commitTransaction).not.toHaveBeenCalled();
+    expect(activeSession.endSession).toHaveBeenCalledTimes(1);
+
+    const inactiveSession = createMockSession({ inTransaction: () => false });
+    const { client: inactiveClient, loggerWarn } = createClientWithSession(inactiveSession);
+
+    await expect(
+      inactiveClient.runTransaction(async () => {
+        throw new Error('not in tx');
+      })
+    ).rejects.toThrow('not in tx');
+
+    expect(inactiveSession.abortTransaction).not.toHaveBeenCalled();
+    expect(inactiveSession.endSession).toHaveBeenCalledTimes(1);
+    expect(loggerWarn).toHaveBeenCalledWith(
+      expect.stringContaining('Uncaught mongo session error'),
+      expect.objectContaining({
+        error: expect.objectContaining({ message: 'not in tx' })
+      })
+    );
+  });
+});
+
 type MongooseSchemaWithHooks = {
   s: {
     hooks: {

@@ -145,6 +145,15 @@ const ServerEnvShape = {
   AUTH_TOKEN: AuthTokenSchema,
   JWT_SECRET: z.string().default('fastgpt-plugin-secret'),
 
+  // 双引擎数据库配置（PR P-1 底座；默认 mongo 保持现有运行态不变）
+  DB_DIALECT: z.enum(['mongo', 'oceanbase']).default('mongo'),
+  OCEANBASE_DB_URI: z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) => value || undefined),
+  OCEANBASE_MAX_LINK: PositiveIntSchema.default(10),
+
   // Connection Gateway client 配置
   CONNECTION_GATEWAY_BASE_URL: z.url().optional(),
   CONNECTION_GATEWAY_PUBLIC_URL: z.string().default('ws://localhost:3011/connection-gateway/v1'),
@@ -226,6 +235,33 @@ const ServerEnvShape = {
 const ServerEnvSchema = z
   .object(ServerEnvShape)
   .superRefine((env, ctx) => {
+    if (env.DB_DIALECT === 'oceanbase') {
+      if (!env.OCEANBASE_DB_URI) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['OCEANBASE_DB_URI'],
+          message: 'OCEANBASE_DB_URI is required when DB_DIALECT is oceanbase'
+        });
+      } else {
+        try {
+          const parsed = new URL(env.OCEANBASE_DB_URI);
+          if (parsed.protocol !== 'mysql:' && parsed.protocol !== 'mysqls:') {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['OCEANBASE_DB_URI'],
+              message: 'OCEANBASE_DB_URI must use mysql:// or mysqls:// protocol'
+            });
+          }
+        } catch {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['OCEANBASE_DB_URI'],
+            message: 'OCEANBASE_DB_URI must be a valid URL'
+          });
+        }
+      }
+    }
+
     if (!env.CONNECTION_GATEWAY_BASE_URL || env.NODE_ENV !== 'production') {
       return;
     }
@@ -295,6 +331,9 @@ export type ServerEnv = {
   MONGODB_URI: string;
   MONGO_MAX_LINK: number;
   SYNC_INDEX: boolean;
+  DB_DIALECT: 'mongo' | 'oceanbase';
+  OCEANBASE_DB_URI?: string;
+  OCEANBASE_MAX_LINK: number;
   REDIS_URL: string;
   LOG_ENABLE_CONSOLE: boolean;
   LOG_CONSOLE_LEVEL: 'trace' | 'debug' | 'info' | 'warning' | 'error' | 'fatal';
