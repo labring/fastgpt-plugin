@@ -16,6 +16,7 @@ import { failureResult, type Result, successResult } from '@domain/value-objects
 import { logUsecaseError, toUsecaseErrorLog } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
+import { assertPluginEngineCompatibility } from './plugin-engine-compatibility';
 import { forEachPkgFile } from './plugin-pkg-files';
 import { nonSystemSourceArgs } from './plugin-source';
 
@@ -23,6 +24,7 @@ export type PluginUploadUCDeps = {
   pluginPKGFileResolver: PluginPKGFilePort;
   pluginRepo: PluginRepoPort;
   logger: UsecaseLogger;
+  serverVersion?: string;
 };
 
 type UploadedFileInput = {
@@ -98,6 +100,14 @@ const uploadPendingPkg = async (
 
   if (parseErr) {
     return failureResult(parseErr);
+  }
+
+  const [, compatErr] = assertPluginEngineCompatibility({
+    plugin: parsed.info,
+    serverVersion: deps.serverVersion
+  });
+  if (compatErr) {
+    return failureResult(compatErr);
   }
 
   const plugin = parsed.info;

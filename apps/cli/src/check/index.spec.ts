@@ -45,4 +45,44 @@ describe('checkBuildOutput', () => {
       `构建产物目录不存在: ${path.join(entryDir, 'dist')}。请先运行 pnpm run build，或使用 --output 指向 dist 目录。`
     ]);
   });
+
+  it('validates engines.pluginServer semver range in manifest.json', async () => {
+    const entryDir = path.join(testCwd, 'plugin');
+    const distDir = path.join(entryDir, 'dist');
+    await mkdir(distDir, { recursive: true });
+    await writeFile(path.join(entryDir, 'index.ts'), 'export default {};\n', 'utf-8');
+    await writeFile(path.join(distDir, 'index.js'), 'export default {};\n', 'utf-8');
+    await writeFile(path.join(distDir, 'logo.svg'), '<svg></svg>', 'utf-8');
+    await writeFile(path.join(distDir, 'README.md'), '# Demo\n', 'utf-8');
+
+    const baseManifest = {
+      pluginId: 'demo-tool',
+      version: '1.0.0',
+      type: 'tool',
+      name: { en: 'Demo', 'zh-CN': '示例' },
+      description: { en: 'Demo', 'zh-CN': '示例' },
+      icon: 'logo.svg',
+      secretSchema: {}
+    };
+
+    await writeFile(
+      path.join(distDir, 'manifest.json'),
+      JSON.stringify({ ...baseManifest, engines: { pluginServer: '>=1.4.0 <2.0.0' } }),
+      'utf-8'
+    );
+    const validResult = await checkBuildOutput({ entry: entryDir, output: './dist' });
+    expect(validResult.ok).toBe(true);
+    expect(validResult.errors).toEqual([]);
+
+    await writeFile(
+      path.join(distDir, 'manifest.json'),
+      JSON.stringify({ ...baseManifest, engines: { pluginServer: 'invalid-semver-range' } }),
+      'utf-8'
+    );
+    const invalidResult = await checkBuildOutput({ entry: entryDir, output: './dist' });
+    expect(invalidResult.ok).toBe(false);
+    expect(invalidResult.errors).toContainEqual(
+      expect.stringContaining('engines.pluginServer')
+    );
+  });
 });

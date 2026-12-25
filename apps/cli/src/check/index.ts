@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import z from 'zod';
 
+import { isValidPluginServerVersionRange } from '@domain/value-objects/plugin/plugin-engines.vo';
 import {
   ModerationManifestSchema,
   type ModerationManifestType,
@@ -85,6 +86,7 @@ export async function checkBuildOutput(options: CheckOptions): Promise<CheckResu
     if (rawManifest !== undefined) {
       const manifest = parseManifestByType(rawManifest, errors);
       if (manifest) {
+        validateManifestEngines(manifest, errors);
         await validateManifestAssets(manifest, outputDir, errors, warnings);
       }
     }
@@ -125,6 +127,18 @@ function parseManifestByType(
   }
 
   return result.data;
+}
+
+function validateManifestEngines(
+  manifest: ToolManifestType | ModerationManifestType,
+  errors: string[]
+): void {
+  const pluginServerRange = manifest.engines?.pluginServer;
+  if (pluginServerRange && !isValidPluginServerVersionRange(pluginServerRange)) {
+    errors.push(
+      `manifest.json 校验失败 [engines.pluginServer]: 无效的 SemVer 版本范围 "${pluginServerRange}"`
+    );
+  }
 }
 
 async function validateManifestAssets(

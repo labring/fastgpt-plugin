@@ -167,5 +167,30 @@ describe('parsePkg', () => {
 
     expect(parsed).toBeNull();
     expect(err?.reason.en).toBe('Failed to read plugin package');
+    expect(err?.code).toBe('http.bad_request');
+  });
+
+  it('returns structured validation error code when manifest engines.pluginServer is invalid', async () => {
+    const pkg = await createPkg({
+      lastModDate: new Date('2026-01-01T00:00:00Z'),
+      manifest: {
+        pluginId: 'bad-engines-tool',
+        version: '1.0.0',
+        type: 'tool',
+        name: { en: 'Bad Engines Tool' },
+        icon: 'logo.svg',
+        description: { en: 'desc' },
+        tags: ['tools'],
+        inputSchema: { type: 'object', properties: {} },
+        outputSchema: { type: 'object', properties: {} },
+        secretSchema: { type: 'object', properties: {} },
+        engines: { pluginServer: '   ' }
+      }
+    });
+
+    const [parsed, err] = await parsePkg({ input: pkg });
+
+    expect(parsed).toBeNull();
+    expect(err?.code).toBe('http.validation_failed');
   });
 });

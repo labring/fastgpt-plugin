@@ -14,9 +14,11 @@ import { failureResult, type Result, successResult } from '@domain/value-objects
 import { logUsecaseNestedError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
+import { assertPluginEngineCompatibility } from './plugin-engine-compatibility';
 import {
   disableAndUnregisterReplacedPlugins,
-  listReplacedActivePlugins,
+  listActivePluginsForReplacement,
+  removeIncompatibleActivePluginVersions,
   rollbackFailedPluginActivation
 } from './plugin-replace-active';
 
@@ -25,6 +27,7 @@ export type PluginConfirmUCDeps = {
   pluginRepo: PluginRepoPort;
   pluginRuntimeManager: PluginRuntimeManagerPort;
   logger: UsecaseLogger;
+  serverVersion?: string;
 };
 
 /** Input Type*/
@@ -54,9 +57,10 @@ export const makePluginConfirmUC =
     const confirmOne = async (uniqueId: PluginUniqueIdType): Promise<Result> => {
       deps.logger.debug('Plugin Confirm One', { uniqueId });
 
-      const [replacedPlugins, replacedErr] = await listReplacedActivePlugins(
+      const [replacementPlan, replacedErr] = await listActivePluginsForReplacement(
         deps.pluginRepo,
-        uniqueId
+        uniqueId,
+        deps.serverVersion
       );
 
       if (replacedErr) {
@@ -73,6 +77,19 @@ export const makePluginConfirmUC =
           },
           replacedErr
         );
+      }
+
+      const { replacedPlugins, incompatibleVersions } = replacementPlan;
+
+      // Confirm / restore 变更数据库状态前先仅读元数据校验 engines.pluginServer，避免在拒绝前触发远端 index.js 拉取落盘。
+      if (deps.serverVersion) {
+        const [pluginMeta, metaErr] = await deps.pluginRepo.getPluginMetaById(uniqueId);
+        if (metaErr) return failureResult(metaErr);
+        const [, compatErr] = assertPluginEngineCompatibility({
+          plugin: pluginMeta,
+          serverVersion: deps.serverVersion
+        });
+        if (compatErr) return failureResult(compatErr);
       }
 
       // Verify retained files before changing installation state after an uninstall.
@@ -98,6 +115,16 @@ export const makePluginConfirmUC =
       // Register the plugin to runtime only when this source confirmed the first entity.
       if (isRunnablePluginType(plugin.type)) {
         if (plugin.idempotent) {
+          const [, removeIncompatErr] = await removeIncompatibleActivePluginVersions({
+            ...deps,
+            pluginId: uniqueId.pluginId,
+            source,
+            incompatibleVersions,
+            serverVersion: deps.serverVersion
+          });
+          if (removeIncompatErr) {
+            return failureResult(removeIncompatErr);
+          }
           return successResult({});
         }
 
@@ -138,6 +165,24 @@ export const makePluginConfirmUC =
             uniqueId
           });
           return failureResult(replaceErr);
+        }
+
+        const [, removeIncompatErr] = await removeIncompatibleActivePluginVersions({
+          ...deps,
+          pluginId: uniqueId.pluginId,
+          source,
+          incompatibleVersions,
+          serverVersion: deps.serverVersion
+        });
+
+        if (removeIncompatErr) {
+          logUsecaseNestedError(
+            deps.logger,
+            'Plugin Confirm Remove Incompatible Error',
+            removeIncompatErr,
+            { uniqueId }
+          );
+          return failureResult(removeIncompatErr);
         }
 
         return successResult({});

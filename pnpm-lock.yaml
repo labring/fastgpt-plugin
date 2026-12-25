@@ -268,6 +268,9 @@ importers:
 
   packages/domain:
     dependencies:
+      semver:
+        specifier: ^7.7.4
+        version: 7.7.4
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -275,6 +278,9 @@ importers:
       '@fastgpt-plugin/shared':
         specifier: workspace:*
         version: link:../shared
+      '@types/semver':
+        specifier: ^7.7.1
+        version: 7.7.1
       typescript:
         specifier: 'catalog:'
         version: 5.9.3

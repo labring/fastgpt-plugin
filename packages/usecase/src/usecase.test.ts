@@ -129,6 +129,7 @@ const basePluginRepo = (overrides: Record<string, unknown> = {}) => ({
   rollbackPluginActivation: vi.fn().mockResolvedValue(successResult({})),
   deletePendingPlugin: vi.fn().mockResolvedValue(successResult({})),
   deletePluginInstallation: vi.fn(),
+  getPluginMetaById: vi.fn(),
   getPluginById: vi.fn(),
   getPluginsByPluginId: vi.fn(),
   getPluginByUserPluginId: vi.fn(),

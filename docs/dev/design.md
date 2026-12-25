@@ -224,6 +224,7 @@ Environment variables provide default runtime parameters and global limits:
 
 | Environment variable | Description |
 | --- | --- |
+| `PLUGIN_SERVER_VERSION` | Optional SemVer override for the plugin server version exposed via `GET /api/plugin/features` and used for `engines.pluginServer` compatibility checks; falls back to `apps/server/package.json` when unset or invalid. |
 | `POOL_HEALTH_CHECK_INTERVAL` | Health check interval in milliseconds. The process pool checks registered plugin services at this interval. |
 | `POOL_MAX_TOTAL_PODS` | Total limit for all plugin Pods in the current server process. This quota is checked during plugin registration and configuration updates. |
 | `POOL_SERVICE_MIN_PODS` | Default minimum worker nodes for one plugin. |

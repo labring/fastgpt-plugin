@@ -142,6 +142,7 @@ const ServerEnvShape = {
 
   // 服务器配置
   PORT: PositiveIntSchema.min(1024).max(65535).default(3000),
+  PLUGIN_SERVER_VERSION: z.string().optional(),
   AUTH_TOKEN: AuthTokenSchema,
   JWT_SECRET: z.string().default('fastgpt-plugin-secret'),
 
@@ -279,6 +280,7 @@ const GatewayEnvSchema = z.object({
 export type ServerEnv = {
   NODE_ENV: 'development' | 'production' | 'test';
   PORT: number;
+  PLUGIN_SERVER_VERSION?: string;
   AUTH_TOKEN: string;
   JWT_SECRET: string;
   REMOTE_DEBUG_ENABLED: boolean;

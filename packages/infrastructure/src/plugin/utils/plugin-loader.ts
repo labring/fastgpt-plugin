@@ -3,6 +3,8 @@ import json5 from 'json5';
 import { ModerationSchema, type ModerationType } from '@domain/entities/moderation.entity';
 import type { PluginType } from '@domain/entities/plugin.entity';
 import { ToolSchema, type ToolType } from '@domain/entities/tool.entity';
+import { createError } from '@domain/value-objects/error.vo';
+import type { I18nLangType } from '@domain/value-objects/i18n-string.vo';
 import {
   ModerationManifestSchema,
   type ModerationManifestType,
@@ -11,7 +13,8 @@ import {
   type ToolManifestType
 } from '@domain/value-objects/plugin/plugin-manifest.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
-import type { I18nLangType } from '@domain/value-objects/i18n-string.vo';
+
+import { ErrorCode } from '../../errors/error.registry';
 
 const parse = json5.parse;
 
@@ -155,12 +158,16 @@ const loadModeration = async ({
 
     return successResult(ModerationSchema.parse({ ...manifest, etag, ...assets }));
   } catch (err) {
+    const reason = {
+      en: 'parse moderation plugin failed',
+      'zh-CN': '解析审查插件失败'
+    };
     return failureResult(
-      {
-        en: 'parse moderation plugin failed',
-        'zh-CN': '解析审查插件失败'
-      },
-      err
+      createError(ErrorCode.validationFailed, {
+        message: reason.en,
+        reason,
+        cause: err
+      })
     );
   }
 };
@@ -240,12 +247,16 @@ const loadTool = async ({
 
     return successResult(ToolSchema.parse(result));
   } catch (err) {
+    const reason = {
+      en: 'parse tool failed',
+      'zh-CN': '解析工具失败'
+    };
     return failureResult(
-      {
-        en: 'parse tool failed',
-        'zh-CN': '解析工具失败'
-      },
-      err
+      createError(ErrorCode.validationFailed, {
+        message: reason.en,
+        reason,
+        cause: err
+      })
     );
   }
 };
@@ -258,10 +269,16 @@ export const loadPlugin = async (params: LoadPluginParams): Promise<Result<Plugi
     const { success, data } = PluginManifestBaseSchema.pick({ type: true }).safeParse(manifest);
 
     if (!success) {
-      return failureResult({
+      const reason = {
         en: 'parse manifest.json failed: can not find type field',
         'zh-CN': '解析 manifest.json 失败: 找不到 type 字段'
-      });
+      };
+      return failureResult(
+        createError(ErrorCode.validationFailed, {
+          message: reason.en,
+          reason
+        })
+      );
     }
 
     switch (data.type) {
@@ -278,16 +295,30 @@ export const loadPlugin = async (params: LoadPluginParams): Promise<Result<Plugi
       // case 'model':
       // case 'workflow':
       // case 'dataset':
-      default:
-        return failureResult({
+      default: {
+        const reason = {
           en: `unsupported plugin type: ${data.type}`,
           'zh-CN': `不支持的插件类型: ${data.type}`
-        });
+        };
+        return failureResult(
+          createError(ErrorCode.validationFailed, {
+            message: reason.en,
+            reason
+          })
+        );
+      }
     }
-  } catch {
-    return failureResult({
+  } catch (err) {
+    const reason = {
       en: 'parse manifest.json failed',
       'zh-CN': '解析 manifest.json 失败'
-    });
+    };
+    return failureResult(
+      createError(ErrorCode.validationFailed, {
+        message: reason.en,
+        reason,
+        cause: err
+      })
+    );
   }
 };

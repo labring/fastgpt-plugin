@@ -12,11 +12,14 @@ import {
 } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
+import { assertPluginEngineCompatibility } from './plugin-engine-compatibility';
+
 export type PluginRegisterActiveUCDeps = {
   pluginRepo: PluginRepoPort;
   pluginRuntimeManager: PluginRuntimeManagerPort;
   logger: UsecaseLogger;
   registerConcurrency?: number;
+  serverVersion?: string;
 };
 
 type Output = Promise<Result>;
@@ -85,6 +88,20 @@ export const makePluginRegisterActiveUC =
 
         try {
           uniqueId = PluginUniqueIdSchema.parse(plugin);
+          const [, compatErr] = assertPluginEngineCompatibility({
+            plugin,
+            serverVersion: deps.serverVersion
+          });
+          if (compatErr) {
+            deps.logger.error('Skip registering incompatible active plugin', {
+              uniqueId,
+              required: plugin.engines?.pluginServer,
+              currentServerVersion: deps.serverVersion,
+              reason: compatErr.reason
+            });
+            return;
+          }
+
           deps.logger.debug('Plugin Register Active One', {
             uniqueId
           });
