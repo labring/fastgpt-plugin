@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Vuto robot</title>
+  <g transform="translate(0 2)">
+    <rect x="20" y="3" width="24" height="9" rx="3" fill="#8b5cf6"/>
+    <rect x="25" y="1" width="14" height="4" rx="2" fill="#a78bfa"/>
+    <rect x="26" y="7" width="12" height="2.2" rx="1.1" fill="#4bf3e5"/>
+    <rect x="4" y="21" width="6" height="22" rx="3" fill="#6c3ccd"/>
+    <rect x="54" y="21" width="6" height="22" rx="3" fill="#6c3ccd"/>
+    <rect x="10" y="12" width="44" height="47" rx="10.5" fill="#f7dc9e" stroke="#d9ae63" stroke-width="1.6"/>
+    <rect x="12" y="45" width="40" height="12" rx="6" fill="#eed08c"/>
+    <rect x="15" y="17" width="34" height="25" rx="6" fill="#29a86b"/>
+    <rect x="16.5" y="18.5" width="31" height="22" rx="5" fill="#45d98e"/>
+    <rect x="22.8" y="23.5" width="6" height="11.5" rx="3" fill="#111318"/>
+    <rect x="35.2" y="23.5" width="6" height="11.5" rx="3" fill="#111318"/>
+    <rect x="24.8" y="25.8" width="2" height="2.6" rx="1" fill="#4bf3e5"/>
+    <rect x="37.2" y="25.8" width="2" height="2.6" rx="1" fill="#4bf3e5"/>
+    <rect x="17" y="47.5" width="6" height="4.8" rx="1.5" fill="#f5b82e"/>
+    <rect x="25" y="47.5" width="6" height="4.8" rx="1.5" fill="#e55da8"/>
+    <rect x="33" y="47.5" width="6" height="4.8" rx="1.5" fill="#3cd08b"/>
+    <rect x="41" y="47.5" width="6" height="4.8" rx="1.5" fill="#29a87a"/>
+  </g>
+</svg>
