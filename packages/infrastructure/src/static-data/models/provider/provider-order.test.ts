@@ -99,7 +99,10 @@ describe('static model provider ordering', () => {
   it('places the newest Ant Ling model first', () => {
     const antling = providerConfigs.find(({ provider }) => provider === 'AntLing');
 
-    expect(antling?.list[0]?.model).toBe('Ling-3.2-flash');
+    expect(antling?.list.slice(0, 2).map(({ model }) => model)).toEqual([
+      'Ling-3.3-flash',
+      'Ling-3.2-flash'
+    ]);
   });
 
   it('places Groq-hosted Qwen models in descending version order', () => {
