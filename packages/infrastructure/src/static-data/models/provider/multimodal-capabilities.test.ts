@@ -30,6 +30,23 @@ const getModel = (provider: string, model: string) =>
   staticModelList.find((item) => item.provider === provider && item.model === model);
 
 describe('static model multimodal capabilities', () => {
+  it('marks Ant Ling Ling-3.3-flash as text-and-image only on the hosted API', () => {
+    const model = getModel('AntLing', 'Ling-3.3-flash');
+    expect(model).toMatchObject({
+      maxContext: 1000000,
+      maxTokens: 32000,
+      quoteMaxToken: 960000,
+      maxTemperature: 1,
+      responseFormatList: ['text', 'json_object', 'json_schema'],
+      vision: true,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['none', 'high'],
+      toolChoice: true
+    });
+    expect(model).not.toHaveProperty('video');
+  });
+
   it('marks Ant Ling Ling-3.0-flash-VL with its documented multimodal limits', () => {
     expect(getModel('AntLing', 'Ling-3.0-flash-VL')).toMatchObject({
       maxContext: 256000,
