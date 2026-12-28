@@ -90,6 +90,7 @@ export class HttpUplinkSink implements GatewayUplinkSink {
         });
 
         if (response.ok) {
+          await response.body?.cancel().catch(() => {});
           return;
         }
 

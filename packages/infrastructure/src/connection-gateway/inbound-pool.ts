@@ -50,6 +50,8 @@ export type InboundPoolManagerOptions = {
   podAddr: string;
   heartbeatIntervalMs: number;
   leaseTtlMs: number;
+  authTimeoutMs?: number;
+  sweepIntervalMs?: number;
   defaultStreamTimeoutMs?: number;
   tokenVerifier: HmacGatewayConnectToken;
   clusterState: ClusterStatePort;
@@ -59,10 +61,12 @@ export type InboundPoolManagerOptions = {
   onError?: (error: Error, context?: Record<string, unknown>) => void;
 };
 
+const DEFAULT_AUTH_TIMEOUT_MS = 10_000;
+
 /**
  * 纯入向长连接池管理器（零业务语义）：
  * - 维护 O(1) 内存连接表 Map<connId, LiveInboundConnection> 与内存流多路复用表；
- * - 负责 auth 验签、心跳续租、上行事件分发、零 Redis 载荷的流式请求转发与 abort 取消。
+ * - 负责 auth 验签与握手超时、心跳续租与过期驱逐、上行事件分发、零 Redis 载荷的流式请求转发与 abort 取消。
  */
 export class InboundPoolManager {
   private readonly liveByConnId = new Map<string, LiveInboundConnection>();
@@ -70,10 +74,80 @@ export class InboundPoolManager {
   private readonly authenticatingTransportIds = new Set<string>();
   private readonly authenticatingConnIds = new Set<string>();
   private readonly closedDuringAuthTransportIds = new Set<string>();
+  private readonly pendingAuthTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly authTimeoutMs: number;
   private readonly defaultStreamTimeoutMs: number;
 
   constructor(private readonly options: InboundPoolManagerOptions) {
+    this.authTimeoutMs = options.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
     this.defaultStreamTimeoutMs = options.defaultStreamTimeoutMs ?? 120_000;
+  }
+
+  start(): void {
+    if (this.sweepTimer) {
+      return;
+    }
+    const intervalMs = Math.max(
+      1_000,
+      this.options.sweepIntervalMs ?? Math.floor(this.options.leaseTtlMs / 2)
+    );
+    this.sweepTimer = setInterval(() => {
+      void this.sweepExpiredConnections();
+    }, intervalMs);
+    if (typeof this.sweepTimer === 'object' && 'unref' in this.sweepTimer) {
+      this.sweepTimer.unref();
+    }
+  }
+
+  handleConnection(transport: GatewayTransportConnection): void {
+    this.clearPendingAuthTimer(transport.id);
+    const timer = setTimeout(() => {
+      this.pendingAuthTimers.delete(transport.id);
+      if (
+        this.connIdByTransportId.has(transport.id) ||
+        this.authenticatingTransportIds.has(transport.id)
+      ) {
+        return;
+      }
+      void this.safeSendError(
+        transport,
+        undefined,
+        GatewayProtocolErrorCode.unauthenticated,
+        'Authentication handshake timed out'
+      ).finally(() => {
+        transport.close(GatewayWsCloseCode.authFailed, 'auth timeout');
+      });
+    }, this.authTimeoutMs);
+    if (typeof timer === 'object' && 'unref' in timer) {
+      timer.unref();
+    }
+    this.pendingAuthTimers.set(transport.id, timer);
+  }
+
+  isAuthenticating(connId: string): boolean {
+    return this.authenticatingConnIds.has(connId);
+  }
+
+  async sweepExpiredConnections(now = Date.now()): Promise<number> {
+    let evicted = 0;
+    for (const live of [...this.liveByConnId.values()]) {
+      if (live.closed || live.expiresAt > now) {
+        continue;
+      }
+      evicted += 1;
+      this.options.onError?.(
+        new Error(`Evicting expired inbound connection ${live.connId}`),
+        { connId: live.connId, phase: 'expiredConnectionEvict' }
+      );
+      live.transport.close(GatewayWsCloseCode.goingAway, 'connection lease expired');
+      await this.handleDisconnect(
+        live.transport,
+        GatewayWsCloseCode.goingAway,
+        'connection lease expired'
+      );
+    }
+    return evicted;
   }
 
   hasLocalConnection(connId: string): boolean {
@@ -203,7 +277,10 @@ export class InboundPoolManager {
     }
 
     if (message.type === 'heartbeat') {
-      await this.renewLiveLease(live, { force: true });
+      const alive = await this.renewLiveLease(live, { force: true });
+      if (!alive || live.closed) {
+        return;
+      }
       await transport.sendMessage({
         protocol: GATEWAY_WS_PROTOCOL,
         type: 'heartbeat',
@@ -262,6 +339,8 @@ export class InboundPoolManager {
     code: number,
     reason: string
   ): Promise<void> {
+    this.clearPendingAuthTimer(transport.id);
+
     if (this.authenticatingTransportIds.has(transport.id)) {
       this.closedDuringAuthTransportIds.add(transport.id);
       return;
@@ -350,6 +429,15 @@ export class InboundPoolManager {
         GatewayProtocolErrorCode.connectionClosed,
         499,
         'Stream request aborted before opening'
+      );
+    }
+
+    if (live.activeStreams.has(streamId)) {
+      throw new GatewayError(
+        GatewayProtocolErrorCode.connectionAlreadyExists,
+        409,
+        `Stream ${streamId} is already active on connection ${connId}`,
+        { connId, streamId }
       );
     }
 
@@ -461,6 +549,15 @@ export class InboundPoolManager {
   }
 
   async shutdown(): Promise<void> {
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
+    for (const timer of this.pendingAuthTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingAuthTimers.clear();
+
     const conns = [...this.liveByConnId.values()];
     await Promise.all(
       conns.map(async (live) => {
@@ -479,6 +576,8 @@ export class InboundPoolManager {
     requestId: string,
     token: string
   ): Promise<void> {
+    this.clearPendingAuthTimer(transport.id);
+
     // 已完成鉴权或正在鉴权的同一传输连接不允许重复 auth，避免覆盖映射导致旧 connId 泄漏。
     if (
       this.connIdByTransportId.has(transport.id) ||
@@ -494,6 +593,7 @@ export class InboundPoolManager {
     }
 
     let claimedConnId: string | null = null;
+    let registeredLive = false;
     this.authenticatingTransportIds.add(transport.id);
     this.closedDuringAuthTransportIds.delete(transport.id);
 
@@ -587,8 +687,14 @@ export class InboundPoolManager {
         return;
       }
 
+      // 写入内存连接表并立刻移出 authenticating 集合，确保后续发送 authed 期间若断连或抛错，
+      // handleDisconnect 能够完整回收 liveByConnId、Redis 路由并补发 inbound.disconnected。
       this.liveByConnId.set(claims.connId, live);
       this.connIdByTransportId.set(transport.id, claims.connId);
+      this.authenticatingTransportIds.delete(transport.id);
+      this.authenticatingConnIds.delete(claims.connId);
+      claimedConnId = null;
+      registeredLive = true;
 
       await transport.sendMessage({
         protocol: GATEWAY_WS_PROTOCOL,
@@ -605,8 +711,13 @@ export class InboundPoolManager {
           ? error.code
           : GatewayProtocolErrorCode.invalidToken;
       const message = error instanceof Error ? error.message : String(error);
-      await this.safeSendError(transport, requestId, code, message);
-      transport.close(GatewayWsCloseCode.authFailed, message);
+      if (registeredLive) {
+        transport.close(GatewayWsCloseCode.authFailed, message);
+        await this.handleDisconnect(transport, GatewayWsCloseCode.authFailed, message);
+      } else {
+        await this.safeSendError(transport, requestId, code, message);
+        transport.close(GatewayWsCloseCode.authFailed, message);
+      }
     } finally {
       this.authenticatingTransportIds.delete(transport.id);
       this.closedDuringAuthTransportIds.delete(transport.id);
@@ -667,28 +778,84 @@ export class InboundPoolManager {
   private async renewLiveLease(
     live: LiveInboundConnection,
     options?: { force?: boolean }
-  ): Promise<void> {
+  ): Promise<boolean> {
     const now = Date.now();
     live.lastSeenAt = now;
     const minRenewIntervalMs = Math.min(5_000, Math.floor(this.options.leaseTtlMs / 3));
     if (!options?.force && now - live.lastLeaseRenewedAt < minRenewIntervalMs) {
-      return;
+      return !live.closed;
     }
 
-    live.lastLeaseRenewedAt = now;
-    live.expiresAt = now + this.options.leaseTtlMs;
     try {
-      await this.options.clusterState.renewConnectionRoute(
+      const renewed = await this.options.clusterState.renewConnectionRoute(
         live.connId,
         this.options.nodeId,
         this.options.leaseTtlMs,
         now
       );
+      if (live.closed) {
+        return false;
+      }
+
+      if (renewed) {
+        live.lastLeaseRenewedAt = now;
+        live.expiresAt = now + this.options.leaseTtlMs;
+        return true;
+      }
+
+      // renew 返回 false 时区分“归属已漂移至其他节点”与“Redis 重启/驱逐导致路由键丢失”。
+      const currentRoute = await this.options.clusterState.getConnectionRoute(live.connId, now);
+      if (live.closed) {
+        return false;
+      }
+
+      if (currentRoute && currentRoute.nodeId !== this.options.nodeId) {
+        this.options.onError?.(
+          new Error(`Connection ${live.connId} route ownership moved to ${currentRoute.nodeId}`),
+          { connId: live.connId, ownerNodeId: currentRoute.nodeId, phase: 'routeOwnershipLost' }
+        );
+        live.transport.close(
+          GatewayWsCloseCode.replacedByNewConnection,
+          'connection route owned by another node'
+        );
+        await this.handleDisconnect(
+          live.transport,
+          GatewayWsCloseCode.replacedByNewConnection,
+          'connection route owned by another node'
+        );
+        return false;
+      }
+
+      const nextExpiresAt = now + this.options.leaseTtlMs;
+      await this.options.clusterState.setConnectionRoute(
+        {
+          connId: live.connId,
+          namespace: live.namespace,
+          nodeId: this.options.nodeId,
+          podAddr: this.options.podAddr,
+          connectedAt: live.connectedAt,
+          lastSeenAt: now,
+          expiresAt: nextExpiresAt
+        },
+        this.options.leaseTtlMs
+      );
+      live.lastLeaseRenewedAt = now;
+      live.expiresAt = nextExpiresAt;
+      return true;
     } catch (error) {
       this.options.onError?.(normalizeError(error), {
         connId: live.connId,
         phase: 'renewConnectionRoute'
       });
+      return !live.closed;
+    }
+  }
+
+  private clearPendingAuthTimer(transportId: string): void {
+    const timer = this.pendingAuthTimers.get(transportId);
+    if (timer) {
+      clearTimeout(timer);
+      this.pendingAuthTimers.delete(transportId);
     }
   }
 

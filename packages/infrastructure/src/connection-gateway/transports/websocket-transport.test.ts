@@ -286,4 +286,41 @@ describe('WebSocketConnectionGatewayTransport (ws)', () => {
     });
     ws.close();
   });
+
+  it('rejects malformed upgrade URLs with 404 without crashing or leaking connection quota', async () => {
+    const limiter = new ConnectionGatewayResourceLimiter({
+      maxConnections: 2,
+      maxInFlightPerConnection: 10,
+      maxFrameBytes: 64 * 1024,
+      slowConsumerBufferBytes: 64 * 1024
+    });
+
+    const transport = new WebSocketConnectionGatewayTransport({
+      path: '/gw',
+      maxFrameBytes: 64 * 1024,
+      slowConsumerBufferBytes: 64 * 1024,
+      limiter,
+      handlers: { onMessage: vi.fn() }
+    });
+    const srv = await startServer(transport);
+    cleanups.push(srv.close);
+
+    const responseHead = await new Promise<string>((resolve, reject) => {
+      const socket = net.connect({ host: '127.0.0.1', port: srv.port }, () => {
+        socket.write(
+          'GET //[::1 HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'
+        );
+      });
+      let data = '';
+      socket.on('data', (chunk) => {
+        data += chunk.toString('utf8');
+      });
+      socket.on('end', () => resolve(data));
+      socket.on('close', () => resolve(data));
+      socket.on('error', reject);
+    });
+
+    expect(responseHead).toContain('404');
+    expect(limiter.getActiveConnections()).toBe(0);
+  });
 });

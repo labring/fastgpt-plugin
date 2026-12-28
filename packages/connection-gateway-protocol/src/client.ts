@@ -265,6 +265,7 @@ export async function* readGatewayNdjsonStream(
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let streamDone = false;
 
   const onAbort = () => {
     void reader.cancel().catch(() => {});
@@ -304,6 +305,7 @@ export async function* readGatewayNdjsonStream(
       }
 
       if (done) {
+        streamDone = true;
         const trailing = buffer.trim();
         if (trailing) {
           yield GatewayStreamChunkSchema.parse(JSON.parse(trailing));
@@ -313,6 +315,9 @@ export async function* readGatewayNdjsonStream(
     }
   } finally {
     signal?.removeEventListener('abort', onAbort);
+    if (!streamDone) {
+      await reader.cancel().catch(() => {});
+    }
     reader.releaseLock();
   }
 }

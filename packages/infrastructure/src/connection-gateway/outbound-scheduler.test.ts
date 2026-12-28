@@ -304,4 +304,83 @@ describe('Rendezvous Hashing & OutboundShardScheduler', () => {
     expect(await clusterState.getLeaseOwner(makeOutboundLeaseKey('ep-drift'))).toBe('node-b');
     await schedulerB.stop();
   });
+
+  it('does not deadlock stop() or starve lease renewals when an endpoint connect hangs until aborted', async () => {
+    const clusterState = new InMemoryClusterState();
+    const store = new InMemoryOutboundEndpointStore();
+    await clusterState.upsertNodeHeartbeat(
+      {
+        nodeId: 'node-nonblock',
+        podAddr: 'http://10.0.0.12:3010',
+        roles: ['outbound'],
+        startedAt: Date.now()
+      },
+      60_000
+    );
+    await store.upsert('ep-healthy', {
+      namespace: 'im-feishu',
+      driver: 'mock',
+      enabled: true,
+      config: {}
+    });
+
+    const abortControllers = new Map<string, AbortController>();
+    let slowConnectStarted!: () => void;
+    const slowConnectStartedPromise = new Promise<void>((resolve) => {
+      slowConnectStarted = resolve;
+    });
+
+    const scheduler = new OutboundShardScheduler({
+      nodeId: 'node-nonblock',
+      clusterState,
+      endpointStore: store,
+      leaseTtlMs: 30_000,
+      reconcileIntervalMs: 60_000,
+      onAcquire: async (record) => {
+        const ac = new AbortController();
+        abortControllers.set(record.endpointId, ac);
+        if (record.endpointId === 'ep-hanging') {
+          slowConnectStarted();
+          await new Promise<void>((resolve) => {
+            if (ac.signal.aborted) {
+              resolve();
+              return;
+            }
+            ac.signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+        }
+      },
+      onUpdate: async () => {},
+      onRelease: async (endpointId) => {
+        abortControllers.get(endpointId)?.abort('released');
+      }
+    });
+
+    await scheduler.reconcile();
+    expect(scheduler.getOwnedEndpointIds()).toEqual(['ep-healthy']);
+
+    // Add a hanging endpoint and trigger reconcile
+    await store.upsert('ep-hanging', {
+      namespace: 'im-feishu',
+      driver: 'mock',
+      enabled: true,
+      config: {}
+    });
+    const reconcilePromise = scheduler.reconcile();
+    await slowConnectStartedPromise;
+
+    // renewOwnedLeases MUST NOT block behind ep-hanging's slow connect
+    const renewSpy = vi.spyOn(clusterState, 'renewLease');
+    await (scheduler as unknown as { renewOwnedLeases: () => Promise<void> }).renewOwnedLeases();
+    expect(renewSpy).toHaveBeenCalledWith(
+      makeOutboundLeaseKey('ep-healthy'),
+      'node-nonblock',
+      30_000
+    );
+
+    // stop() MUST abort ep-hanging via onRelease without deadlocking and release both Redis leases
+    await Promise.all([scheduler.stop(), reconcilePromise]);
+    expect(await clusterState.getLeaseOwner(makeOutboundLeaseKey('ep-healthy'))).toBeNull();
+    expect(await clusterState.getLeaseOwner(makeOutboundLeaseKey('ep-hanging'))).toBeNull();
+  });
 });

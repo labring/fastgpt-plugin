@@ -224,4 +224,80 @@ describe('OutboundShardScheduler & OutboundPoolManager', () => {
     expect(releaseResolved).toBe(true);
     expect(closed).toBe(true);
   });
+
+  it('ignores stale generation onDisconnected and skips onFrame delivery after release', async () => {
+    const delivered: GatewayUplinkEvent[] = [];
+    const sinks = new UplinkSinkRegistry();
+    sinks.register('im-feishu', {
+      type: 'test',
+      deliver: async (event) => {
+        delivered.push(event);
+      }
+    });
+
+    const limits = {
+      maxConnections: 10,
+      maxInFlightPerConnection: 10,
+      maxFrameBytes: 64 * 1024,
+      slowConsumerBufferBytes: 1024 * 1024
+    };
+    const metrics = new InMemoryConnectionGatewayMetrics('node-a', ['outbound'], limits);
+    const pool = new OutboundPoolManager({
+      nodeId: 'node-a',
+      uplinkSinks: sinks,
+      metrics,
+      reconnectBaseDelayMs: 5
+    });
+
+    const disconnectCallbacks: Array<(reason?: string) => void> = [];
+    const frameCallbacks: Array<(frame: { eventId: string; payload: unknown; ack: () => void }) => Promise<void>> = [];
+    let connectCount = 0;
+
+    pool.registerDriver({
+      name: 'gen-driver',
+      connect: async (ctx) => {
+        connectCount += 1;
+        disconnectCallbacks.push(ctx.onDisconnected);
+        frameCallbacks.push(ctx.onFrame);
+        ctx.onConnected();
+        return { close: async () => {} };
+      }
+    });
+
+    await pool.acquireEndpoint({
+      endpointId: 'ep-gen',
+      namespace: 'im-feishu',
+      driver: 'gen-driver',
+      version: 1,
+      enabled: true,
+      config: {},
+      updatedAt: Date.now()
+    });
+    expect(connectCount).toBe(1);
+
+    // Trigger disconnect #1 -> reconnects as generation #2
+    disconnectCallbacks[0]!('network_drop');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(connectCount).toBe(2);
+    expect(pool.getLocalStatus('ep-gen')?.state).toBe('connected');
+
+    // Duplicate/late disconnect from generation #1 must NOT clobber generation #2 or trigger reconnect #3
+    disconnectCallbacks[0]!('late_duplicate_drop');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(connectCount).toBe(2);
+    expect(pool.getLocalStatus('ep-gen')?.state).toBe('connected');
+
+    // Release endpoint -> subsequent frame from old driver must NOT deliver or ack
+    await pool.releaseEndpoint('ep-gen');
+    let ackedAfterRelease = false;
+    await frameCallbacks[1]!({
+      eventId: 'evt-after-release',
+      payload: { msg: 'stale' },
+      ack: () => {
+        ackedAfterRelease = true;
+      }
+    });
+    expect(ackedAfterRelease).toBe(false);
+    expect(delivered.filter((e) => e.kind === 'outbound.frame')).toHaveLength(0);
+  });
 });

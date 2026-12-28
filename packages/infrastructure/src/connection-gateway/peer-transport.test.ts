@@ -68,4 +68,18 @@ describe('HttpNodePeerTransport', () => {
     expect(closed).toEqual({ closed: true });
     expect(forwarded).toHaveBeenCalledTimes(2);
   });
+
+  it('maps network failures to 502 GatewayError(peerForwardFailed)', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('ECONNREFUSED'));
+    const peer = new HttpNodePeerTransport({
+      authToken: 'peer-secret',
+      fetchImpl: fetchMock,
+      requestTimeoutMs: 1_000
+    });
+
+    await expect(peer.send(route, { payload: { ping: 1 } })).rejects.toMatchObject({
+      httpStatus: 502,
+      code: 'gateway.peer_forward_failed'
+    });
+  });
 });

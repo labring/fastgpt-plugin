@@ -42,24 +42,29 @@ function startCloseServer(server: ServerType | null): Promise<void> {
   });
 }
 
-function shutdown() {
+function shutdown(initialExitCode = 0) {
   if (shuttingDown) {
     return;
   }
   shuttingDown = true;
 
   void (async () => {
-    let exitCode = 0;
+    let exitCode = initialExitCode;
 
     try {
-      // 1. 立刻停止接受新 WS/HTTP 连接（不阻塞等待现有连接，避免与活跃 WS 死锁）。
-      const wsClosePromise = startCloseServer(wsServer);
-      const httpClosePromise = startCloseServer(httpServer);
+      // 1. 立刻停止接受新 WS/HTTP 连接（提前挂 catch 防止 drainConnections 期间产生未处理拒绝）。
+      const wsClosePromise = startCloseServer(wsServer).catch((error) => {
+        exitCode = 1;
+        logger.error('Failed to close WebSocket server cleanly', { error });
+      });
+      const httpClosePromise = startCloseServer(httpServer).catch((error) => {
+        exitCode = 1;
+        logger.error('Failed to close HTTP server cleanly', { error });
+      });
       // 2. 在 Redis 与 UplinkSink 仍可用时断开活跃连接、投递 inbound.disconnected 并清理路由与心跳。
       await deps?.drainConnections();
       // 3. 等待 HTTP/WS 服务彻底关闭后，再释放 Redis/UplinkSink/OTel 等底层资源。
-      await wsClosePromise;
-      await httpClosePromise;
+      await Promise.allSettled([wsClosePromise, httpClosePromise]);
       await deps?.closeInfra();
       await destroyMetrics();
     } catch (error) {
@@ -75,6 +80,11 @@ function shutdown() {
 async function main() {
   await configureLogger(gatewayEnv);
   await configureMetrics(gatewayEnv);
+  if (gatewayEnv.NODE_ENV === 'production' && gatewayEnv.JWT_SECRET === 'fastgpt-plugin-secret') {
+    logger.warn(
+      'Connection Gateway is running in production with the default JWT_SECRET; please configure a strong secret'
+    );
+  }
   deps = makeConnectionGatewayDeps();
   const app = createConnectionGatewayApp(deps);
 
@@ -85,12 +95,12 @@ async function main() {
 
     console.error(inspect(error, { depth: null }));
     console.info(`Failed startup connection gateway: ${errorMessage}`);
-    shutdown();
+    shutdown(1);
     return;
   }
 
-  process.on('SIGTERM', shutdown);
-  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', () => shutdown(0));
+  process.on('SIGINT', () => shutdown(0));
 
   httpServer = serve(
     {

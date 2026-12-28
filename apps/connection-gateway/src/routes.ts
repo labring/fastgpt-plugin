@@ -24,6 +24,7 @@ import type { InboundPoolManager } from '@infrastructure/connection-gateway/inbo
 import type { InMemoryConnectionGatewayMetrics } from '@infrastructure/connection-gateway/metrics';
 import type { NodePeerTransport } from '@infrastructure/connection-gateway/peer-transport';
 import { gatewayEnv } from '@infrastructure/env';
+import { onError } from '@infrastructure/hono/hooks/onError';
 import { createBearerHonoAuthMiddleware } from '@infrastructure/hono/middleware/auth';
 import { loggerHonoMiddleware } from '@infrastructure/hono/middleware/logger';
 import {
@@ -52,11 +53,11 @@ export type ConnectionGatewayAppDeps = {
   inboundPool?: InboundPoolManager;
   peerTransport: NodePeerTransport;
   metrics: InMemoryConnectionGatewayMetrics;
-  mountExtraRoutes?: (app: ReturnType<typeof createOpenAPIHono>) => void;
+  mountExtraRoutes?: (app: ReturnType<typeof createOpenAPIHono<Env>>) => void;
 };
 
 export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
-  const app = createOpenAPIHono();
+  const app = createOpenAPIHono<Env>();
 
   app.use(
     '*',
@@ -75,6 +76,14 @@ export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
   );
   app.use('*', requestId());
   app.use('*', loggerHonoMiddleware);
+  // 出向端点注册/更新携带第三方平台凭据与加密密钥，在日志上下文中整体省略请求体避免泄露。
+  app.use('/internal/outbound/endpoints/*', async (c, next) => {
+    c.set('requestBodySnapshot', {
+      read: async () => ({ omitted: true, reason: 'outbound_config_redacted' })
+    });
+    await next();
+  });
+  app.onError(onError);
   const gatewayAuthMiddleware = createBearerHonoAuthMiddleware(
     deps.authToken ?? gatewayEnv.AUTH_TOKEN
   );
@@ -156,7 +165,7 @@ export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
       try {
         const connId = requiredParam(c.req.param('connId'));
         return await executeConnectionRoute(deps, connId, extractForwardHeaders(c), {
-          onMiss: (miss) => R.fail(c, 404, miss.message),
+          onMiss: (miss) => R.fail(c, miss.status ?? 404, miss.message),
           onLocal: async () => {
             const local = deps.inboundPool?.getLocalConnectionStatus(connId);
             return local ? R.success(c, local) : R.fail(c, 404, 'Gateway connection not found');
@@ -199,7 +208,7 @@ export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
         const connId = requiredParam(c.req.param('connId'));
         const body = GatewaySendFrameRequestSchema.parse(c.req.valid('json'));
         return await executeConnectionRoute(deps, connId, extractForwardHeaders(c), {
-          onMiss: (miss) => R.fail(c, 404, miss.message),
+          onMiss: (miss) => R.fail(c, miss.status ?? 404, miss.message),
           onLocal: async () => {
             await deps.inboundPool!.sendFrame(connId, body);
             return c.json({ data: { accepted: true as const } }, 202);
@@ -270,7 +279,7 @@ export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
             return await executeConnectionRoute(deps, connId, extractForwardHeaders(c), {
               onMiss: (miss) => ({
                 kind: 'miss' as const,
-                response: R.fail(c, 404, miss.message)
+                response: R.fail(c, miss.status ?? 404, miss.message)
               }),
               onLocal: async () => {
                 const opened = await deps.inboundPool!.openStream(connId, {
@@ -375,8 +384,10 @@ export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
 
         return await executeConnectionRoute(deps, connId, extractForwardHeaders(c), {
           onMiss: (miss) =>
-            miss.reason === 'target_mismatch' || miss.reason === 'forwarded_miss'
-              ? R.fail(c, 404, miss.message)
+            miss.reason === 'target_mismatch' ||
+            miss.reason === 'forwarded_miss' ||
+            miss.reason === 'authenticating'
+              ? R.fail(c, miss.status ?? 404, miss.message)
               : R.success(c, { closed: false }),
           onLocal: async () => {
             const closed = await deps.inboundPool!.closeLocalConnection(connId, reason);
@@ -413,7 +424,8 @@ type ConnectionRouteResolution =
   | { kind: 'peer'; route: GatewayConnectionRoute }
   | {
       kind: 'miss';
-      reason: 'target_mismatch' | 'forwarded_miss' | 'not_found';
+      reason: 'target_mismatch' | 'forwarded_miss' | 'not_found' | 'authenticating';
+      status?: 404 | 503;
       message: string;
     };
 
@@ -474,6 +486,16 @@ async function resolveConnectionTarget(
     return { kind: 'local' };
   }
 
+  // 连接正在本机鉴权握手中时，返回 503 而不删路由，防止并发查询或跨 Pod 转发误删刚写入的路由键。
+  if (deps.inboundPool?.isAuthenticating(connId)) {
+    return {
+      kind: 'miss',
+      reason: 'authenticating',
+      status: 503,
+      message: 'Gateway connection authentication is in progress'
+    };
+  }
+
   if (headers.forwarded) {
     return {
       kind: 'miss',
@@ -488,7 +510,9 @@ async function resolveConnectionTarget(
   }
 
   if (route.nodeId === deps.nodeId) {
-    await deps.clusterState.deleteConnectionRoute(connId, deps.nodeId).catch(() => {});
+    if (!deps.inboundPool?.isAuthenticating(connId)) {
+      await deps.clusterState.deleteConnectionRoute(connId, deps.nodeId).catch(() => {});
+    }
     return { kind: 'miss', reason: 'not_found', message: 'Gateway connection not found' };
   }
 

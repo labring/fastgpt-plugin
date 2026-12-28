@@ -27,8 +27,9 @@ export const loggerHonoMiddleware = createMiddleware<Env>(async (c, next) => {
     try {
       await next();
     } catch (error) {
+      const effectiveBodySnapshot = c.get('requestBodySnapshot') ?? bodySnapshot;
       logger.error(`[${method}] ${path} handler failed`, {
-        request: await buildHttpRequestLogContext(c, bodySnapshot),
+        request: await buildHttpRequestLogContext(c, effectiveBodySnapshot),
         error: serializeError(error, { includeStack: true })
       });
       throw error;
@@ -47,12 +48,13 @@ export const loggerHonoMiddleware = createMiddleware<Env>(async (c, next) => {
 
     const shouldWarn4xx = status === 401 || status === 403 || status === 429;
     if (status >= 500 || shouldWarn4xx) {
+      const effectiveBodySnapshot = c.get('requestBodySnapshot') ?? bodySnapshot;
       const properties = {
         method,
         path,
         status,
         elapsed: `${elapsed}ms`,
-        request: await buildHttpRequestLogContext(c, bodySnapshot)
+        request: await buildHttpRequestLogContext(c, effectiveBodySnapshot)
       };
       if (status >= 500) {
         responseLogger.error(`[${method}] ${path} failed - ${status} ${elapsed}ms`, properties);

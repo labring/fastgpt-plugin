@@ -54,16 +54,41 @@ describe('OutboundEndpointStore', () => {
     expect(await store.remove('ep-b')).toBe(true);
     expect(await store.remove('ep-b')).toBe(false);
     expect(await store.get('ep-b')).toBeNull();
+
+    // Deleting and recreating the same endpointId keeps version strictly monotonic (never resets to 1)
+    const v3 = await store.upsert(
+      'ep-b',
+      {
+        namespace: 'im-feishu',
+        driver: 'mock',
+        enabled: true,
+        config: { appId: 'b3' }
+      },
+      4000
+    );
+    expect(v3.version).toBe(3);
+
+    // Overlong endpointId (>128 chars) is rejected at store boundary
+    await expect(
+      store.upsert('x'.repeat(129), {
+        namespace: 'im-feishu',
+        driver: 'mock',
+        enabled: true,
+        config: {}
+      })
+    ).rejects.toThrow();
   });
 
   it('uses atomic Lua upsert in RedisOutboundEndpointStore and skips corrupted entries on read', async () => {
     const hash = new Map<string, string>();
+    const versions = new Map<string, number>();
     const redisMock = {
       eval: vi.fn(
         async (
           _script: string,
           _numKeys: number,
           _hashKey: string,
+          _versionHashKey: string,
           endpointId: string,
           namespace: string,
           driver: string,
@@ -73,10 +98,12 @@ describe('OutboundEndpointStore', () => {
           nowStr: string
         ) => {
           const existingRaw = hash.get(endpointId);
-          const prevVersion = existingRaw
+          const existingVersion = existingRaw
             ? ((JSON.parse(existingRaw) as { version?: number }).version ?? 0)
             : 0;
+          const prevVersion = Math.max(existingVersion, versions.get(endpointId) ?? 0);
           const nextVersion = prevVersion + 1;
+          versions.set(endpointId, nextVersion);
           const payload = {
             endpointId,
             namespace,
@@ -136,5 +163,18 @@ describe('OutboundEndpointStore', () => {
 
     expect(await store.remove('ep-1')).toBe(true);
     expect(await store.get('ep-1')).toBeNull();
+
+    // Recreating after remove keeps version strictly monotonic (3, not 1)
+    const recreated = await store.upsert(
+      'ep-1',
+      {
+        namespace: 'im-feishu',
+        driver: 'mock',
+        enabled: true,
+        config: { recreated: true }
+      },
+      300
+    );
+    expect(recreated.version).toBe(3);
   });
 });

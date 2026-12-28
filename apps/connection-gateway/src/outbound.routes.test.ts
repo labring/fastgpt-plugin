@@ -167,5 +167,21 @@ describe('outbound endpoint declarative routes', () => {
       lastError: 'upstream handshake refused'
     });
     expect(JSON.stringify(body)).not.toContain('do-not-leak');
+
+    // Overlong endpointId (>128 chars) is rejected with 400
+    const badIdRes = await appB.request(`/internal/outbound/endpoints/${'x'.repeat(129)}`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${AUTH_TOKEN}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        namespace: 'im-feishu',
+        driver: 'mock',
+        enabled: true,
+        config: {}
+      })
+    });
+    expect(badIdRes.status).toBe(400);
   });
 });

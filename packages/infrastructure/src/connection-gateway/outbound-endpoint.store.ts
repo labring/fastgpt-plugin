@@ -1,4 +1,5 @@
 import {
+  OutboundEndpointIdSchema,
   type OutboundEndpointRecord,
   OutboundEndpointRecordSchema,
   type OutboundEndpointUpsertRequest,
@@ -19,25 +20,34 @@ export interface OutboundEndpointStorePort {
 
 export class InMemoryOutboundEndpointStore implements OutboundEndpointStorePort {
   private readonly records = new Map<string, OutboundEndpointRecord>();
+  // 保留单调递增版本水位，避免删除后迅速重建导致 version 重置为 1 跳过热更新。
+  private readonly lastVersionByEndpoint = new Map<string, number>();
 
   async upsert(
     endpointId: string,
     input: OutboundEndpointUpsertRequest,
     now = Date.now()
   ): Promise<OutboundEndpointRecord> {
+    const validEndpointId = OutboundEndpointIdSchema.parse(endpointId);
     const parsed = OutboundEndpointUpsertRequestSchema.parse(input);
-    const existing = this.records.get(endpointId);
+    const existing = this.records.get(validEndpointId);
+    const prevVersion = Math.max(
+      existing?.version ?? 0,
+      this.lastVersionByEndpoint.get(validEndpointId) ?? 0
+    );
+    const nextVersion = prevVersion + 1;
+    this.lastVersionByEndpoint.set(validEndpointId, nextVersion);
     const record: OutboundEndpointRecord = {
-      endpointId,
+      endpointId: validEndpointId,
       namespace: parsed.namespace,
       driver: parsed.driver,
-      version: (existing?.version ?? 0) + 1,
+      version: nextVersion,
       enabled: parsed.enabled,
       config: parsed.config,
       ...(parsed.meta ? { meta: parsed.meta } : {}),
       updatedAt: now
     };
-    this.records.set(endpointId, record);
+    this.records.set(validEndpointId, record);
     return record;
   }
 
@@ -56,6 +66,7 @@ export class InMemoryOutboundEndpointStore implements OutboundEndpointStorePort 
 
 export class RedisOutboundEndpointStore implements OutboundEndpointStorePort {
   private readonly hashKey: string;
+  private readonly versionHashKey: string;
 
   constructor(
     private readonly redis: Redis,
@@ -63,6 +74,7 @@ export class RedisOutboundEndpointStore implements OutboundEndpointStorePort {
   ) {
     const normalized = prefix.endsWith(':') ? prefix : `${prefix}:`;
     this.hashKey = `${normalized}outbound:endpoints`;
+    this.versionHashKey = `${normalized}outbound:endpoint-versions`;
   }
 
   async upsert(
@@ -70,14 +82,16 @@ export class RedisOutboundEndpointStore implements OutboundEndpointStorePort {
     input: OutboundEndpointUpsertRequest,
     now = Date.now()
   ): Promise<OutboundEndpointRecord> {
+    const validEndpointId = OutboundEndpointIdSchema.parse(endpointId);
     const parsed = OutboundEndpointUpsertRequestSchema.parse(input);
-    // 原子递增 version 并持久化记录，避免并发 PUT 覆盖出相同版本号漏触发热重建。
+    // 原子单调递增 version（跨删除重建持续递增）并持久化记录，避免并发 PUT 或删后重建漏触发热重建。
     const nextVersion = Number(
       await this.redis.eval(
         UPSERT_ENDPOINT_SCRIPT,
-        1,
+        2,
         this.hashKey,
-        endpointId,
+        this.versionHashKey,
+        validEndpointId,
         parsed.namespace,
         parsed.driver,
         parsed.enabled ? '1' : '0',
@@ -88,7 +102,7 @@ export class RedisOutboundEndpointStore implements OutboundEndpointStorePort {
     );
 
     return {
-      endpointId,
+      endpointId: validEndpointId,
       namespace: parsed.namespace,
       driver: parsed.driver,
       version: nextVersion,
@@ -133,14 +147,15 @@ export class RedisOutboundEndpointStore implements OutboundEndpointStorePort {
 
 const UPSERT_ENDPOINT_SCRIPT = `
 local existingRaw = redis.call('HGET', KEYS[1], ARGV[1])
-local prevVersion = 0
+local prevVersion = tonumber(redis.call('HGET', KEYS[2], ARGV[1])) or 0
 if existingRaw then
   local ok, obj = pcall(cjson.decode, existingRaw)
-  if ok and type(obj) == 'table' and type(obj['version']) == 'number' then
+  if ok and type(obj) == 'table' and type(obj['version']) == 'number' and obj['version'] > prevVersion then
     prevVersion = obj['version']
   end
 end
 local nextVersion = prevVersion + 1
+redis.call('HSET', KEYS[2], ARGV[1], tostring(nextVersion))
 local enabledLiteral = ARGV[4] == '1' and 'true' or 'false'
 local metaFragment = ''
 if ARGV[6] ~= '' then

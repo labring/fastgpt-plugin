@@ -188,7 +188,10 @@ export function makeConnectionGatewayDeps(overrides: MakeConnectionGatewayDepsOv
         slowConsumerBufferBytes: limits.slowConsumerBufferBytes,
         limiter,
         handlers: {
-          onConnection: () => metrics.recordConnectionOpened(),
+          onConnection: (connection) => {
+            metrics.recordConnectionOpened();
+            inboundPool.handleConnection(connection);
+          },
           onClose: (connection, code, reason) => {
             metrics.recordConnectionClosed();
             void inboundPool.handleDisconnect(connection, code, reason);
@@ -231,6 +234,7 @@ export function makeConnectionGatewayDeps(overrides: MakeConnectionGatewayDepsOv
     };
 
     await beat();
+    inboundPool?.start();
     await outboundScheduler?.start();
     heartbeatTimer = setInterval(() => {
       void beat().catch((error) => {
@@ -248,6 +252,8 @@ export function makeConnectionGatewayDeps(overrides: MakeConnectionGatewayDepsOv
       heartbeatTimer = null;
     }
 
+    // 先向在途出向建连发送中止信号，避免 scheduler.stop() 与慢建连互相等待死锁。
+    outboundPool?.abortAll();
     await outboundScheduler?.stop();
     await outboundPool?.stop();
     await inboundPool?.shutdown();

@@ -461,4 +461,155 @@ describe('InboundPoolManager', () => {
     expect(renewSpy).toHaveBeenCalledTimes(1);
     expect(fake.sent.at(-1)).toMatchObject({ type: 'heartbeat' });
   });
+
+  it('rolls back live maps, Redis route, and emits inbound.disconnected when sending authed fails', async () => {
+    const { pool, tokenVerifier, clusterState, events } = makePool();
+    const fake = createFakeTransport('t-authed-send-fail');
+    vi.spyOn(fake.conn, 'sendMessage').mockRejectedValueOnce(new Error('socket write failed'));
+    const now = Date.now();
+    const token = tokenVerifier.sign({
+      connId: 'conn-authed-fail',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'r-af', token })
+      )
+    });
+
+    expect(fake.isClosed()).toBe(true);
+    expect(pool.hasLocalConnection('conn-authed-fail')).toBe(false);
+    expect(await clusterState.getConnectionRoute('conn-authed-fail')).toBeNull();
+    expect(events.filter((e) => e.kind === 'inbound.disconnected')).toHaveLength(1);
+
+    // Same connId can reconnect cleanly without hitting 409 connectionAlreadyExists
+    const fake2 = createFakeTransport('t-authed-retry');
+    await pool.handleRawMessage(fake2.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'r-ok', token })
+      )
+    });
+    expect(pool.hasLocalConnection('conn-authed-fail')).toBe(true);
+  });
+
+  it('evicts local connection if Redis route moved to another node, and rebuilds route if key went missing', async () => {
+    const { pool, tokenVerifier, clusterState } = makePool();
+    const fake = createFakeTransport('t-renew-check');
+    const now = Date.now();
+    const token = tokenVerifier.sign({
+      connId: 'conn-renew-check',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'r1', token })
+      )
+    });
+
+    // Case 1: Redis route disappeared (e.g. Redis restart/eviction) -> heartbeat rebuilds route
+    await clusterState.deleteConnectionRoute('conn-renew-check');
+    expect(await clusterState.getConnectionRoute('conn-renew-check')).toBeNull();
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'heartbeat', ts: 2 }))
+    });
+    expect((await clusterState.getConnectionRoute('conn-renew-check'))?.nodeId).toBe('node-a');
+    expect(pool.hasLocalConnection('conn-renew-check')).toBe(true);
+
+    // Case 2: Route ownership moved to node-b -> heartbeat detects false renew and evicts local socket
+    await clusterState.setConnectionRoute(
+      {
+        connId: 'conn-renew-check',
+        namespace: 'plugin-debug',
+        nodeId: 'node-b',
+        podAddr: 'http://10.0.0.2:3010',
+        connectedAt: now,
+        lastSeenAt: now,
+        expiresAt: now + 60_000
+      },
+      60_000
+    );
+    await pool.handleRawMessage(fake.conn, {
+      isBinary: false,
+      data: Buffer.from(JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'heartbeat', ts: 3 }))
+    });
+    expect(fake.isClosed()).toBe(true);
+    expect(pool.hasLocalConnection('conn-renew-check')).toBe(false);
+    // Must not delete node-b's route
+    expect((await clusterState.getConnectionRoute('conn-renew-check'))?.nodeId).toBe('node-b');
+  });
+
+  it('rejects duplicate active streamId with 409, enforces auth timeout, and sweeps expired connections', async () => {
+    const clusterState = new InMemoryClusterState();
+    const uplinkSinks = new UplinkSinkRegistry();
+    const tokenVerifier = new HmacGatewayConnectToken('pool-test-secret-32-chars-minimum');
+    const limits = {
+      maxConnections: 10,
+      maxInFlightPerConnection: 5,
+      maxFrameBytes: 64 * 1024,
+      slowConsumerBufferBytes: 1024 * 1024
+    };
+    const pool = new InboundPoolManager({
+      nodeId: 'node-a',
+      podAddr: 'http://10.0.0.1:3010',
+      heartbeatIntervalMs: 5_000,
+      leaseTtlMs: 1_000,
+      authTimeoutMs: 40,
+      tokenVerifier,
+      clusterState,
+      uplinkSinks,
+      limiter: new ConnectionGatewayResourceLimiter(limits),
+      metrics: new InMemoryConnectionGatewayMetrics('node-a', ['inbound'], limits)
+    });
+
+    // 1. Auth timeout closes unauthenticated socket
+    const idleUnauth = createFakeTransport('t-unauth-timeout');
+    pool.handleConnection(idleUnauth.conn);
+    await vi.waitFor(() => {
+      expect(idleUnauth.isClosed()).toBe(true);
+    });
+    expect(idleUnauth.sent.at(-1)).toMatchObject({
+      type: 'error',
+      code: GatewayProtocolErrorCode.unauthenticated
+    });
+
+    // 2. Duplicate streamId rejected with 409
+    const authed = createFakeTransport('t-dup-stream');
+    const now = Date.now();
+    const token = tokenVerifier.sign({
+      connId: 'conn-dup-stream',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+    await pool.handleRawMessage(authed.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'r-dup', token })
+      )
+    });
+    await pool.openStream('conn-dup-stream', { streamId: 'same-id', payload: { a: 1 } });
+    await expect(
+      pool.openStream('conn-dup-stream', { streamId: 'same-id', payload: { a: 2 } })
+    ).rejects.toMatchObject({
+      httpStatus: 409,
+      code: GatewayProtocolErrorCode.connectionAlreadyExists
+    });
+
+    // 3. Sweep evicts expired connection
+    const evicted = await pool.sweepExpiredConnections(Date.now() + 5_000);
+    expect(evicted).toBe(1);
+    expect(authed.isClosed()).toBe(true);
+    expect(pool.hasLocalConnection('conn-dup-stream')).toBe(false);
+    await pool.shutdown();
+  });
 });

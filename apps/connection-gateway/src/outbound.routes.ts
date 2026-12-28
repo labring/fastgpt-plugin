@@ -1,6 +1,7 @@
 import {
   GATEWAY_FORWARDED_HEADER,
   GATEWAY_TARGET_NODE_HEADER,
+  OutboundEndpointIdSchema,
   type OutboundEndpointRecord,
   type OutboundEndpointStatus,
   OutboundEndpointStatusSchema,
@@ -38,7 +39,7 @@ export type OutboundRoutesDeps = {
  * 挂载出向长连接池声明式控制 API（绝不向外暴露凭据 config）。
  */
 export function mountOutboundRoutes(
-  app: ReturnType<typeof createOpenAPIHono>,
+  app: ReturnType<typeof createOpenAPIHono<Env>>,
   deps: OutboundRoutesDeps
 ) {
   app.openapi(
@@ -55,7 +56,11 @@ export function mountOutboundRoutes(
       }
     }),
     async (c) => {
-      const endpointId = requiredParam(c.req.param('endpointId'));
+      const parsedId = OutboundEndpointIdSchema.safeParse(requiredParam(c.req.param('endpointId')));
+      if (!parsedId.success) {
+        return R.fail(c, 400, 'Invalid outbound endpointId (must be 1..128 characters)');
+      }
+      const endpointId = parsedId.data;
       const body = OutboundEndpointUpsertRequestSchema.parse(c.req.valid('json'));
       const record = await deps.outboundEndpointStore.upsert(endpointId, body);
       await deps.clusterState
@@ -78,11 +83,16 @@ export function mountOutboundRoutes(
       tags: ['connection-gateway-outbound'],
       security: [{ bearerAuth: [] }],
       responses: {
-        200: jsonResponse(z.object({ deleted: z.boolean() }))
+        200: jsonResponse(z.object({ deleted: z.boolean() })),
+        400: errorResponse()
       }
     }),
     async (c) => {
-      const endpointId = requiredParam(c.req.param('endpointId'));
+      const parsedId = OutboundEndpointIdSchema.safeParse(requiredParam(c.req.param('endpointId')));
+      if (!parsedId.success) {
+        return R.fail(c, 400, 'Invalid outbound endpointId (must be 1..128 characters)');
+      }
+      const endpointId = parsedId.data;
       const deleted = await deps.outboundEndpointStore.remove(endpointId);
       if (deleted) {
         await deps.clusterState
@@ -102,6 +112,7 @@ export function mountOutboundRoutes(
       security: [{ bearerAuth: [] }],
       responses: {
         200: jsonResponse(OutboundEndpointStatusSchema),
+        400: errorResponse(),
         404: errorResponse()
       }
     }),
@@ -111,7 +122,11 @@ export function mountOutboundRoutes(
         return R.fail(c, 404, 'Gateway target node mismatch');
       }
 
-      const endpointId = requiredParam(c.req.param('endpointId'));
+      const parsedId = OutboundEndpointIdSchema.safeParse(requiredParam(c.req.param('endpointId')));
+      if (!parsedId.success) {
+        return R.fail(c, 400, 'Invalid outbound endpointId (must be 1..128 characters)');
+      }
+      const endpointId = parsedId.data;
       const record = await deps.outboundEndpointStore.get(endpointId);
       if (!record) {
         return R.fail(c, 404, 'Outbound endpoint not found');

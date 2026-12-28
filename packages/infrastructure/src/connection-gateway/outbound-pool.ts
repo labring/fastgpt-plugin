@@ -27,6 +27,7 @@ type EndpointRunner = {
   connectPromise: Promise<void> | null;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   attempt: number;
+  connectionGen: number;
   stopped: boolean;
   runtime: OutboundLocalRuntimeState;
 };
@@ -46,6 +47,7 @@ export type OutboundPoolManagerOptions = {
 export class OutboundPoolManager {
   private readonly drivers = new Map<string, OutboundDriver>();
   private readonly runners = new Map<string, EndpointRunner>();
+  private readonly releasing = new Map<string, Promise<void>>();
   private readonly reconnectBaseDelayMs: number;
   private readonly reconnectMaxDelayMs: number;
 
@@ -64,7 +66,7 @@ export class OutboundPoolManager {
   }
 
   async acquireEndpoint(record: OutboundEndpointRecord): Promise<void> {
-    if (this.runners.has(record.endpointId)) {
+    if (this.runners.has(record.endpointId) || this.releasing.has(record.endpointId)) {
       await this.releaseEndpoint(record.endpointId);
     }
 
@@ -75,6 +77,7 @@ export class OutboundPoolManager {
       connectPromise: null,
       reconnectTimer: null,
       attempt: 0,
+      connectionGen: 0,
       stopped: false,
       runtime: {
         state: 'connecting',
@@ -92,7 +95,30 @@ export class OutboundPoolManager {
     await this.acquireEndpoint(record);
   }
 
+  /**
+   * 立即向全部在途建连发送中止信号（不等待清理完成），供停机阶段打破调度等待避免死锁。
+   */
+  abortAll(): void {
+    for (const runner of this.runners.values()) {
+      runner.stopped = true;
+      runner.abortController.abort('shutdown');
+      if (runner.reconnectTimer) {
+        clearTimeout(runner.reconnectTimer);
+        runner.reconnectTimer = null;
+      }
+    }
+  }
+
   async releaseEndpoint(endpointId: string): Promise<void> {
+    const inFlightRelease = this.releasing.get(endpointId);
+    if (inFlightRelease) {
+      await inFlightRelease;
+      // 若释放期间又注册了新 runner，继续一并释放。
+      if (!this.runners.has(endpointId)) {
+        return;
+      }
+    }
+
     const runner = this.runners.get(endpointId);
     if (!runner) {
       return;
@@ -100,25 +126,40 @@ export class OutboundPoolManager {
 
     this.runners.delete(endpointId);
     runner.stopped = true;
+    runner.connectionGen += 1;
     runner.abortController.abort('released');
     if (runner.reconnectTimer) {
       clearTimeout(runner.reconnectTimer);
       runner.reconnectTimer = null;
     }
-    // 必须等待在途 driver.connect() 收尾并关闭其产出的连接，再允许上层释放 Redis 租约，消除双连窗口。
-    if (runner.connectPromise) {
-      await runner.connectPromise.catch(() => {});
+
+    const releasePromise = (async () => {
+      // 必须等待在途 driver.connect() 收尾并关闭其产出的连接，再允许上层释放 Redis 租约，消除双连窗口。
+      if (runner.connectPromise) {
+        await runner.connectPromise.catch(() => {});
+      }
+      if (runner.connection) {
+        const conn = runner.connection;
+        runner.connection = null;
+        await conn.close().catch(() => {});
+      }
+      this.updateMetrics();
+    })();
+
+    this.releasing.set(endpointId, releasePromise);
+    try {
+      await releasePromise;
+    } finally {
+      if (this.releasing.get(endpointId) === releasePromise) {
+        this.releasing.delete(endpointId);
+      }
     }
-    if (runner.connection) {
-      const conn = runner.connection;
-      runner.connection = null;
-      await conn.close().catch(() => {});
-    }
-    this.updateMetrics();
   }
 
   async stop(): Promise<void> {
-    await Promise.all([...this.runners.keys()].map((id) => this.releaseEndpoint(id)));
+    this.abortAll();
+    const ids = new Set<string>([...this.runners.keys(), ...this.releasing.keys()]);
+    await Promise.all([...ids].map((id) => this.releaseEndpoint(id)));
   }
 
   private async connectRunner(runner: EndpointRunner): Promise<void> {
@@ -134,6 +175,9 @@ export class OutboundPoolManager {
       return;
     }
 
+    const gen = ++runner.connectionGen;
+    const isStale = () => runner.stopped || runner.connectionGen !== gen;
+
     runner.runtime.state = runner.attempt === 0 ? 'connecting' : 'reconnecting';
     this.updateMetrics();
 
@@ -144,7 +188,7 @@ export class OutboundPoolManager {
           record: runner.record,
           signal: runner.abortController.signal,
           onConnected: () => {
-            if (runner.stopped) return;
+            if (isStale()) return;
             runner.attempt = 0;
             runner.runtime.state = 'connected';
             runner.runtime.lastConnectedAt = Date.now();
@@ -164,9 +208,9 @@ export class OutboundPoolManager {
               )
               .catch(() => {});
           },
-          onFrame: (frame) => this.handleIncomingFrame(runner, frame),
+          onFrame: (frame) => this.handleIncomingFrame(runner, gen, frame),
           onError: (error) => {
-            if (runner.stopped) return;
+            if (isStale()) return;
             runner.runtime.lastError = error.message;
             this.options.onError?.(error, {
               endpointId: runner.record.endpointId,
@@ -174,8 +218,14 @@ export class OutboundPoolManager {
             });
           },
           onDisconnected: (reason) => {
-            if (runner.stopped) return;
+            if (isStale()) return;
+            // 立即推进代际号，防止同一连接重复或迟到的 onDisconnected 误清后续新连接或触发双连。
+            runner.connectionGen += 1;
+            const staleConn = runner.connection;
             runner.connection = null;
+            if (staleConn) {
+              void staleConn.close().catch(() => {});
+            }
             runner.runtime.state = 'reconnecting';
             if (reason) {
               runner.runtime.lastError = reason;
@@ -199,14 +249,14 @@ export class OutboundPoolManager {
           }
         });
 
-        if (runner.stopped) {
+        if (isStale()) {
           await conn.close().catch(() => {});
           return;
         }
 
         runner.connection = conn;
       } catch (error) {
-        if (runner.stopped) {
+        if (isStale()) {
           return;
         }
         const normalized = normalizeError(error);
@@ -232,8 +282,12 @@ export class OutboundPoolManager {
 
   private async handleIncomingFrame(
     runner: EndpointRunner,
+    gen: number,
     frame: OutboundIncomingFrame
   ): Promise<void> {
+    if (runner.stopped || runner.connectionGen !== gen) {
+      return;
+    }
     try {
       // 关键不变量：必须先确认上行 Sink 投递成功，再回平台 ACK，保障 at-least-once。
       await this.options.uplinkSinks.deliver({
@@ -246,6 +300,9 @@ export class OutboundPoolManager {
         payload: frame.payload,
         ...(frame.meta ? { meta: frame.meta } : {})
       });
+      if (runner.stopped || runner.connectionGen !== gen) {
+        return;
+      }
       await frame.ack();
     } catch (error) {
       this.options.metrics.recordOutboundDeliveryFailure();

@@ -122,8 +122,12 @@ export class WebSocketConnectionGatewayTransport {
       return false;
     }
 
-    const parsed = new URL(url, 'http://localhost');
-    return parsed.pathname === this.options.path;
+    try {
+      const parsed = new URL(url, 'http://localhost');
+      return parsed.pathname === this.options.path;
+    } catch {
+      return false;
+    }
   }
 }
 

@@ -48,8 +48,11 @@ export interface NodePeerTransport {
 export type HttpNodePeerTransportOptions = {
   authToken: string;
   fetchImpl?: typeof fetch;
+  requestTimeoutMs?: number;
   onForwarded?: () => void;
 };
+
+const DEFAULT_PEER_REQUEST_TIMEOUT_MS = 15_000;
 
 /**
  * Pod 间内网 HTTP 直连转发：
@@ -59,17 +62,22 @@ export type HttpNodePeerTransportOptions = {
  */
 export class HttpNodePeerTransport implements NodePeerTransport {
   private readonly fetchImpl: typeof fetch;
+  private readonly requestTimeoutMs: number;
 
   constructor(private readonly options: HttpNodePeerTransportOptions) {
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_PEER_REQUEST_TIMEOUT_MS;
   }
 
   async getConnection(
     route: GatewayConnectionRoute,
     signal?: AbortSignal
   ): Promise<GatewayConnectionStatus | null> {
-    return this.forward(route.podAddr, route.nodeId, (client) =>
-      client.getConnection(route.connId, signal)
+    return this.forward(
+      route.podAddr,
+      route.nodeId,
+      (client, effectiveSignal) => client.getConnection(route.connId, effectiveSignal),
+      { signal, withTimeout: true }
     );
   }
 
@@ -78,8 +86,11 @@ export class HttpNodePeerTransport implements NodePeerTransport {
     input: GatewaySendFrameRequest,
     signal?: AbortSignal
   ): Promise<void> {
-    await this.forward(route.podAddr, route.nodeId, (client) =>
-      client.send(route.connId, input, signal)
+    await this.forward(
+      route.podAddr,
+      route.nodeId,
+      (client, effectiveSignal) => client.send(route.connId, input, effectiveSignal),
+      { signal, withTimeout: true }
     );
   }
 
@@ -88,8 +99,11 @@ export class HttpNodePeerTransport implements NodePeerTransport {
     input: GatewayOpenStreamRequest,
     signal?: AbortSignal
   ): Promise<AsyncIterable<GatewayStreamChunk>> {
-    return this.forward(route.podAddr, route.nodeId, (client) =>
-      client.openStream(route.connId, input, signal)
+    return this.forward(
+      route.podAddr,
+      route.nodeId,
+      (client, effectiveSignal) => client.openStream(route.connId, input, effectiveSignal),
+      { signal, withTimeout: false }
     );
   }
 
@@ -98,8 +112,11 @@ export class HttpNodePeerTransport implements NodePeerTransport {
     reason?: string,
     signal?: AbortSignal
   ): Promise<{ closed: boolean }> {
-    return this.forward(route.podAddr, route.nodeId, (client) =>
-      client.close(route.connId, reason, signal)
+    return this.forward(
+      route.podAddr,
+      route.nodeId,
+      (client, effectiveSignal) => client.close(route.connId, reason, effectiveSignal),
+      { signal, withTimeout: true }
     );
   }
 
@@ -109,15 +126,19 @@ export class HttpNodePeerTransport implements NodePeerTransport {
     endpointId: string,
     signal?: AbortSignal
   ): Promise<OutboundEndpointStatus | null> {
-    return this.forward(podAddr, targetNodeId, (client) =>
-      client.getOutboundEndpointStatus(endpointId, signal)
+    return this.forward(
+      podAddr,
+      targetNodeId,
+      (client, effectiveSignal) => client.getOutboundEndpointStatus(endpointId, effectiveSignal),
+      { signal, withTimeout: true }
     );
   }
 
   private async forward<T>(
     podAddr: string,
     targetNodeId: string,
-    run: (client: ConnectionGatewayClient) => Promise<T>
+    run: (client: ConnectionGatewayClient, effectiveSignal?: AbortSignal) => Promise<T>,
+    options: { signal?: AbortSignal; withTimeout: boolean }
   ): Promise<T> {
     this.options.onForwarded?.();
     const client = new ConnectionGatewayClient({
@@ -130,13 +151,30 @@ export class HttpNodePeerTransport implements NodePeerTransport {
       }
     });
 
+    const timeoutSignal = options.withTimeout
+      ? AbortSignal.timeout(this.requestTimeoutMs)
+      : undefined;
+    const effectiveSignal =
+      options.signal && timeoutSignal
+        ? AbortSignal.any([options.signal, timeoutSignal])
+        : (options.signal ?? timeoutSignal);
+
     try {
-      return await run(client);
+      return await run(client, effectiveSignal);
     } catch (error) {
+      if (options.signal?.aborted) {
+        throw error;
+      }
       if (error instanceof ConnectionGatewayHttpError) {
         throw toPeerError(error);
       }
-      throw error;
+      throw new GatewayError(
+        GatewayProtocolErrorCode.peerForwardFailed,
+        502,
+        `Peer gateway request failed (${targetNodeId}): ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
     }
   }
 }
