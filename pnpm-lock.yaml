@@ -367,6 +367,9 @@ importers:
 
   packages/interface-adapter:
     dependencies:
+      '@fastgpt-plugin/connection-gateway-protocol':
+        specifier: workspace:*
+        version: link:../connection-gateway-protocol
       zod:
         specifier: 'catalog:'
         version: 4.6.7

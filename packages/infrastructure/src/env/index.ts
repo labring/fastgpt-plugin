@@ -15,8 +15,34 @@ import {
 } from '@domain/value-objects/plugin.vo';
 
 const DEV_AUTH_TOKEN = 'token';
+const DEV_JWT_SECRET = 'fastgpt-plugin-secret';
 const MIN_PRODUCTION_AUTH_TOKEN_LENGTH = 32;
+const MIN_PRODUCTION_JWT_SECRET_LENGTH = 16;
 const WEAK_AUTH_TOKENS = new Set(['token', 'changeme', 'password', 'secret', 'default']);
+const WEAK_JWT_SECRETS = new Set([...WEAK_AUTH_TOKENS, DEV_JWT_SECRET]);
+
+const JwtSecretSchema = z
+  .string()
+  .trim()
+  .optional()
+  .transform((value, ctx) => {
+    if (!value) {
+      return DEV_JWT_SECRET;
+    }
+
+    if (
+      process.env.NODE_ENV === 'production' &&
+      (value.length < MIN_PRODUCTION_JWT_SECRET_LENGTH ||
+        WEAK_JWT_SECRETS.has(value.toLowerCase()))
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `JWT_SECRET must be at least ${MIN_PRODUCTION_JWT_SECRET_LENGTH} characters and not use a default value in production`
+      });
+    }
+
+    return value;
+  });
 
 const AuthTokenSchema = z
   .string()
@@ -231,13 +257,13 @@ const ServerEnvShape = {
   // 服务器配置
   PORT: PositiveIntSchema.min(1024).max(65535).default(3000),
   AUTH_TOKEN: AuthTokenSchema,
-  JWT_SECRET: z.string().default('fastgpt-plugin-secret'),
+  JWT_SECRET: JwtSecretSchema,
 
   // Connection Gateway client 配置
   CONNECTION_GATEWAY_BASE_URL: z.url().optional(),
   CONNECTION_GATEWAY_PUBLIC_URL: z.string().default('ws://localhost:3011/connection-gateway/v1'),
   CONNECTION_GATEWAY_AUTH_TOKEN: GatewayAuthTokenSchema,
-  CONNECTION_GATEWAY_DEBUG_SESSION_TTL_MS: PositiveIntSchema.default(30 * 60_000),
+  CONNECTION_GATEWAY_DEBUG_SESSION_TTL_MS: PositiveIntSchema.default(24 * 60 * 60_000),
   CONNECTION_GATEWAY_DEBUG_TICKET_TTL_MS: PositiveIntSchema.default(5 * 60_000),
   CONNECTION_GATEWAY_DEBUG_REQUEST_TIMEOUT_MS: PositiveIntSchema.default(120_000),
 
@@ -366,7 +392,7 @@ const GatewayEnvSchema = z.object({
 
   // 认证配置
   AUTH_TOKEN: AuthTokenSchema,
-  JWT_SECRET: z.string().default('fastgpt-plugin-secret')
+  JWT_SECRET: JwtSecretSchema
 });
 
 export type ServerEnv = {

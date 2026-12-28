@@ -348,6 +348,51 @@ describe('connectDebugGateway (gw.ws.v2)', () => {
       process.off('unhandledRejection', onUnhandled);
     }
   });
+
+  it('rejects cleanly without hanging or unhandledRejection when WS closes before authed completes', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      // Case 1: Transient close code 1006 before authed -> rejects promptly instead of hanging
+      const socket1006 = new FakeWebSocket();
+      vi.stubGlobal('WebSocket', makeWebSocketConstructor(socket1006));
+      const p1006 = connectDebugGateway({
+        targets: [makeTarget()],
+        options: { ...makeOptions(), reconnect: false }
+      });
+      socket1006.open();
+      await vi.waitFor(() => {
+        expect(socket1006.sent).toHaveLength(1);
+      });
+      socket1006.closeWith(1006);
+      await expect(p1006).rejects.toThrow(/code=1006/);
+
+      // Case 2: Non-retryable close code 4002 before authed -> rejects with code without unhandledRejection
+      const socket4002 = new FakeWebSocket();
+      vi.stubGlobal('WebSocket', makeWebSocketConstructor(socket4002));
+      const p4002 = connectDebugGateway({
+        targets: [makeTarget()],
+        options: { ...makeOptions(), reconnect: false }
+      });
+      socket4002.open();
+      await vi.waitFor(() => {
+        expect(socket4002.sent).toHaveLength(1);
+      });
+      socket4002.closeWith(GatewayWsCloseCode.revoked);
+      await expect(p4002).rejects.toMatchObject({
+        code: GatewayProtocolErrorCode.connectionAlreadyExists
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });
 
 class FakeWebSocket {

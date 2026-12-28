@@ -25,6 +25,7 @@ function makeStore(): PluginDebugConnectionPort {
     activate: vi.fn(async () => null),
     updateMetadata: vi.fn(async () => true),
     getActiveBySource: vi.fn(async () => null),
+    touchActive: vi.fn(async () => true),
     deactivate: vi.fn(async () => true),
     clearBySource: vi.fn(async () => ({}))
   };

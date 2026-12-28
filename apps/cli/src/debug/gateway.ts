@@ -232,15 +232,32 @@ async function connectSingleDebugGateway({
         target.invokeBridge?.abortAll?.();
       }
       const closeCode = typeof event === 'object' && event && 'code' in event ? Number(event.code) : 1000;
+      const closeReason =
+        typeof event === 'object' && event && 'reason' in event && typeof event.reason === 'string'
+          ? event.reason
+          : '';
+      // 鉴权完成前断连必须始终通过 authedReject 向上抛出，并 resolve closedPromise 避免未返回前的 UnhandledRejection。
+      if (!session) {
+        const err = NON_RETRYABLE_CLOSE_CODES.has(closeCode)
+          ? createGatewayError(
+              GatewayProtocolErrorCode.connectionAlreadyExists,
+              `Connection closed by server (code=${closeCode})`
+            )
+          : new Error(
+              `Connection closed before authentication completed (code=${closeCode}${closeReason ? `, reason=${closeReason}` : ''})`
+            );
+        authedReject(err);
+        resolve();
+        return;
+      }
+
       if (NON_RETRYABLE_CLOSE_CODES.has(closeCode)) {
-        const err = createGatewayError(
-          GatewayProtocolErrorCode.connectionAlreadyExists,
-          `Connection closed by server (code=${closeCode})`
+        reject(
+          createGatewayError(
+            GatewayProtocolErrorCode.connectionAlreadyExists,
+            `Connection closed by server (code=${closeCode})`
+          )
         );
-        if (!session) {
-          authedReject(err);
-        }
-        reject(err);
         return;
       }
       resolve();
@@ -340,7 +357,13 @@ async function connectSingleDebugGateway({
   });
 
   const { session: authedSession, heartbeatIntervalMs } = await authed;
-  await sendMetadataFrame({ socket, targets, source: options.source, onLog });
+  try {
+    await sendMetadataFrame({ socket, targets, source: options.source, onLog });
+  } catch (error) {
+    closedPromise.catch(() => {});
+    socket.close();
+    throw error;
+  }
   stopHeartbeat = startGatewayHeartbeat(
     socket,
     heartbeatIntervalMs || DEFAULT_HEARTBEAT_INTERVAL_MS

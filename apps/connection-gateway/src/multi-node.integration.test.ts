@@ -444,6 +444,25 @@ describe.skipIf(!HAS_REAL_REDIS)(
       ).toBeNull();
       expect(await store.getPending('pref-p2')).toBeNull();
       expect(await store.activate({ connId: 'pref-p2' })).toBeNull();
+
+      // Atomic single-Lua activate + touchActive CAS renewal with keyPrefix
+      await store.registerPending({
+        connId: 'pref-live',
+        tmbId: 't-pref',
+        source,
+        keyId: 'k2',
+        ttlMs: 60_000
+      });
+      const activated = await store.activate({ connId: 'pref-live' });
+      expect(activated?.active.connId).toBe('pref-live');
+      expect(await store.touchActive({ connId: 'pref-live' })).toBe(true);
+      expect(await store.touchActive({ connId: 'pref-other' })).toBe(false);
+      // clearBySource atomically deletes active-by-source and source-by-conn
+      const cleared = await store.clearBySource(source);
+      expect(cleared.previousConnId).toBe('pref-live');
+      expect(
+        await rawInspector.get(`${FASTGPT_REDIS_PREFIX}plugin-debug:conn:source-by-conn:pref-live`)
+      ).toBeNull();
     });
 
     it('supports cross-pod stream abort, cross-pod DELETE eviction, and slow-consumer disconnect over real Redis', async () => {
@@ -604,6 +623,15 @@ describe.skipIf(!HAS_REAL_REDIS)(
       const versions = concurrent.map((r) => r.version).sort((a, b) => a - b);
       expect(versions).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
       expect((await storeB.get('ep-concurrent'))?.config).toMatchObject({ emptyList: [] });
+      await storeA.remove('ep-concurrent');
+      // Recreating after delete must continue monotonically at version 9 (never reset to 1)
+      const recreated = await storeA.upsert('ep-concurrent', {
+        namespace: 'im-feishu',
+        driver: 'mock',
+        enabled: true,
+        config: { recreated: true }
+      });
+      expect(recreated.version).toBe(9);
       await storeA.remove('ep-concurrent');
 
       // 2. Dual-pod outbound scheduling + failover drift over real Redis

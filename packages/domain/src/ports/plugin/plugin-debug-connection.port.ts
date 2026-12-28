@@ -42,6 +42,8 @@ export interface PluginDebugConnectionPort {
 
   getActiveBySource(source: string): Promise<PluginDebugActiveConnection | null>;
 
+  touchActive(input: { connId: string; now?: number }): Promise<boolean>;
+
   deactivate(input: { connId: string }): Promise<boolean>;
 
   clearBySource(source: string): Promise<{ previousConnId?: string }>;

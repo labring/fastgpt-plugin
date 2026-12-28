@@ -26,7 +26,8 @@ export type DebugChannelStatusOutput = {
 
 type Deps = {
   pluginDebugSessionRepo: Pick<PluginDebugSessionPort, 'get'>;
-  pluginDebugConnectionStore: Pick<PluginDebugConnectionPort, 'getActiveBySource'>;
+  pluginDebugConnectionStore: Pick<PluginDebugConnectionPort, 'getActiveBySource'> &
+    Partial<Pick<PluginDebugConnectionPort, 'touchActive'>>;
   pluginRepo: Pick<PluginRepoPort, 'list'>;
   getGatewayConnection?: DebugConnectionLivenessChecker;
   logger: UsecaseLogger;
@@ -51,6 +52,9 @@ export const makeGetDebugChannelStatusUC =
     const ownerAlive = active
       ? (await deps.getGatewayConnection?.(active.connId).catch(() => null))?.connected === true
       : false;
+    if (active && ownerAlive) {
+      void deps.pluginDebugConnectionStore.touchActive?.({ connId: active.connId }).catch(() => {});
+    }
 
     const gatewayView: GatewayStatusCompatView | null = active
       ? {

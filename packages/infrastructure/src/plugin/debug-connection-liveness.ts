@@ -9,7 +9,8 @@ import type {
  */
 export async function resolveDebugConnectionState(input: {
   source: string;
-  debugConnectionStore: Pick<PluginDebugConnectionPort, 'getActiveBySource'>;
+  debugConnectionStore: Pick<PluginDebugConnectionPort, 'getActiveBySource'> &
+    Partial<Pick<PluginDebugConnectionPort, 'touchActive'>>;
   getConnection?: DebugConnectionLivenessChecker;
   signal?: AbortSignal;
   swallowGatewayError?: boolean;
@@ -27,8 +28,14 @@ export async function resolveDebugConnectionState(input: {
     ? await input.getConnection(active.connId, input.signal).catch(() => null)
     : await input.getConnection(active.connId, input.signal);
 
+  const ownerAlive = status?.connected === true;
+  if (ownerAlive) {
+    // 确认网关连接存活后滑动续期控制面活跃连接 TTL，防止长调试会话无热更新时静默过期。
+    void input.debugConnectionStore.touchActive?.({ connId: active.connId }).catch(() => {});
+  }
+
   return {
     active,
-    ownerAlive: status?.connected === true
+    ownerAlive
   };
 }

@@ -5,6 +5,7 @@ const originalEnv = process.env;
 const resetEnv = () => {
   process.env = { ...originalEnv };
   delete process.env.AUTH_TOKEN;
+  delete process.env.JWT_SECRET;
   delete process.env.CONNECTION_GATEWAY_BASE_URL;
   delete process.env.CONNECTION_GATEWAY_AUTH_TOKEN;
   delete process.env.NODE_ENV;
@@ -324,5 +325,15 @@ describe('env AUTH_TOKEN', () => {
     const { gatewayEnv } = await import('./index');
 
     expect(() => gatewayEnv.CONNECTION_GATEWAY_ROLES).toThrow('CONNECTION_GATEWAY_ROLES');
+  });
+
+  it('rejects explicitly configured weak JWT_SECRET in production', async () => {
+    process.env.NODE_ENV = 'production';
+    process.env.AUTH_TOKEN = 'g'.repeat(32);
+    process.env.JWT_SECRET = 'short';
+
+    const { gatewayEnv } = await import('./index');
+
+    expect(() => gatewayEnv.JWT_SECRET).toThrow('JWT_SECRET');
   });
 });

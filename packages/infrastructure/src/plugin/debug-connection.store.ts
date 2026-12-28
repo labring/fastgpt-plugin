@@ -136,6 +136,24 @@ export class InMemoryPluginDebugConnectionStore implements PluginDebugConnection
     return this.activeBySource.get(source) ?? null;
   }
 
+  async touchActive(input: { connId: string; now?: number }): Promise<boolean> {
+    const source = this.sourceByConnId.get(input.connId);
+    if (!source) {
+      return false;
+    }
+
+    const active = this.activeBySource.get(source);
+    if (!active || active.connId !== input.connId) {
+      return false;
+    }
+
+    this.activeBySource.set(source, {
+      ...active,
+      updatedAt: input.now ?? Date.now()
+    });
+    return true;
+  }
+
   async deactivate(input: { connId: string }): Promise<boolean> {
     const source = this.sourceByConnId.get(input.connId);
     this.sourceByConnId.delete(input.connId);
@@ -247,51 +265,32 @@ export class RedisPluginDebugConnectionStore implements PluginDebugConnectionPor
     now?: number;
   }): Promise<{ active: PluginDebugActiveConnection; previousConnId?: string } | null> {
     const now = input.now ?? Date.now();
-    // 原子弹出 pending 记录，防止同一 connId 并发重复激活。
-    const rawPending = (await this.redis.eval(
-      POP_PENDING_SCRIPT,
-      1,
-      this.pendingKey(input.connId)
-    )) as string | null;
-    if (!rawPending) {
-      return null;
-    }
-
-    const record = parsePendingRecord(rawPending);
-    if (!record || record.expiresAt <= now) {
-      return null;
-    }
-
-    await this.redis.srem(this.pendingBySourceKey(record.source), input.connId).catch(() => {});
-
-    const active: PluginDebugActiveConnection = {
-      connId: input.connId,
-      tmbId: record.tmbId,
-      source: record.source,
-      connectedAt: now,
-      updatedAt: now
-    };
-
-    // 原子替换 active-by-source 并写入 source-by-conn，返回被顶替的旧 connId。
-    const rawPreviousConnId = (await this.redis.eval(
-      ACTIVATE_ACTIVE_SCRIPT,
+    // 单次原子 Lua 完成 pending 弹出、过期校验、SREM、替换 active-by-source 及清理旧 source-by-conn，
+    // 消除 pending 删除到 active 写入窗口期内 clearBySource 漏删导致的已吊销连接激活竞态。
+    const rawResult = (await this.redis.eval(
+      ACTIVATE_FROM_PENDING_SCRIPT,
       2,
-      this.activeKey(record.source),
+      this.pendingKey(input.connId),
       this.sourceByConnKey(input.connId),
-      JSON.stringify(active),
-      record.source,
+      input.connId,
+      String(now),
       String(this.activeTtlMs),
-      input.connId
-    )) as string | null;
+      this.fullPendingBySourceKeyPrefix(),
+      this.fullActiveKeyPrefix(),
+      this.fullSourceByConnKeyPrefix()
+    )) as [string, string] | null;
+
+    if (!Array.isArray(rawResult) || typeof rawResult[0] !== 'string') {
+      return null;
+    }
+
+    const active = parseActiveConnection(rawResult[0]);
+    if (!active) {
+      return null;
+    }
 
     const previousConnId =
-      typeof rawPreviousConnId === 'string' && rawPreviousConnId.length > 0
-        ? rawPreviousConnId
-        : undefined;
-
-    if (previousConnId) {
-      await this.redis.del(this.sourceByConnKey(previousConnId)).catch(() => {});
-    }
+      typeof rawResult[1] === 'string' && rawResult[1].length > 0 ? rawResult[1] : undefined;
 
     return { active, previousConnId };
   }
@@ -330,6 +329,25 @@ export class RedisPluginDebugConnectionStore implements PluginDebugConnectionPor
     return parseActiveConnection(raw);
   }
 
+  async touchActive(input: { connId: string; now?: number }): Promise<boolean> {
+    const source = await this.redis.get(this.sourceByConnKey(input.connId));
+    if (!source) {
+      return false;
+    }
+
+    // 原子 CAS 续期：仅当 active-by-source 仍指向本 connId 时才刷新双方 TTL，防止长会话静默过期。
+    const touched = (await this.redis.eval(
+      TOUCH_ACTIVE_CAS_SCRIPT,
+      2,
+      this.activeKey(source),
+      this.sourceByConnKey(input.connId),
+      input.connId,
+      String(this.activeTtlMs)
+    )) as number;
+
+    return touched === 1;
+  }
+
   async deactivate(input: { connId: string }): Promise<boolean> {
     const source = await this.redis.get(this.sourceByConnKey(input.connId));
     if (!source) {
@@ -355,14 +373,14 @@ export class RedisPluginDebugConnectionStore implements PluginDebugConnectionPor
       2,
       this.activeKey(source),
       this.pendingBySourceKey(source),
-      this.fullPendingKeyPrefix()
+      this.fullPendingKeyPrefix(),
+      this.fullSourceByConnKeyPrefix()
     )) as string | null;
 
     if (typeof rawPreviousConnId !== 'string' || rawPreviousConnId.length === 0) {
       return {};
     }
 
-    await this.redis.del(this.sourceByConnKey(rawPreviousConnId)).catch(() => {});
     return { previousConnId: rawPreviousConnId };
   }
 
@@ -370,12 +388,27 @@ export class RedisPluginDebugConnectionStore implements PluginDebugConnectionPor
     return `${KEY_PREFIX}:pending:`;
   }
 
+  private redisKeyPrefix(): string {
+    return this.redis.options?.keyPrefix ?? '';
+  }
+
   /**
    * 供 Lua ARGV 拼接完整 Redis 键名使用（ioredis 仅对 KEYS[] 自动应用 keyPrefix）。
    */
   private fullPendingKeyPrefix(): string {
-    const redisKeyPrefix = this.redis.options?.keyPrefix ?? '';
-    return `${redisKeyPrefix}${this.pendingKeyPrefix()}`;
+    return `${this.redisKeyPrefix()}${this.pendingKeyPrefix()}`;
+  }
+
+  private fullPendingBySourceKeyPrefix(): string {
+    return `${this.redisKeyPrefix()}${KEY_PREFIX}:pending-by-source:`;
+  }
+
+  private fullActiveKeyPrefix(): string {
+    return `${this.redisKeyPrefix()}${KEY_PREFIX}:active-by-source:`;
+  }
+
+  private fullSourceByConnKeyPrefix(): string {
+    return `${this.redisKeyPrefix()}${KEY_PREFIX}:source-by-conn:`;
   }
 
   private pendingKey(connId: string): string {
@@ -428,28 +461,59 @@ redis.call('PEXPIRE', KEYS[2], ttl)
 return 1
 `;
 
-const POP_PENDING_SCRIPT = `
-local raw = redis.call('GET', KEYS[1])
-if not raw then
+const ACTIVATE_FROM_PENDING_SCRIPT = `
+local rawPending = redis.call('GET', KEYS[1])
+if not rawPending then
   return nil
 end
 redis.call('DEL', KEYS[1])
-return raw
-`;
-
-const ACTIVATE_ACTIVE_SCRIPT = `
-local prevRaw = redis.call('GET', KEYS[1])
-local prevConnId = nil
+local ok, pending = pcall(cjson.decode, rawPending)
+if not ok or type(pending) ~= 'table'
+  or type(pending['tmbId']) ~= 'string'
+  or type(pending['source']) ~= 'string'
+  or type(pending['expiresAt']) ~= 'number' then
+  return nil
+end
+local now = tonumber(ARGV[2])
+local pendingBySourceKey = ARGV[4] .. pending['source']
+redis.call('SREM', pendingBySourceKey, ARGV[1])
+if pending['expiresAt'] <= now then
+  return nil
+end
+local activeKey = ARGV[5] .. pending['source']
+local prevRaw = redis.call('GET', activeKey)
+local prevConnId = ''
 if prevRaw then
-  local ok, obj = pcall(cjson.decode, prevRaw)
-  if ok and type(obj) == 'table' and type(obj['connId']) == 'string' and obj['connId'] ~= ARGV[4] then
-    prevConnId = obj['connId']
+  local prevOk, prevObj = pcall(cjson.decode, prevRaw)
+  if prevOk and type(prevObj) == 'table' and type(prevObj['connId']) == 'string' and prevObj['connId'] ~= ARGV[1] then
+    prevConnId = prevObj['connId']
+    redis.call('DEL', ARGV[6] .. prevConnId)
   end
 end
+local activeJson = '{"connId":' .. cjson.encode(ARGV[1])
+  .. ',"tmbId":' .. cjson.encode(pending['tmbId'])
+  .. ',"source":' .. cjson.encode(pending['source'])
+  .. ',"connectedAt":' .. tostring(now)
+  .. ',"updatedAt":' .. tostring(now) .. '}'
 local ttl = tonumber(ARGV[3])
-redis.call('SET', KEYS[1], ARGV[1], 'PX', ttl)
-redis.call('SET', KEYS[2], ARGV[2], 'PX', ttl)
-return prevConnId
+redis.call('SET', activeKey, activeJson, 'PX', ttl)
+redis.call('SET', KEYS[2], pending['source'], 'PX', ttl)
+return { activeJson, prevConnId }
+`;
+
+const TOUCH_ACTIVE_CAS_SCRIPT = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then
+  return 0
+end
+local ok, obj = pcall(cjson.decode, raw)
+if not ok or type(obj) ~= 'table' or obj['connId'] ~= ARGV[1] then
+  return 0
+end
+local ttl = tonumber(ARGV[2])
+redis.call('PEXPIRE', KEYS[1], ttl)
+redis.call('PEXPIRE', KEYS[2], ttl)
+return 1
 `;
 
 const UPDATE_METADATA_CAS_SCRIPT = `
@@ -501,6 +565,7 @@ end
 redis.call('DEL', KEYS[1])
 local ok, obj = pcall(cjson.decode, raw)
 if ok and type(obj) == 'table' and type(obj['connId']) == 'string' then
+  redis.call('DEL', ARGV[2] .. obj['connId'])
   return obj['connId']
 end
 return nil
