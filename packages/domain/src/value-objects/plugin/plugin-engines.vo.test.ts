@@ -9,12 +9,13 @@ import {
 
 describe('plugin-engines.vo', () => {
   describe('PluginEnginesSchema', () => {
-    it('accepts optional trimmed pluginServer range', () => {
+    it('accepts optional trimmed pluginServer range and rejects invalid SemVer ranges', () => {
       expect(PluginEnginesSchema.parse({})).toEqual({});
       expect(PluginEnginesSchema.parse({ pluginServer: '  >=1.4.0  ' })).toEqual({
         pluginServer: '>=1.4.0'
       });
       expect(() => PluginEnginesSchema.parse({ pluginServer: '   ' })).toThrow();
+      expect(() => PluginEnginesSchema.parse({ pluginServer: 'not-a-semver' })).toThrow();
     });
   });
 

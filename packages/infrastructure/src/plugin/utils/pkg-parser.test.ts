@@ -170,27 +170,31 @@ describe('parsePkg', () => {
     expect(err?.code).toBe('http.bad_request');
   });
 
-  it('returns structured validation error code when manifest engines.pluginServer is invalid', async () => {
-    const pkg = await createPkg({
+  it('validates manifest engines.pluginServer and rejects blank or invalid SemVer ranges', async () => {
+    const validPkg = await createPkg({
       lastModDate: new Date('2026-01-01T00:00:00Z'),
       manifest: {
-        pluginId: 'bad-engines-tool',
-        version: '1.0.0',
-        type: 'tool',
-        name: { en: 'Bad Engines Tool' },
-        icon: 'logo.svg',
-        description: { en: 'desc' },
-        tags: ['tools'],
-        inputSchema: { type: 'object', properties: {} },
-        outputSchema: { type: 'object', properties: {} },
-        secretSchema: { type: 'object', properties: {} },
-        engines: { pluginServer: '   ' }
+        ...baseManifest,
+        engines: { pluginServer: '>=1.4.0 <2.0.0' }
       }
     });
+    const [validParsed, validErr] = await parsePkg({ input: validPkg });
+    expect(validErr).toBeNull();
+    expect(validParsed?.info.engines).toEqual({ pluginServer: '>=1.4.0 <2.0.0' });
 
-    const [parsed, err] = await parsePkg({ input: pkg });
+    for (const badRange of ['   ', 'not-a-semver']) {
+      const pkg = await createPkg({
+        lastModDate: new Date('2026-01-01T00:00:00Z'),
+        manifest: {
+          ...baseManifest,
+          engines: { pluginServer: badRange }
+        }
+      });
 
-    expect(parsed).toBeNull();
-    expect(err?.code).toBe('http.validation_failed');
+      const [parsed, err] = await parsePkg({ input: pkg });
+
+      expect(parsed).toBeNull();
+      expect(err?.code).toBe('http.validation_failed');
+    }
   });
 });

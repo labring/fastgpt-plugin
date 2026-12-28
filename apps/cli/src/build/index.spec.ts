@@ -241,9 +241,9 @@ describe('buildPluginPackage', () => {
     }
   });
 
-  it('fills default engines.pluginServer from local sdk-factory and respects explicit author override', async () => {
+  it('fills default engines.pluginServer from ESM-only local sdk-factory and respects explicit author override', async () => {
     const sdkDir = path.join(entryDir, 'node_modules', '@fastgpt-plugin', 'sdk-factory');
-    await mkdir(sdkDir, { recursive: true });
+    await mkdir(path.join(sdkDir, 'dist'), { recursive: true });
     await writeFile(
       path.join(entryDir, 'package.json'),
       JSON.stringify({ name: 'test-plugin', type: 'module' }),
@@ -251,11 +251,20 @@ describe('buildPluginPackage', () => {
     );
     await writeFile(
       path.join(sdkDir, 'package.json'),
-      JSON.stringify({ name: '@fastgpt-plugin/sdk-factory', type: 'module', main: 'index.js' }),
+      JSON.stringify({
+        name: '@fastgpt-plugin/sdk-factory',
+        type: 'module',
+        exports: {
+          '.': {
+            import: './dist/index.js',
+            types: './dist/index.d.ts'
+          }
+        }
+      }),
       'utf-8'
     );
     await writeFile(
-      path.join(sdkDir, 'index.js'),
+      path.join(sdkDir, 'dist', 'index.js'),
       'export const DEFAULT_PLUGIN_SERVER_ENGINE_RANGE = ">=1.4.0";\n',
       'utf-8'
     );

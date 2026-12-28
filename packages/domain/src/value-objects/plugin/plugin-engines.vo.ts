@@ -1,9 +1,22 @@
 import semver from 'semver';
 import z from 'zod';
 
+/** 校验插件声明的 pluginServer SemVer Range 是否合法 */
+export const isValidPluginServerVersionRange = (range: string): boolean => {
+  if (typeof range !== 'string') return false;
+  const trimmed = range.trim();
+  if (!trimmed) return false;
+  return Boolean(semver.validRange(trimmed));
+};
+
 /** 插件对宿主运行环境的版本约束（当前仅启用 pluginServer，保留对象结构便于未来扩展） */
 export const PluginEnginesSchema = z.object({
-  pluginServer: z.string().trim().min(1).optional()
+  pluginServer: z
+    .string()
+    .trim()
+    .min(1)
+    .refine(isValidPluginServerVersionRange, 'Invalid SemVer version range')
+    .optional()
 });
 
 export type PluginEnginesType = z.infer<typeof PluginEnginesSchema>;
@@ -19,14 +32,6 @@ export const normalizePluginServerVersion = (raw: string | undefined): string | 
   const stripped = trimmed.replace(/^[vV](?=\d)/, '');
   const parsed = semver.parse(stripped);
   return parsed?.version;
-};
-
-/** 校验插件声明的 pluginServer SemVer Range 是否合法 */
-export const isValidPluginServerVersionRange = (range: string): boolean => {
-  if (typeof range !== 'string') return false;
-  const trimmed = range.trim();
-  if (!trimmed) return false;
-  return Boolean(semver.validRange(trimmed));
 };
 
 /**
