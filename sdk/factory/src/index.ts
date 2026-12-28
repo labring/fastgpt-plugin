@@ -204,17 +204,22 @@ export type {
   InvokeDatasetSearchScoreType,
   InvokeDatasetSearchTagConditionType
 } from '@domain/ports/invoke.port';
-export type {
-  ExternalDatasetChunkType,
-  ExternalDatasetDocumentChunkType,
-  ExternalDatasetGetDocumentInputType,
-  ExternalDatasetGetDocumentResultType,
-  ExternalDatasetListDatasetsInputType,
-  ExternalDatasetListDatasetsResultType,
-  ExternalDatasetRemoteItemType,
-  ExternalDatasetSearchInputType,
-  ExternalDatasetSearchResultType,
-  ExternalDatasetValidateResultType
+export {
+  type ExternalDatasetChunkType,
+  type ExternalDatasetDocumentChunkType,
+  type ExternalDatasetDownloadDocumentInputType,
+  type ExternalDatasetDownloadDocumentResultType,
+  type ExternalDatasetGetChunkInputType,
+  type ExternalDatasetGetChunkResultType,
+  type ExternalDatasetGetDocumentInputType,
+  type ExternalDatasetGetDocumentResultType,
+  type ExternalDatasetListDatasetsInputType,
+  type ExternalDatasetListDatasetsResultType,
+  type ExternalDatasetRemoteItemType,
+  type ExternalDatasetSearchInputType,
+  type ExternalDatasetSearchResultType,
+  type ExternalDatasetValidateResultType,
+  MAX_EXTERNAL_DATASET_DOWNLOAD_FILE_BYTES
 } from '@domain/value-objects/external-dataset.vo';
 export type {
   ModerationCheckInputType,

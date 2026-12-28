@@ -1,5 +1,7 @@
 import type {
   ExternalDatasetDetailDTOType,
+  ExternalDatasetDownloadDocumentInputDTOType,
+  ExternalDatasetGetChunkInputDTOType,
   ExternalDatasetGetDocumentInputDTOType,
   ExternalDatasetGetParamsDTOType,
   ExternalDatasetListDatasetsInputDTOType,
@@ -121,6 +123,8 @@ export type ExternalDatasetSearchParamsType = ExternalDatasetSearchInputDTOType;
 export type ExternalDatasetValidateParamsType = ExternalDatasetValidateInputDTOType;
 export type ExternalDatasetListDatasetsParamsType = ExternalDatasetListDatasetsInputDTOType;
 export type ExternalDatasetGetDocumentParamsType = ExternalDatasetGetDocumentInputDTOType;
+export type ExternalDatasetGetChunkParamsType = ExternalDatasetGetChunkInputDTOType;
+export type ExternalDatasetDownloadDocumentParamsType = ExternalDatasetDownloadDocumentInputDTOType;
 
 export type {
   ExternalDatasetEventNameType,
@@ -130,6 +134,10 @@ export type {
 export type {
   ExternalDatasetChunkType,
   ExternalDatasetDocumentChunkType,
+  ExternalDatasetDownloadDocumentInputType,
+  ExternalDatasetDownloadDocumentResultType,
+  ExternalDatasetGetChunkInputType,
+  ExternalDatasetGetChunkResultType,
   ExternalDatasetGetDocumentInputType,
   ExternalDatasetGetDocumentResultType,
   ExternalDatasetListDatasetsInputType,

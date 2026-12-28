@@ -15,6 +15,8 @@ const rawPluginInvokeEventnameSchema = z.enum([
   'validate',
   'listDatasets',
   'getDocument',
+  'getChunk',
+  'downloadDocument',
   'unknown'
 ]);
 export const PluginInvokeEventnameEnum = rawPluginInvokeEventnameSchema.enum;
@@ -114,7 +116,14 @@ export interface PluginRuntimeManagerPort<
 export const PluginTypeEventNames = {
   tool: ['run'],
   moderation: ['check'],
-  externalDataset: ['search', 'validate', 'listDatasets', 'getDocument'],
+  externalDataset: [
+    'search',
+    'validate',
+    'listDatasets',
+    'getDocument',
+    'getChunk',
+    'downloadDocument'
+  ],
   unknown: []
 } as const satisfies Record<PluginTypeType, readonly PluginInvokeEventNameType[]>;
 

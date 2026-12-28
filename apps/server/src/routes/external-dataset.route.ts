@@ -7,6 +7,14 @@ import {
   makeExternalDatasetDetailUC
 } from '@usecase/external-dataset/external-dataset-detail.uc';
 import {
+  type ExternalDatasetDownloadDocumentUCDeps,
+  makeExternalDatasetDownloadDocumentUC
+} from '@usecase/external-dataset/external-dataset-download-document.uc';
+import {
+  type ExternalDatasetGetChunkUCDeps,
+  makeExternalDatasetGetChunkUC
+} from '@usecase/external-dataset/external-dataset-get-chunk.uc';
+import {
   type ExternalDatasetGetDocumentUCDeps,
   makeExternalDatasetGetDocumentUC
 } from '@usecase/external-dataset/external-dataset-get-document.uc';
@@ -30,13 +38,17 @@ export type ExternalDatasetRouteDeps = ExternalDatasetDetailUCDeps &
   ExternalDatasetSearchUCDeps &
   ExternalDatasetValidateUCDeps &
   ExternalDatasetListDatasetsUCDeps &
-  ExternalDatasetGetDocumentUCDeps;
+  ExternalDatasetGetDocumentUCDeps &
+  ExternalDatasetGetChunkUCDeps &
+  ExternalDatasetDownloadDocumentUCDeps;
 
 type PostActionContract =
   | typeof ExternalDatasetContract.Search
   | typeof ExternalDatasetContract.Validate
   | typeof ExternalDatasetContract.ListDatasets
-  | typeof ExternalDatasetContract.GetDocument;
+  | typeof ExternalDatasetContract.GetDocument
+  | typeof ExternalDatasetContract.GetChunk
+  | typeof ExternalDatasetContract.DownloadDocument;
 
 export const makeExternalDatasetRoute = (deps: ExternalDatasetRouteDeps) => {
   const route = createOpenAPIHono();
@@ -175,6 +187,20 @@ export const makeExternalDatasetRoute = (deps: ExternalDatasetRouteDeps) => {
     logPrefix: 'ExternalDataset GetDocument',
     fallbackError: 'External dataset getDocument failed',
     execute: makeExternalDatasetGetDocumentUC(deps)
+  });
+
+  registerPostAction({
+    contract: ExternalDatasetContract.GetChunk,
+    logPrefix: 'ExternalDataset GetChunk',
+    fallbackError: 'External dataset getChunk failed',
+    execute: makeExternalDatasetGetChunkUC(deps)
+  });
+
+  registerPostAction({
+    contract: ExternalDatasetContract.DownloadDocument,
+    logPrefix: 'ExternalDataset DownloadDocument',
+    fallbackError: 'External dataset downloadDocument failed',
+    execute: makeExternalDatasetDownloadDocumentUC(deps)
   });
 
   return route;

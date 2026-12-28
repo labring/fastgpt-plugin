@@ -7,7 +7,13 @@ export type {
   ExternalDatasetChunkType,
   ExternalDatasetDetailType,
   ExternalDatasetDocumentChunkType,
+  ExternalDatasetDownloadDocumentInputType,
+  ExternalDatasetDownloadDocumentParamsType,
+  ExternalDatasetDownloadDocumentResultType,
   ExternalDatasetEventNameType,
+  ExternalDatasetGetChunkInputType,
+  ExternalDatasetGetChunkParamsType,
+  ExternalDatasetGetChunkResultType,
   ExternalDatasetGetDocumentInputType,
   ExternalDatasetGetDocumentParamsType,
   ExternalDatasetGetDocumentResultType,
@@ -125,6 +131,14 @@ export { ExternalDatasetDetailSchema } from '@domain/ports/plugin/external-datas
 export {
   ExternalDatasetChunkSchema,
   ExternalDatasetDocumentChunkSchema,
+  ExternalDatasetDownloadDocumentInputSchema,
+  ExternalDatasetDownloadDocumentPayloadSchema,
+  ExternalDatasetDownloadDocumentResultSchema,
+  ExternalDatasetDownloadDocumentRunInputSchema,
+  ExternalDatasetGetChunkInputSchema,
+  ExternalDatasetGetChunkPayloadSchema,
+  ExternalDatasetGetChunkResultSchema,
+  ExternalDatasetGetChunkRunInputSchema,
   ExternalDatasetGetDocumentInputSchema,
   ExternalDatasetGetDocumentPayloadSchema,
   ExternalDatasetGetDocumentResultSchema,
@@ -140,7 +154,8 @@ export {
   ExternalDatasetSearchRunInputSchema,
   ExternalDatasetValidatePayloadSchema,
   ExternalDatasetValidateResultSchema,
-  ExternalDatasetValidateRunInputSchema
+  ExternalDatasetValidateRunInputSchema,
+  MAX_EXTERNAL_DATASET_DOWNLOAD_FILE_BYTES
 } from '@domain/value-objects/external-dataset.vo';
 
 // PKG 解析

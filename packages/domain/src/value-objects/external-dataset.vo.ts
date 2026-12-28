@@ -9,6 +9,9 @@ import { PluginRuntimeSystemVarSchema, SystemVarSchema } from './system-var.vo';
  * - search（必填）：执行只读召回，返回标准化分块列表；上游无分数时省略 score，严禁伪造。
  * - validate（可选）：校验连接与凭证可达性。
  * - listDatasets（可选）：列举多库平台的远端知识库，供前端两步式选择 remoteDatasetId。
+ * - getDocument（可选）：按文档拉取原文分页分块、纯文本或安全预览链接。
+ * - getChunk（可选）：按需按分块 ID 拉取单个分块正文（本地不持久化外部正文）。
+ * - downloadDocument（可选）：按文档 ID 拉取原始文件二进制内容（上限 20 MiB）。
  */
 
 export const ExternalDatasetSearchInputSchema = z
@@ -142,6 +145,55 @@ export type ExternalDatasetGetDocumentResultType = z.infer<
   typeof ExternalDatasetGetDocumentResultSchema
 >;
 
+export const ExternalDatasetGetChunkInputSchema = z
+  .object({
+    chunkId: z.string().min(1),
+    documentId: z.string().min(1).optional(),
+    chunkIndex: z.number().int().nonnegative().optional()
+  })
+  .strict();
+
+export type ExternalDatasetGetChunkInputType = z.infer<typeof ExternalDatasetGetChunkInputSchema>;
+
+export const ExternalDatasetGetChunkResultSchema = z.object({
+  chunkId: z.string().min(1),
+  documentId: z.string().min(1).optional(),
+  content: z.string(),
+  title: z.string().optional(),
+  sourceName: z.string().optional(),
+  chunkIndex: z.number().int().optional(),
+  metadata: z.record(z.string(), z.unknown()).optional()
+});
+
+export type ExternalDatasetGetChunkResultType = z.infer<
+  typeof ExternalDatasetGetChunkResultSchema
+>;
+
+export const MAX_EXTERNAL_DATASET_DOWNLOAD_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_EXTERNAL_DATASET_DOWNLOAD_BASE64_LENGTH =
+  Math.ceil((MAX_EXTERNAL_DATASET_DOWNLOAD_FILE_BYTES * 4) / 3) + 4;
+
+export const ExternalDatasetDownloadDocumentInputSchema = z
+  .object({
+    documentId: z.string().min(1)
+  })
+  .strict();
+
+export type ExternalDatasetDownloadDocumentInputType = z.infer<
+  typeof ExternalDatasetDownloadDocumentInputSchema
+>;
+
+export const ExternalDatasetDownloadDocumentResultSchema = z.object({
+  documentId: z.string().min(1),
+  filename: z.string().min(1).max(255).optional(),
+  mimeType: z.string().min(1).max(200).optional(),
+  contentBase64: z.string().min(1).max(MAX_EXTERNAL_DATASET_DOWNLOAD_BASE64_LENGTH)
+});
+
+export type ExternalDatasetDownloadDocumentResultType = z.infer<
+  typeof ExternalDatasetDownloadDocumentResultSchema
+>;
+
 /* ------------ Runtime event payloads (PluginRuntimeManager -> PluginFactory) -------------- */
 
 export const ExternalDatasetSearchPayloadSchema = z.object({
@@ -178,6 +230,26 @@ export const ExternalDatasetGetDocumentPayloadSchema = z.object({
 });
 export type ExternalDatasetGetDocumentPayloadType = z.infer<
   typeof ExternalDatasetGetDocumentPayloadSchema
+>;
+
+export const ExternalDatasetGetChunkPayloadSchema = z.object({
+  input: ExternalDatasetGetChunkInputSchema,
+  remoteDatasetId: z.string().optional(),
+  secrets: z.record(z.string(), z.unknown()).optional(),
+  systemVar: PluginRuntimeSystemVarSchema
+});
+export type ExternalDatasetGetChunkPayloadType = z.infer<
+  typeof ExternalDatasetGetChunkPayloadSchema
+>;
+
+export const ExternalDatasetDownloadDocumentPayloadSchema = z.object({
+  input: ExternalDatasetDownloadDocumentInputSchema,
+  remoteDatasetId: z.string().optional(),
+  secrets: z.record(z.string(), z.unknown()).optional(),
+  systemVar: PluginRuntimeSystemVarSchema
+});
+export type ExternalDatasetDownloadDocumentPayloadType = z.infer<
+  typeof ExternalDatasetDownloadDocumentPayloadSchema
 >;
 
 /* ------------ Manager / HTTP run inputs -------------- */
@@ -230,4 +302,30 @@ export const ExternalDatasetGetDocumentRunInputSchema = z.object({
 });
 export type ExternalDatasetGetDocumentRunInputType = z.infer<
   typeof ExternalDatasetGetDocumentRunInputSchema
+>;
+
+export const ExternalDatasetGetChunkRunInputSchema = z.object({
+  pluginId: z.string(),
+  version: z.preprocess(emptyToUndefined, z.string().optional()),
+  source: PluginSourceSchema.optional(),
+  remoteDatasetId: z.preprocess(emptyToUndefined, z.string().optional()),
+  input: ExternalDatasetGetChunkInputSchema,
+  secrets: z.record(z.string(), z.unknown()).optional(),
+  systemVar: SystemVarSchema
+});
+export type ExternalDatasetGetChunkRunInputType = z.infer<
+  typeof ExternalDatasetGetChunkRunInputSchema
+>;
+
+export const ExternalDatasetDownloadDocumentRunInputSchema = z.object({
+  pluginId: z.string(),
+  version: z.preprocess(emptyToUndefined, z.string().optional()),
+  source: PluginSourceSchema.optional(),
+  remoteDatasetId: z.preprocess(emptyToUndefined, z.string().optional()),
+  input: ExternalDatasetDownloadDocumentInputSchema,
+  secrets: z.record(z.string(), z.unknown()).optional(),
+  systemVar: SystemVarSchema
+});
+export type ExternalDatasetDownloadDocumentRunInputType = z.infer<
+  typeof ExternalDatasetDownloadDocumentRunInputSchema
 >;

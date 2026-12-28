@@ -1,4 +1,6 @@
 import {
+  ExternalDatasetDownloadDocumentInputDTOSchema,
+  ExternalDatasetGetChunkInputDTOSchema,
   ExternalDatasetGetDocumentInputDTOSchema,
   ExternalDatasetGetParamsDTOSchema,
   ExternalDatasetListDatasetsInputDTOSchema,
@@ -47,6 +49,10 @@ import { ClientTransport } from './transport';
 import type {
   ClientRequestOptions,
   ExternalDatasetDetailType,
+  ExternalDatasetDownloadDocumentParamsType,
+  ExternalDatasetDownloadDocumentResultType,
+  ExternalDatasetGetChunkParamsType,
+  ExternalDatasetGetChunkResultType,
   ExternalDatasetGetDocumentParamsType,
   ExternalDatasetGetDocumentResultType,
   ExternalDatasetGetParamsType,
@@ -249,6 +255,34 @@ export class FastGPTPluginClient {
     return this.transport.requestData<ExternalDatasetGetDocumentResultType>({
       path: this.withApiPath(ExternalDatasetContract.GetDocument.meta.path),
       method: ExternalDatasetContract.GetDocument.meta.method,
+      body,
+      signal: requestOptions?.signal
+    });
+  }
+
+  async getExternalDatasetChunk(
+    params: ExternalDatasetGetChunkParamsType,
+    requestOptions?: ClientRequestOptions
+  ): Promise<ExternalDatasetGetChunkResultType> {
+    const body = ExternalDatasetGetChunkInputDTOSchema.parse(params);
+
+    return this.transport.requestData<ExternalDatasetGetChunkResultType>({
+      path: this.withApiPath(ExternalDatasetContract.GetChunk.meta.path),
+      method: ExternalDatasetContract.GetChunk.meta.method,
+      body,
+      signal: requestOptions?.signal
+    });
+  }
+
+  async downloadExternalDatasetDocument(
+    params: ExternalDatasetDownloadDocumentParamsType,
+    requestOptions?: ClientRequestOptions
+  ): Promise<ExternalDatasetDownloadDocumentResultType> {
+    const body = ExternalDatasetDownloadDocumentInputDTOSchema.parse(params);
+
+    return this.transport.requestData<ExternalDatasetDownloadDocumentResultType>({
+      path: this.withApiPath(ExternalDatasetContract.DownloadDocument.meta.path),
+      method: ExternalDatasetContract.DownloadDocument.meta.method,
       body,
       signal: requestOptions?.signal
     });
