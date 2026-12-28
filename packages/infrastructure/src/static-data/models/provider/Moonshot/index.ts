@@ -5,6 +5,22 @@ const models: ProviderConfigType = {
   list: [
     {
       type: ModelTypeEnum.llm,
+      model: 'kimi-k3.2-flash',
+      maxContext: 1048576,
+      maxTokens: 1048576,
+      quoteMaxToken: 1000000,
+      responseFormatList: ['text', 'json_object', 'json_schema'],
+      vision: true,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['low', 'medium', 'high', 'xhigh'],
+      toolChoice: true,
+      showTopP: false,
+      video: true,
+      fieldMap: { max_tokens: 'max_completion_tokens' }
+    },
+    {
+      type: ModelTypeEnum.llm,
       model: 'kimi-k3.1-pro',
       maxContext: 1048576,
       maxTokens: 1048576,

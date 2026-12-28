@@ -216,6 +216,12 @@ describe('static model reasoningEffortList presets', () => {
       'xhigh'
     ]);
     expect(findModel('MiniMax', 'MiniMax-M3')?.reasoningEffortList).toEqual(['none', 'high']);
+    expect(findModel('Moonshot', 'kimi-k3.2-flash')?.reasoningEffortList).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh'
+    ]);
     expect(findModel('StepFun', 'step-3.7-flash')?.reasoningEffortList).toEqual([
       'low',
       'medium',
