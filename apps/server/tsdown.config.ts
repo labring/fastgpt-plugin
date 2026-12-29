@@ -51,6 +51,10 @@ export default defineConfig({
       to: 'dist'
     },
     {
+      from: '../../packages/infrastructure/src/static-data/workflow/templates',
+      to: 'dist/workflows'
+    },
+    {
       from: join(sdkFactoryDir, 'package.json'),
       to: 'dist/runtime-sdk/@fastgpt-plugin/sdk-factory'
     },

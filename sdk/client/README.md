@@ -15,7 +15,13 @@ const client = new FastGPTPluginClient({
 
 ## 工作流模板
 
-内置工作流模板已下线。保留 `listWorkflows()` 供旧客户端调用，新版服务返回空数组。
+`listWorkflows()` 不接收 locale 参数，也不会对工作流模板进行翻译；模板 `name`、`intro` 等字段按原字符串透传。工作流节点配置保持开放结构。
+
+```ts
+const templates = await client.listWorkflows();
+const templateName = templates[0]?.name;
+const firstInputLabel = templates[0]?.workflow.nodes[0]?.inputs?.[0]?.label;
+```
 
 ## 多语言插件 README URL
 

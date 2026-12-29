@@ -15,6 +15,7 @@ export const mod = {
   tool: ['mod', 'tool'],
   moderation: ['mod', 'moderation'],
   model: ['mod', 'model'],
+  workflow: ['mod', 'workflow'],
   dataset: ['mod', 'dataset'],
   plugin: ['mod', 'plugin']
 } as const;

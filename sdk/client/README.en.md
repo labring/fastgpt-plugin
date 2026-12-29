@@ -15,7 +15,13 @@ const client = new FastGPTPluginClient({
 
 ## Workflow Templates
 
-Built-in workflow templates have been retired. The server returns an empty array from `listWorkflows()` for compatibility with older clients.
+`listWorkflows()` takes no locale parameter and does not translate templates; fields such as `name` and `intro` pass through as strings. Workflow node configuration remains open-ended.
+
+```ts
+const templates = await client.listWorkflows();
+const templateName = templates[0]?.name;
+const firstInputLabel = templates[0]?.workflow.nodes[0]?.inputs?.[0]?.label;
+```
 
 ## Localized Plugin README URLs
 

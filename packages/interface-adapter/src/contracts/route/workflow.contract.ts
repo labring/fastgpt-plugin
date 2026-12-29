@@ -10,7 +10,7 @@ export const WorkflowContract = {
       method: 'get',
       path: '/workflow/list',
       operationId: 'workflow.list',
-      description: 'Returns an empty list for compatibility with clients that requested built-in workflow templates.',
+      description: 'Get a list of all available workflow templates',
       summary: 'List workflow templates',
       tags: ['workflow'],
       security: authToken
