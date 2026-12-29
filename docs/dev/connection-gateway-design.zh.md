@@ -80,3 +80,5 @@ flowchart TB
 
 完整列表与默认值见 [apps/connection-gateway/.env.template](../../apps/connection-gateway/.env.template)。
 
+从旧版 v1 升级到 v2 的步骤与环境变量迁移对照见 [Connection Gateway v2 升级指南](../upgrade/connection-gateway-v2.zh.md)。
+

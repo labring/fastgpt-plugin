@@ -50,3 +50,5 @@ Authenticated with Bearer `AUTH_TOKEN`; typed client exported from `@fastgpt-plu
 ## Environment Variables
 
 See [apps/connection-gateway/.env.template](../../apps/connection-gateway/.env.template).
+
+For upgrading from v1 to v2, including required config and environment variable changes, see [Connection Gateway v2 Upgrade Guide](../upgrade/connection-gateway-v2.md).

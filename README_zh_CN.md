@@ -74,6 +74,7 @@ npx @fastgpt-plugin/cli create dx-hello --type tool --dependency-mode catalog
 - [项目架构](./docs/dev/architecture.zh.md)
 - [插件系统设计](./docs/dev/design.zh.md)
 - [Connection Gateway 设计](./docs/dev/connection-gateway-design.zh.md)
+- [Connection Gateway v2 升级指南](./docs/upgrade/connection-gateway-v2.zh.md)
 - [系统插件开发指南](./docs/dev/how-to-devlop-plugin.md)
 - [进程池运行时设计](./docs/dev/process-pool-design.zh.md)
 - [Runtime Metrics OpenTelemetry](./docs/dev/runtime-metrics-otel.zh.md)
