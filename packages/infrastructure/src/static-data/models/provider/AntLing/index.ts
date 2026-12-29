@@ -6,6 +6,20 @@ const models: ProviderConfigType = {
     // Ling series - general language models
     {
       type: ModelTypeEnum.llm,
+      model: 'Ling-3.3-flash',
+      maxContext: 1000000,
+      maxTokens: 32000,
+      quoteMaxToken: 960000,
+      maxTemperature: 1,
+      responseFormatList: ['text', 'json_object', 'json_schema'],
+      vision: true,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['none', 'high'],
+      toolChoice: true
+    },
+    {
+      type: ModelTypeEnum.llm,
       model: 'Ling-3.2-flash',
       maxContext: 1000000,
       maxTokens: 32000,

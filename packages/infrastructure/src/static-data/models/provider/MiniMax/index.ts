@@ -60,7 +60,7 @@ const models: ProviderConfigType = {
       quoteMaxToken: 737856,
       maxTemperature: 1,
       showTopP: false,
-      responseFormatList: ['text'],
+      responseFormatList: ['text', 'json_object'],
       vision: true,
       video: true,
       reasoning: true,
