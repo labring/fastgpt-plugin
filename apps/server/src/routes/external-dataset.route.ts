@@ -7,13 +7,9 @@ import {
   makeExternalDatasetDetailUC
 } from '@usecase/external-dataset/external-dataset-detail.uc';
 import {
-  type ExternalDatasetDownloadDocumentUCDeps,
-  makeExternalDatasetDownloadDocumentUC
-} from '@usecase/external-dataset/external-dataset-download-document.uc';
-import {
-  type ExternalDatasetGetChunkUCDeps,
-  makeExternalDatasetGetChunkUC
-} from '@usecase/external-dataset/external-dataset-get-chunk.uc';
+  type ExternalDatasetGetChunksUCDeps,
+  makeExternalDatasetGetChunksUC
+} from '@usecase/external-dataset/external-dataset-get-chunks.uc';
 import {
   type ExternalDatasetGetDocumentUCDeps,
   makeExternalDatasetGetDocumentUC
@@ -39,16 +35,14 @@ export type ExternalDatasetRouteDeps = ExternalDatasetDetailUCDeps &
   ExternalDatasetValidateUCDeps &
   ExternalDatasetListDatasetsUCDeps &
   ExternalDatasetGetDocumentUCDeps &
-  ExternalDatasetGetChunkUCDeps &
-  ExternalDatasetDownloadDocumentUCDeps;
+  ExternalDatasetGetChunksUCDeps;
 
 type PostActionContract =
   | typeof ExternalDatasetContract.Search
   | typeof ExternalDatasetContract.Validate
   | typeof ExternalDatasetContract.ListDatasets
   | typeof ExternalDatasetContract.GetDocument
-  | typeof ExternalDatasetContract.GetChunk
-  | typeof ExternalDatasetContract.DownloadDocument;
+  | typeof ExternalDatasetContract.GetChunks;
 
 export const makeExternalDatasetRoute = (deps: ExternalDatasetRouteDeps) => {
   const route = createOpenAPIHono();
@@ -190,17 +184,10 @@ export const makeExternalDatasetRoute = (deps: ExternalDatasetRouteDeps) => {
   });
 
   registerPostAction({
-    contract: ExternalDatasetContract.GetChunk,
-    logPrefix: 'ExternalDataset GetChunk',
-    fallbackError: 'External dataset getChunk failed',
-    execute: makeExternalDatasetGetChunkUC(deps)
-  });
-
-  registerPostAction({
-    contract: ExternalDatasetContract.DownloadDocument,
-    logPrefix: 'ExternalDataset DownloadDocument',
-    fallbackError: 'External dataset downloadDocument failed',
-    execute: makeExternalDatasetDownloadDocumentUC(deps)
+    contract: ExternalDatasetContract.GetChunks,
+    logPrefix: 'ExternalDataset GetChunks',
+    fallbackError: 'External dataset getChunks failed',
+    execute: makeExternalDatasetGetChunksUC(deps)
   });
 
   return route;

@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { ExternalDatasetSchema } from '@domain/entities/external-dataset.entity';
+import {
+  type ExternalDatasetEventNameType,
+  ExternalDatasetSchema
+} from '@domain/entities/external-dataset.entity';
 import { PluginTypeEnum } from '@domain/entities/plugin-base.entity';
 import {
   isKnownPluginEvent,
@@ -16,14 +19,7 @@ import { externalDatasetPluginCodec } from './codec/external-dataset.codec';
 import { ExternalDatasetManager } from './external-dataset.impl';
 
 const makeExternalDatasetPlugin = (
-  supportedEvents: (
-    | 'search'
-    | 'validate'
-    | 'listDatasets'
-    | 'getDocument'
-    | 'getChunk'
-    | 'downloadDocument'
-  )[] = ['search', 'validate', 'listDatasets', 'getDocument', 'getChunk', 'downloadDocument']
+  supportedEvents: ExternalDatasetEventNameType[] = [...PluginTypeEventNames.externalDataset]
 ) =>
   ExternalDatasetSchema.parse({
     pluginId: 'dify-dataset',
@@ -34,34 +30,34 @@ const makeExternalDatasetPlugin = (
     description: { en: 'Dify external KB', 'zh-CN': 'Dify 外部知识库' },
     icon: 'logo.svg',
     secretSchema: { type: 'object', properties: { apiKey: { type: 'string' } } },
-    inputSchema: { type: 'object', properties: { query: { type: 'string' }, topK: { type: 'number' } } },
+    inputSchema: {
+      type: 'object',
+      properties: { query: { type: 'string' }, topK: { type: 'number' } }
+    },
     supportedEvents,
     meta: { provider: 'dify' }
   });
 
 describe('externalDataset codec & event gates', () => {
-  it('registers search, validate, listDatasets, getDocument, getChunk, downloadDocument in PluginTypeEventNames', () => {
+  it('registers the five external dataset events', () => {
     expect(PluginTypeEventNames.externalDataset).toEqual([
       'search',
       'validate',
       'listDatasets',
       'getDocument',
-      'getChunk',
-      'downloadDocument'
+      'getChunks'
     ]);
     expect(isPluginEventSupported('externalDataset', 'search')).toBe(true);
     expect(isPluginEventSupported('externalDataset', 'validate')).toBe(true);
     expect(isPluginEventSupported('externalDataset', 'listDatasets')).toBe(true);
     expect(isPluginEventSupported('externalDataset', 'getDocument')).toBe(true);
-    expect(isPluginEventSupported('externalDataset', 'getChunk')).toBe(true);
-    expect(isPluginEventSupported('externalDataset', 'downloadDocument')).toBe(true);
+    expect(isPluginEventSupported('externalDataset', 'getChunks')).toBe(true);
     expect(isPluginEventSupported('externalDataset', 'run')).toBe(false);
     expect(isPluginEventSupported('tool', 'search')).toBe(false);
     expect(isKnownPluginEvent('search')).toBe(true);
     expect(isKnownPluginEvent('listDatasets')).toBe(true);
     expect(isKnownPluginEvent('getDocument')).toBe(true);
-    expect(isKnownPluginEvent('getChunk')).toBe(true);
-    expect(isKnownPluginEvent('downloadDocument')).toBe(true);
+    expect(isKnownPluginEvent('getChunks')).toBe(true);
   });
 
   it('roundtrips externalDataset entity through codec', () => {
@@ -90,7 +86,10 @@ describe('ExternalDatasetManager', () => {
     time: '2026-12-15'
   };
 
-  const createManager = (plugin: ReturnType<typeof makeExternalDatasetPlugin>, invokeResult: unknown) => {
+  const createManager = (
+    plugin: ReturnType<typeof makeExternalDatasetPlugin>,
+    invokeResult: unknown
+  ) => {
     const pluginRepo = {
       listVersions: vi.fn().mockResolvedValue(successResult([{ version: '1.0.0' }])),
       getPluginByUserPluginId: vi.fn().mockResolvedValue(successResult(plugin))
@@ -128,8 +127,7 @@ describe('ExternalDatasetManager', () => {
       'validate',
       'listDatasets',
       'getDocument',
-      'getChunk',
-      'downloadDocument'
+      'getChunks'
     ]);
     expect(detail?.isLatestVersion).toBe(true);
 
@@ -185,83 +183,42 @@ describe('ExternalDatasetManager', () => {
     });
     expect(docErr).not.toBeNull();
 
-    const [, chunkErr] = await manager.getChunk({
+    const [, chunkErr] = await manager.getChunks({
       pluginId: 'dify-dataset',
       remoteDatasetId: 'remote-1',
-      input: { documentId: 'doc-1', chunkId: 'seg-1' },
+      input: { items: [{ documentId: 'doc-1', chunkId: 'seg-1' }] },
       secrets: { apiKey: 'sk-test' },
       systemVar
     });
     expect(chunkErr).not.toBeNull();
-
-    const [, downloadErr] = await manager.downloadDocument({
-      pluginId: 'dify-dataset',
-      remoteDatasetId: 'remote-1',
-      input: { documentId: 'doc-1' },
-      secrets: { apiKey: 'sk-test' },
-      systemVar
-    });
-    expect(downloadErr).not.toBeNull();
   });
 
-  it('invokes getChunk and downloadDocument when supported and validates outputs', async () => {
-    const chunkPlugin = makeExternalDatasetPlugin(['search', 'getChunk']);
-    const { manager: chunkManager, pluginRuntimeManager: chunkRuntime } = createManager(
-      chunkPlugin,
-      {
-        chunkId: 'seg-1',
-        documentId: 'doc-1',
-        content: 'Live external chunk content',
-        chunkIndex: 2
-      }
+  it('invokes getChunks once and preserves per-item results', async () => {
+    const items = [{ documentId: 'doc-1', chunkId: 'seg-1' }, { chunkId: 'seg-2' }];
+    const response = {
+      items: [
+        { ...items[0], status: 'ok', content: 'Live external chunk content' },
+        { ...items[1], status: 'error' }
+      ]
+    };
+    const { manager, pluginRuntimeManager } = createManager(
+      makeExternalDatasetPlugin(['search', 'getChunks']),
+      response
     );
-
-    const [chunkRes, chunkErr] = await chunkManager.getChunk({
+    const [result, err] = await manager.getChunks({
       pluginId: 'dify-dataset',
       remoteDatasetId: 'remote-1',
-      input: { documentId: 'doc-1', chunkId: 'seg-1', chunkIndex: 2 },
+      input: { items },
       secrets: { apiKey: 'sk-test' },
       systemVar
     });
-    expect(chunkErr).toBeNull();
-    expect(chunkRes?.content).toBe('Live external chunk content');
-    expect(chunkRuntime.invoke).toHaveBeenCalledWith(
+    expect(err).toBeNull();
+    expect(result).toEqual(response);
+    expect(pluginRuntimeManager.invoke).toHaveBeenCalledTimes(1);
+    expect(pluginRuntimeManager.invoke).toHaveBeenCalledWith(
       expect.objectContaining({
-        eventName: 'getChunk',
-        payload: expect.objectContaining({
-          remoteDatasetId: 'remote-1',
-          input: expect.objectContaining({ documentId: 'doc-1', chunkId: 'seg-1' })
-        })
-      })
-    );
-
-    const downloadPlugin = makeExternalDatasetPlugin(['search', 'downloadDocument']);
-    const { manager: downloadManager, pluginRuntimeManager: downloadRuntime } = createManager(
-      downloadPlugin,
-      {
-        documentId: 'doc-1',
-        filename: 'guide.pdf',
-        mimeType: 'application/pdf',
-        contentBase64: Buffer.from('%PDF-1.4').toString('base64')
-      }
-    );
-
-    const [dlRes, dlErr] = await downloadManager.downloadDocument({
-      pluginId: 'dify-dataset',
-      remoteDatasetId: 'remote-1',
-      input: { documentId: 'doc-1' },
-      secrets: { apiKey: 'sk-test' },
-      systemVar
-    });
-    expect(dlErr).toBeNull();
-    expect(dlRes?.filename).toBe('guide.pdf');
-    expect(downloadRuntime.invoke).toHaveBeenCalledWith(
-      expect.objectContaining({
-        eventName: 'downloadDocument',
-        payload: expect.objectContaining({
-          remoteDatasetId: 'remote-1',
-          input: { documentId: 'doc-1' }
-        })
+        eventName: 'getChunks',
+        payload: expect.objectContaining({ remoteDatasetId: 'remote-1', input: { items } })
       })
     );
   });

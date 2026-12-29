@@ -13,14 +13,10 @@ import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
 import { createError } from '@domain/value-objects/error.vo';
 import {
-  type ExternalDatasetDownloadDocumentPayloadType,
-  ExternalDatasetDownloadDocumentResultSchema,
-  type ExternalDatasetDownloadDocumentResultType,
-  type ExternalDatasetDownloadDocumentRunInputType,
-  type ExternalDatasetGetChunkPayloadType,
-  ExternalDatasetGetChunkResultSchema,
-  type ExternalDatasetGetChunkResultType,
-  type ExternalDatasetGetChunkRunInputType,
+  type ExternalDatasetGetChunksPayloadType,
+  ExternalDatasetGetChunksResultSchema,
+  type ExternalDatasetGetChunksResultType,
+  type ExternalDatasetGetChunksRunInputType,
   type ExternalDatasetGetDocumentPayloadType,
   ExternalDatasetGetDocumentResultSchema,
   type ExternalDatasetGetDocumentResultType,
@@ -406,52 +402,26 @@ export class ExternalDatasetManager implements ExternalDatasetManagerPort {
     });
   }
 
-  async getChunk(
-    input: ExternalDatasetGetChunkRunInputType,
+  async getChunks(
+    input: ExternalDatasetGetChunksRunInputType,
     requestOptions?: { signal?: AbortSignal }
-  ): Promise<Result<ExternalDatasetGetChunkResultType>> {
+  ): Promise<Result<ExternalDatasetGetChunksResultType>> {
     return this.invokeEvent({
       pluginId: input.pluginId,
       source: input.source,
       version: input.version,
       systemVar: input.systemVar,
-      eventName: 'getChunk',
+      eventName: 'getChunks',
       payload: {
         input: input.input,
         ...(input.remoteDatasetId ? { remoteDatasetId: input.remoteDatasetId } : {}),
         secrets: input.secrets,
         systemVar: input.systemVar
-      } satisfies ExternalDatasetGetChunkPayloadType,
-      schema: ExternalDatasetGetChunkResultSchema,
+      } satisfies ExternalDatasetGetChunksPayloadType,
+      schema: ExternalDatasetGetChunksResultSchema,
       errorInput: {
         hasRemoteDatasetId: Boolean(input.remoteDatasetId),
-        hasDocumentId: Boolean(input.input.documentId),
-        hasChunkId: Boolean(input.input.chunkId)
-      },
-      signal: requestOptions?.signal
-    });
-  }
-
-  async downloadDocument(
-    input: ExternalDatasetDownloadDocumentRunInputType,
-    requestOptions?: { signal?: AbortSignal }
-  ): Promise<Result<ExternalDatasetDownloadDocumentResultType>> {
-    return this.invokeEvent({
-      pluginId: input.pluginId,
-      source: input.source,
-      version: input.version,
-      systemVar: input.systemVar,
-      eventName: 'downloadDocument',
-      payload: {
-        input: input.input,
-        ...(input.remoteDatasetId ? { remoteDatasetId: input.remoteDatasetId } : {}),
-        secrets: input.secrets,
-        systemVar: input.systemVar
-      } satisfies ExternalDatasetDownloadDocumentPayloadType,
-      schema: ExternalDatasetDownloadDocumentResultSchema,
-      errorInput: {
-        hasRemoteDatasetId: Boolean(input.remoteDatasetId),
-        hasDocumentId: Boolean(input.input.documentId)
+        itemCount: input.input.items.length
       },
       signal: requestOptions?.signal
     });

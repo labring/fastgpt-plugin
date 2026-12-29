@@ -2,10 +2,8 @@ import z from 'zod';
 
 import { ExternalDatasetSchema } from '../../entities/external-dataset.entity';
 import type {
-  ExternalDatasetDownloadDocumentResultType,
-  ExternalDatasetDownloadDocumentRunInputType,
-  ExternalDatasetGetChunkResultType,
-  ExternalDatasetGetChunkRunInputType,
+  ExternalDatasetGetChunksResultType,
+  ExternalDatasetGetChunksRunInputType,
   ExternalDatasetGetDocumentResultType,
   ExternalDatasetGetDocumentRunInputType,
   ExternalDatasetListDatasetsResultType,
@@ -50,12 +48,8 @@ export interface ExternalDatasetManagerPort {
     arg0: ExternalDatasetGetDocumentRunInputType,
     options?: { signal?: AbortSignal }
   ): Promise<Result<ExternalDatasetGetDocumentResultType>>;
-  getChunk(
-    arg0: ExternalDatasetGetChunkRunInputType,
+  getChunks(
+    arg0: ExternalDatasetGetChunksRunInputType,
     options?: { signal?: AbortSignal }
-  ): Promise<Result<ExternalDatasetGetChunkResultType>>;
-  downloadDocument(
-    arg0: ExternalDatasetDownloadDocumentRunInputType,
-    options?: { signal?: AbortSignal }
-  ): Promise<Result<ExternalDatasetDownloadDocumentResultType>>;
+  ): Promise<Result<ExternalDatasetGetChunksResultType>>;
 }

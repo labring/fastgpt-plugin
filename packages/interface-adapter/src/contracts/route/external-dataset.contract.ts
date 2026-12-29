@@ -2,10 +2,8 @@ import { defineContract, jsonResponse } from '../contract.type';
 import { ErrorResponseDTOSchema } from '../dto/common.dto';
 import {
   ExternalDatasetDetailDTOSchema,
-  ExternalDatasetDownloadDocumentInputDTOSchema,
-  ExternalDatasetDownloadDocumentResultDTOSchema,
-  ExternalDatasetGetChunkInputDTOSchema,
-  ExternalDatasetGetChunkResultDTOSchema,
+  ExternalDatasetGetChunksInputDTOSchema,
+  ExternalDatasetGetChunksResultDTOSchema,
   ExternalDatasetGetDocumentInputDTOSchema,
   ExternalDatasetGetDocumentResultDTOSchema,
   ExternalDatasetGetParamsDTOSchema,
@@ -89,7 +87,8 @@ export const ExternalDatasetContract = {
       method: 'post',
       path: '/external-dataset/get-document',
       operationId: 'externalDataset.getDocument',
-      description: 'Fetch original document chunks, text, or preview URL via an externalDataset plugin',
+      description:
+        'Fetch original document chunks, text, or preview URL via an externalDataset plugin',
       summary: 'Get original document from externalDataset plugin',
       tags: ['externalDataset'],
       security: authToken
@@ -100,35 +99,19 @@ export const ExternalDatasetContract = {
       400: jsonResponse({ error: ErrorResponseDTOSchema })
     }
   }),
-  GetChunk: defineContract({
+  GetChunks: defineContract({
     meta: {
       method: 'post',
-      path: '/external-dataset/get-chunk',
-      operationId: 'externalDataset.getChunk',
-      description: 'Fetch a single chunk by ID via an externalDataset plugin',
-      summary: 'Get single chunk from externalDataset plugin',
+      path: '/external-dataset/get-chunks',
+      operationId: 'externalDataset.getChunks',
+      description: 'Fetch one or more cited chunks from the same external dataset',
+      summary: 'Get external dataset chunks',
       tags: ['externalDataset'],
       security: authToken
     },
-    request: ExternalDatasetGetChunkInputDTOSchema,
+    request: ExternalDatasetGetChunksInputDTOSchema,
     response: {
-      200: jsonResponse({ data: ExternalDatasetGetChunkResultDTOSchema }),
-      400: jsonResponse({ error: ErrorResponseDTOSchema })
-    }
-  }),
-  DownloadDocument: defineContract({
-    meta: {
-      method: 'post',
-      path: '/external-dataset/download-document',
-      operationId: 'externalDataset.downloadDocument',
-      description: 'Download original document binary via an externalDataset plugin',
-      summary: 'Download original document from externalDataset plugin',
-      tags: ['externalDataset'],
-      security: authToken
-    },
-    request: ExternalDatasetDownloadDocumentInputDTOSchema,
-    response: {
-      200: jsonResponse({ data: ExternalDatasetDownloadDocumentResultDTOSchema }),
+      200: jsonResponse({ data: ExternalDatasetGetChunksResultDTOSchema }),
       400: jsonResponse({ error: ErrorResponseDTOSchema })
     }
   })

@@ -207,10 +207,8 @@ export type {
 export {
   type ExternalDatasetChunkType,
   type ExternalDatasetDocumentChunkType,
-  type ExternalDatasetDownloadDocumentInputType,
-  type ExternalDatasetDownloadDocumentResultType,
-  type ExternalDatasetGetChunkInputType,
-  type ExternalDatasetGetChunkResultType,
+  type ExternalDatasetGetChunksInputType,
+  type ExternalDatasetGetChunksResultType,
   type ExternalDatasetGetDocumentInputType,
   type ExternalDatasetGetDocumentResultType,
   type ExternalDatasetListDatasetsInputType,
@@ -219,7 +217,7 @@ export {
   type ExternalDatasetSearchInputType,
   type ExternalDatasetSearchResultType,
   type ExternalDatasetValidateResultType,
-  MAX_EXTERNAL_DATASET_DOWNLOAD_FILE_BYTES
+  MAX_EXTERNAL_DATASET_CHUNK_BATCH_SIZE
 } from '@domain/value-objects/external-dataset.vo';
 export type {
   ModerationCheckInputType,

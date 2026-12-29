@@ -4,14 +4,10 @@ import type { ExternalDatasetEventNameType } from '@domain/entities/external-dat
 import { PluginTypeEnum, type PluginTypeType } from '@domain/entities/plugin-base.entity';
 import type { InvokePort } from '@domain/ports/invoke.port';
 import {
-  type ExternalDatasetDownloadDocumentInputType,
-  ExternalDatasetDownloadDocumentPayloadSchema,
-  ExternalDatasetDownloadDocumentResultSchema,
-  type ExternalDatasetDownloadDocumentResultType,
-  type ExternalDatasetGetChunkInputType,
-  ExternalDatasetGetChunkPayloadSchema,
-  ExternalDatasetGetChunkResultSchema,
-  type ExternalDatasetGetChunkResultType,
+  type ExternalDatasetGetChunksInputType,
+  ExternalDatasetGetChunksPayloadSchema,
+  ExternalDatasetGetChunksResultSchema,
+  type ExternalDatasetGetChunksResultType,
   type ExternalDatasetGetDocumentInputType,
   ExternalDatasetGetDocumentPayloadSchema,
   ExternalDatasetGetDocumentResultSchema,
@@ -86,16 +82,11 @@ export type ExternalDatasetProvider<
     input: ExternalDatasetGetDocumentInputType,
     ctx: ExternalDatasetProviderContext<TSecret, TStartup>
   ) => Promise<ExternalDatasetGetDocumentResultType>;
-  /** 可选：按分块 ID 实时读取单个分块正文 */
-  getChunk?: (
-    input: ExternalDatasetGetChunkInputType,
+  /** 可选：在同一知识库内批量读取引用分块，逐条返回状态 */
+  getChunks?: (
+    input: ExternalDatasetGetChunksInputType,
     ctx: ExternalDatasetProviderContext<TSecret, TStartup>
-  ) => Promise<ExternalDatasetGetChunkResultType>;
-  /** 可选：按文档 ID 下载原始文件二进制内容（Base64 编码，上限 20 MiB） */
-  downloadDocument?: (
-    input: ExternalDatasetDownloadDocumentInputType,
-    ctx: ExternalDatasetProviderContext<TSecret, TStartup>
-  ) => Promise<ExternalDatasetDownloadDocumentResultType>;
+  ) => Promise<ExternalDatasetGetChunksResultType>;
 };
 
 const defaultExternalDatasetInputSchema = z.object({
@@ -137,14 +128,9 @@ export class ExternalDatasetFactory<TStartup = undefined> extends PluginFactory<
         output: this.handleGetDocument(msg.params.payload, msg.traceId)
       });
     }
-    if (msg.params.eventName === 'getChunk') {
+    if (msg.params.eventName === 'getChunks') {
       return this.getChannel().createReply(undefined, {
-        output: this.handleGetChunk(msg.params.payload, msg.traceId)
-      });
-    }
-    if (msg.params.eventName === 'downloadDocument') {
-      return this.getChannel().createReply(undefined, {
-        output: this.handleDownloadDocument(msg.params.payload, msg.traceId)
+        output: this.handleGetChunks(msg.params.payload, msg.traceId)
       });
     }
     return;
@@ -204,11 +190,8 @@ export class ExternalDatasetFactory<TStartup = undefined> extends PluginFactory<
     if (typeof this.provider.getDocument === 'function') {
       events.push('getDocument');
     }
-    if (typeof this.provider.getChunk === 'function') {
-      events.push('getChunk');
-    }
-    if (typeof this.provider.downloadDocument === 'function') {
-      events.push('downloadDocument');
+    if (typeof this.provider.getChunks === 'function') {
+      events.push('getChunks');
     }
     return events;
   }
@@ -433,20 +416,20 @@ export class ExternalDatasetFactory<TStartup = undefined> extends PluginFactory<
     return output;
   }
 
-  private handleGetChunk(payload: unknown, traceId?: string): StreamData<PluginStreamMessageType> {
+  private handleGetChunks(payload: unknown, traceId?: string): StreamData<PluginStreamMessageType> {
     const output = StreamData.create<PluginStreamMessageType>();
 
     void (async () => {
       try {
-        if (!this.provider.getChunk) {
+        if (!this.provider.getChunks) {
           output.send({
             type: 'error',
-            data: 'This externalDataset plugin does not implement getChunk'
+            data: 'This externalDataset plugin does not implement getChunks'
           });
           return;
         }
 
-        const parsed = ExternalDatasetGetChunkPayloadSchema.safeParse(payload);
+        const parsed = ExternalDatasetGetChunksPayloadSchema.safeParse(payload);
         if (!parsed.success) {
           output.send({ type: 'error', data: JSON.stringify(parsed.error.issues) });
           return;
@@ -459,7 +442,7 @@ export class ExternalDatasetFactory<TStartup = undefined> extends PluginFactory<
           return;
         }
 
-        const raw = await this.provider.getChunk(input, {
+        const raw = await this.provider.getChunks(input, {
           secrets: resolvedSecrets.data,
           remoteDatasetId,
           systemVar,
@@ -467,64 +450,12 @@ export class ExternalDatasetFactory<TStartup = undefined> extends PluginFactory<
           appState: this.getAppState()
         });
 
-        const result = ExternalDatasetGetChunkResultSchema.parse(raw);
+        const result = ExternalDatasetGetChunksResultSchema.parse(raw);
         output.send({ type: 'response', data: result });
       } catch (err) {
         output.send({
           type: 'error',
-          data: getErrText(err, 'Unknown error during externalDataset getChunk')
-        });
-      } finally {
-        output.end();
-      }
-    })();
-
-    return output;
-  }
-
-  private handleDownloadDocument(
-    payload: unknown,
-    traceId?: string
-  ): StreamData<PluginStreamMessageType> {
-    const output = StreamData.create<PluginStreamMessageType>();
-
-    void (async () => {
-      try {
-        if (!this.provider.downloadDocument) {
-          output.send({
-            type: 'error',
-            data: 'This externalDataset plugin does not implement downloadDocument'
-          });
-          return;
-        }
-
-        const parsed = ExternalDatasetDownloadDocumentPayloadSchema.safeParse(payload);
-        if (!parsed.success) {
-          output.send({ type: 'error', data: JSON.stringify(parsed.error.issues) });
-          return;
-        }
-
-        const { input, remoteDatasetId, secrets, systemVar } = parsed.data;
-        const resolvedSecrets = this.parseSecrets(secrets);
-        if (!resolvedSecrets.ok) {
-          output.send({ type: 'error', data: resolvedSecrets.error });
-          return;
-        }
-
-        const raw = await this.provider.downloadDocument(input, {
-          secrets: resolvedSecrets.data,
-          remoteDatasetId,
-          systemVar,
-          invoke: new InvokeClient(this.getChannel(), { invocationId: traceId }),
-          appState: this.getAppState()
-        });
-
-        const result = ExternalDatasetDownloadDocumentResultSchema.parse(raw);
-        output.send({ type: 'response', data: result });
-      } catch (err) {
-        output.send({
-          type: 'error',
-          data: getErrText(err, 'Unknown error during externalDataset downloadDocument')
+          data: getErrText(err, 'Unknown error during externalDataset getChunks')
         });
       } finally {
         output.end();

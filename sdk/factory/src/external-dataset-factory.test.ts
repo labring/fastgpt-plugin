@@ -6,8 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import z from 'zod';
 
 import {
-  ExternalDatasetDownloadDocumentResultSchema,
-  ExternalDatasetGetChunkResultSchema,
+  ExternalDatasetGetChunksResultSchema,
   ExternalDatasetGetDocumentResultSchema,
   ExternalDatasetListDatasetsResultSchema,
   ExternalDatasetSearchResultSchema,
@@ -42,13 +41,7 @@ describe('ExternalDatasetFactory', () => {
 
   async function invokeEvent(
     runtime: ReturnType<typeof createLocalDebugRuntime>,
-    eventName:
-      | 'search'
-      | 'validate'
-      | 'listDatasets'
-      | 'getDocument'
-      | 'getChunk'
-      | 'downloadDocument',
+    eventName: 'search' | 'validate' | 'listDatasets' | 'getDocument' | 'getChunks',
     payload: Record<string, unknown>
   ): Promise<PluginStreamMessageType[]> {
     const response = await runtime.invokePlugin<
@@ -65,7 +58,7 @@ describe('ExternalDatasetFactory', () => {
     return messages;
   }
 
-  it('handles search, validate, listDatasets, getDocument with stripped runtime systemVar and preserves ping/shutdown lifecycle', async () => {
+  it('handles search, validate, listDatasets, getDocument, getChunks with stripped runtime systemVar and preserves ping/shutdown lifecycle', async () => {
     const runtime = createLocalDebugRuntime();
     setCurrentLocalDebugRuntime(runtime);
     process.env.RUNTIME_MODE = 'dev';
@@ -100,7 +93,8 @@ describe('ExternalDatasetFactory', () => {
                 id: 'chunk-1',
                 documentId: 'doc-1',
                 content: `${ctx.appState.tag}:${ctx.remoteDatasetId}:${input.query}:${ctx.secrets.apiKey}`,
-                score: 0.95
+                score: 0.95,
+                capabilities: { getDocument: false }
               }
             ]
           };
@@ -124,22 +118,17 @@ describe('ExternalDatasetFactory', () => {
             chunks: [{ id: 'chunk-1', content: `doc:${ctx.remoteDatasetId}:${input.documentId}` }]
           };
         },
-        getChunk: async (input, ctx) => {
+        getChunks: async ({ items }, ctx) => {
           capturedSystemVars.push(ctx.systemVar as unknown as Record<string, unknown>);
           return {
-            chunkId: input.chunkId,
-            documentId: input.documentId,
-            content: `chunk:${ctx.remoteDatasetId}:${input.documentId}:${input.chunkId}`
-          };
-        },
-        downloadDocument: async (input, ctx) => {
-          capturedSystemVars.push(ctx.systemVar as unknown as Record<string, unknown>);
-          return {
-            documentId: input.documentId,
-            filename: 'manual.pdf',
-            mimeType: 'application/pdf',
-            contentBase64: Buffer.from(`file:${ctx.remoteDatasetId}:${input.documentId}`).toString(
-              'base64'
+            items: items.map((item) =>
+              item.chunkId === 'missing'
+                ? { ...item, status: 'not_found' as const }
+                : {
+                    ...item,
+                    status: 'ok' as const,
+                    content: `chunk:${ctx.remoteDatasetId}:${item.chunkId}`
+                  }
             )
           };
         }
@@ -158,16 +147,17 @@ describe('ExternalDatasetFactory', () => {
       receivedAt: expect.any(Number)
     });
 
-    // All 4 events work with stripped systemVar (no invokeToken / teamId)
+    // All events work with stripped systemVar (no invokeToken / teamId)
     const searchMsgs = await invokeEvent(runtime, 'search', {
       input: { query: 'hello' },
       remoteDatasetId: 'remote-1',
       secrets: { apiKey: 'sk-1', extra: 'ignored' },
       systemVar: RUNTIME_SYSTEM_VAR
     });
-    expect(ExternalDatasetSearchResultSchema.parse(searchMsgs[0]?.data).chunks[0]?.content).toBe(
-      'warm-ext:remote-1:hello:sk-1'
-    );
+    expect(ExternalDatasetSearchResultSchema.parse(searchMsgs[0]?.data).chunks[0]).toMatchObject({
+      content: 'warm-ext:remote-1:hello:sk-1',
+      capabilities: { getDocument: false }
+    });
 
     const validateMsgs = await invokeEvent(runtime, 'validate', {
       remoteDatasetId: 'remote-1',
@@ -201,32 +191,19 @@ describe('ExternalDatasetFactory', () => {
       chunks: [{ id: 'chunk-1', content: 'doc:remote-1:doc-1' }]
     });
 
-    const chunkMsgs = await invokeEvent(runtime, 'getChunk', {
-      input: { documentId: 'doc-1', chunkId: 'chunk-1' },
+    const chunkMsgs = await invokeEvent(runtime, 'getChunks', {
+      input: { items: [{ documentId: 'doc-1', chunkId: 'chunk-1' }, { chunkId: 'missing' }] },
       remoteDatasetId: 'remote-1',
       secrets: { apiKey: 'sk-1' },
       systemVar: RUNTIME_SYSTEM_VAR
     });
-    expect(ExternalDatasetGetChunkResultSchema.parse(chunkMsgs[0]?.data)).toMatchObject({
-      chunkId: 'chunk-1',
-      documentId: 'doc-1',
-      content: 'chunk:remote-1:doc-1:chunk-1'
-    });
-
-    const dlMsgs = await invokeEvent(runtime, 'downloadDocument', {
-      input: { documentId: 'doc-1' },
-      remoteDatasetId: 'remote-1',
-      secrets: { apiKey: 'sk-1' },
-      systemVar: RUNTIME_SYSTEM_VAR
-    });
-    expect(ExternalDatasetDownloadDocumentResultSchema.parse(dlMsgs[0]?.data)).toMatchObject({
-      documentId: 'doc-1',
-      filename: 'manual.pdf',
-      mimeType: 'application/pdf'
-    });
+    expect(ExternalDatasetGetChunksResultSchema.parse(chunkMsgs[0]?.data).items).toEqual([
+      { documentId: 'doc-1', chunkId: 'chunk-1', status: 'ok', content: 'chunk:remote-1:chunk-1' },
+      { chunkId: 'missing', status: 'not_found' }
+    ]);
 
     expect(startupCount).toBe(1);
-    expect(capturedSystemVars).toHaveLength(6);
+    expect(capturedSystemVars).toHaveLength(5);
     for (const sv of capturedSystemVars) {
       expect(sv).not.toHaveProperty('invokeToken');
       expect(sv).not.toHaveProperty('teamId');

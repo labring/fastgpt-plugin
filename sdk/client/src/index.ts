@@ -7,13 +7,10 @@ export type {
   ExternalDatasetChunkType,
   ExternalDatasetDetailType,
   ExternalDatasetDocumentChunkType,
-  ExternalDatasetDownloadDocumentInputType,
-  ExternalDatasetDownloadDocumentParamsType,
-  ExternalDatasetDownloadDocumentResultType,
   ExternalDatasetEventNameType,
-  ExternalDatasetGetChunkInputType,
-  ExternalDatasetGetChunkParamsType,
-  ExternalDatasetGetChunkResultType,
+  ExternalDatasetGetChunksInputType,
+  ExternalDatasetGetChunksParamsType,
+  ExternalDatasetGetChunksResultType,
   ExternalDatasetGetDocumentInputType,
   ExternalDatasetGetDocumentParamsType,
   ExternalDatasetGetDocumentResultType,
@@ -131,14 +128,10 @@ export { ExternalDatasetDetailSchema } from '@domain/ports/plugin/external-datas
 export {
   ExternalDatasetChunkSchema,
   ExternalDatasetDocumentChunkSchema,
-  ExternalDatasetDownloadDocumentInputSchema,
-  ExternalDatasetDownloadDocumentPayloadSchema,
-  ExternalDatasetDownloadDocumentResultSchema,
-  ExternalDatasetDownloadDocumentRunInputSchema,
-  ExternalDatasetGetChunkInputSchema,
-  ExternalDatasetGetChunkPayloadSchema,
-  ExternalDatasetGetChunkResultSchema,
-  ExternalDatasetGetChunkRunInputSchema,
+  ExternalDatasetGetChunksInputSchema,
+  ExternalDatasetGetChunksPayloadSchema,
+  ExternalDatasetGetChunksResultSchema,
+  ExternalDatasetGetChunksRunInputSchema,
   ExternalDatasetGetDocumentInputSchema,
   ExternalDatasetGetDocumentPayloadSchema,
   ExternalDatasetGetDocumentResultSchema,
@@ -155,7 +148,7 @@ export {
   ExternalDatasetValidatePayloadSchema,
   ExternalDatasetValidateResultSchema,
   ExternalDatasetValidateRunInputSchema,
-  MAX_EXTERNAL_DATASET_DOWNLOAD_FILE_BYTES
+  MAX_EXTERNAL_DATASET_CHUNK_BATCH_SIZE
 } from '@domain/value-objects/external-dataset.vo';
 
 // PKG 解析

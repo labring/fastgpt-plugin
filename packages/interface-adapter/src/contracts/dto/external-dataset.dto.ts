@@ -2,10 +2,8 @@ import { z } from 'zod';
 
 import { ExternalDatasetDetailSchema } from '@domain/ports/plugin/external-dataset.port';
 import {
-  ExternalDatasetDownloadDocumentInputSchema,
-  ExternalDatasetDownloadDocumentResultSchema,
-  ExternalDatasetGetChunkInputSchema,
-  ExternalDatasetGetChunkResultSchema,
+  ExternalDatasetGetChunksInputSchema,
+  ExternalDatasetGetChunksResultSchema,
   ExternalDatasetGetDocumentInputSchema,
   ExternalDatasetGetDocumentResultSchema,
   ExternalDatasetListDatasetsInputSchema,
@@ -107,7 +105,7 @@ export type ExternalDatasetGetDocumentResultDTOType = z.infer<
   typeof ExternalDatasetGetDocumentResultDTOSchema
 >;
 
-export const ExternalDatasetGetChunkInputDTOSchema = z
+export const ExternalDatasetGetChunksInputDTOSchema = z
   .object({
     pluginId: z.string(),
     version: z.string().optional(),
@@ -115,35 +113,14 @@ export const ExternalDatasetGetChunkInputDTOSchema = z
     remoteDatasetId: z.string().optional(),
     secrets: z.record(z.string(), z.unknown()).optional(),
     systemVar: SystemVarDTOSchema,
-    input: ExternalDatasetGetChunkInputSchema
+    input: ExternalDatasetGetChunksInputSchema
   })
   .strict();
-export type ExternalDatasetGetChunkInputDTOType = z.infer<
-  typeof ExternalDatasetGetChunkInputDTOSchema
+export type ExternalDatasetGetChunksInputDTOType = z.infer<
+  typeof ExternalDatasetGetChunksInputDTOSchema
 >;
 
-export const ExternalDatasetGetChunkResultDTOSchema = ExternalDatasetGetChunkResultSchema;
-export type ExternalDatasetGetChunkResultDTOType = z.infer<
-  typeof ExternalDatasetGetChunkResultDTOSchema
->;
-
-export const ExternalDatasetDownloadDocumentInputDTOSchema = z
-  .object({
-    pluginId: z.string(),
-    version: z.string().optional(),
-    source: PluginSourceDTOSchema.optional(),
-    remoteDatasetId: z.string().optional(),
-    secrets: z.record(z.string(), z.unknown()).optional(),
-    systemVar: SystemVarDTOSchema,
-    input: ExternalDatasetDownloadDocumentInputSchema
-  })
-  .strict();
-export type ExternalDatasetDownloadDocumentInputDTOType = z.infer<
-  typeof ExternalDatasetDownloadDocumentInputDTOSchema
->;
-
-export const ExternalDatasetDownloadDocumentResultDTOSchema =
-  ExternalDatasetDownloadDocumentResultSchema;
-export type ExternalDatasetDownloadDocumentResultDTOType = z.infer<
-  typeof ExternalDatasetDownloadDocumentResultDTOSchema
+export const ExternalDatasetGetChunksResultDTOSchema = ExternalDatasetGetChunksResultSchema;
+export type ExternalDatasetGetChunksResultDTOType = z.infer<
+  typeof ExternalDatasetGetChunksResultDTOSchema
 >;

@@ -1,6 +1,5 @@
 import {
-  ExternalDatasetDownloadDocumentInputDTOSchema,
-  ExternalDatasetGetChunkInputDTOSchema,
+  ExternalDatasetGetChunksInputDTOSchema,
   ExternalDatasetGetDocumentInputDTOSchema,
   ExternalDatasetGetParamsDTOSchema,
   ExternalDatasetListDatasetsInputDTOSchema,
@@ -49,10 +48,8 @@ import { ClientTransport } from './transport';
 import type {
   ClientRequestOptions,
   ExternalDatasetDetailType,
-  ExternalDatasetDownloadDocumentParamsType,
-  ExternalDatasetDownloadDocumentResultType,
-  ExternalDatasetGetChunkParamsType,
-  ExternalDatasetGetChunkResultType,
+  ExternalDatasetGetChunksParamsType,
+  ExternalDatasetGetChunksResultType,
   ExternalDatasetGetDocumentParamsType,
   ExternalDatasetGetDocumentResultType,
   ExternalDatasetGetParamsType,
@@ -260,29 +257,15 @@ export class FastGPTPluginClient {
     });
   }
 
-  async getExternalDatasetChunk(
-    params: ExternalDatasetGetChunkParamsType,
+  async getExternalDatasetChunks(
+    params: ExternalDatasetGetChunksParamsType,
     requestOptions?: ClientRequestOptions
-  ): Promise<ExternalDatasetGetChunkResultType> {
-    const body = ExternalDatasetGetChunkInputDTOSchema.parse(params);
+  ): Promise<ExternalDatasetGetChunksResultType> {
+    const body = ExternalDatasetGetChunksInputDTOSchema.parse(params);
 
-    return this.transport.requestData<ExternalDatasetGetChunkResultType>({
-      path: this.withApiPath(ExternalDatasetContract.GetChunk.meta.path),
-      method: ExternalDatasetContract.GetChunk.meta.method,
-      body,
-      signal: requestOptions?.signal
-    });
-  }
-
-  async downloadExternalDatasetDocument(
-    params: ExternalDatasetDownloadDocumentParamsType,
-    requestOptions?: ClientRequestOptions
-  ): Promise<ExternalDatasetDownloadDocumentResultType> {
-    const body = ExternalDatasetDownloadDocumentInputDTOSchema.parse(params);
-
-    return this.transport.requestData<ExternalDatasetDownloadDocumentResultType>({
-      path: this.withApiPath(ExternalDatasetContract.DownloadDocument.meta.path),
-      method: ExternalDatasetContract.DownloadDocument.meta.method,
+    return this.transport.requestData<ExternalDatasetGetChunksResultType>({
+      path: this.withApiPath(ExternalDatasetContract.GetChunks.meta.path),
+      method: ExternalDatasetContract.GetChunks.meta.method,
       body,
       signal: requestOptions?.signal
     });

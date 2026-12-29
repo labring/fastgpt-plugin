@@ -7,8 +7,7 @@ export const ExternalDatasetEventNameSchema = z.enum([
   'validate',
   'listDatasets',
   'getDocument',
-  'getChunk',
-  'downloadDocument'
+  'getChunks'
 ]);
 export type ExternalDatasetEventNameType = z.infer<typeof ExternalDatasetEventNameSchema>;
 
