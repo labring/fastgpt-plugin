@@ -4,6 +4,8 @@ export type PluginDebugActiveConnection = {
   connId: string;
   tmbId: string;
   source: string;
+  keyId?: string;
+  activationEventId?: string;
   connectedAt: number;
   updatedAt: number;
   metadata?: DebugPluginMetadataBundle;
@@ -31,6 +33,7 @@ export interface PluginDebugConnectionPort {
 
   activate(input: {
     connId: string;
+    activationEventId?: string;
     now?: number;
   }): Promise<{ active: PluginDebugActiveConnection; previousConnId?: string } | null>;
 
@@ -41,6 +44,8 @@ export interface PluginDebugConnectionPort {
   }): Promise<boolean>;
 
   getActiveBySource(source: string): Promise<PluginDebugActiveConnection | null>;
+
+  getActiveByConnId?(connId: string): Promise<PluginDebugActiveConnection | null>;
 
   touchActive(input: { connId: string; now?: number }): Promise<boolean>;
 

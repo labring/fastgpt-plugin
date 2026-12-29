@@ -27,6 +27,8 @@ const PluginDebugActiveConnectionSchema = z.object({
   connId: z.string().min(1),
   tmbId: z.string().min(1),
   source: z.string().min(1),
+  keyId: z.string().min(1).optional(),
+  activationEventId: z.string().min(1).optional(),
   connectedAt: z.number().int().positive(),
   updatedAt: z.number().int().positive(),
   metadata: DebugPluginMetadataBundleSchema.optional()
@@ -76,6 +78,7 @@ export class InMemoryPluginDebugConnectionStore implements PluginDebugConnection
 
   async activate(input: {
     connId: string;
+    activationEventId?: string;
     now?: number;
   }): Promise<{ active: PluginDebugActiveConnection; previousConnId?: string } | null> {
     const now = input.now ?? Date.now();
@@ -100,6 +103,8 @@ export class InMemoryPluginDebugConnectionStore implements PluginDebugConnection
       connId: input.connId,
       tmbId: record.tmbId,
       source: record.source,
+      ...(record.keyId ? { keyId: record.keyId } : {}),
+      ...(input.activationEventId ? { activationEventId: input.activationEventId } : {}),
       connectedAt: now,
       updatedAt: now
     };
@@ -134,6 +139,15 @@ export class InMemoryPluginDebugConnectionStore implements PluginDebugConnection
 
   async getActiveBySource(source: string): Promise<PluginDebugActiveConnection | null> {
     return this.activeBySource.get(source) ?? null;
+  }
+
+  async getActiveByConnId(connId: string): Promise<PluginDebugActiveConnection | null> {
+    const source = this.sourceByConnId.get(connId);
+    if (!source) {
+      return null;
+    }
+    const active = this.activeBySource.get(source);
+    return active && active.connId === connId ? active : null;
   }
 
   async touchActive(input: { connId: string; now?: number }): Promise<boolean> {
@@ -262,6 +276,7 @@ export class RedisPluginDebugConnectionStore implements PluginDebugConnectionPor
 
   async activate(input: {
     connId: string;
+    activationEventId?: string;
     now?: number;
   }): Promise<{ active: PluginDebugActiveConnection; previousConnId?: string } | null> {
     const now = input.now ?? Date.now();
@@ -277,7 +292,8 @@ export class RedisPluginDebugConnectionStore implements PluginDebugConnectionPor
       String(this.activeTtlMs),
       this.fullPendingBySourceKeyPrefix(),
       this.fullActiveKeyPrefix(),
-      this.fullSourceByConnKeyPrefix()
+      this.fullSourceByConnKeyPrefix(),
+      input.activationEventId ?? ''
     )) as [string, string] | null;
 
     if (!Array.isArray(rawResult) || typeof rawResult[0] !== 'string') {
@@ -327,6 +343,15 @@ export class RedisPluginDebugConnectionStore implements PluginDebugConnectionPor
     }
 
     return parseActiveConnection(raw);
+  }
+
+  async getActiveByConnId(connId: string): Promise<PluginDebugActiveConnection | null> {
+    const source = await this.redis.get(this.sourceByConnKey(connId));
+    if (!source) {
+      return null;
+    }
+    const active = await this.getActiveBySource(source);
+    return active && active.connId === connId ? active : null;
   }
 
   async touchActive(input: { connId: string; now?: number }): Promise<boolean> {
@@ -493,6 +518,13 @@ end
 local activeJson = '{"connId":' .. cjson.encode(ARGV[1])
   .. ',"tmbId":' .. cjson.encode(pending['tmbId'])
   .. ',"source":' .. cjson.encode(pending['source'])
+if type(pending['keyId']) == 'string' and #pending['keyId'] > 0 then
+  activeJson = activeJson .. ',"keyId":' .. cjson.encode(pending['keyId'])
+end
+if type(ARGV[7]) == 'string' and #ARGV[7] > 0 then
+  activeJson = activeJson .. ',"activationEventId":' .. cjson.encode(ARGV[7])
+end
+activeJson = activeJson
   .. ',"connectedAt":' .. tostring(now)
   .. ',"updatedAt":' .. tostring(now) .. '}'
 local ttl = tonumber(ARGV[3])
@@ -529,6 +561,13 @@ end
 local nextJson = '{"connId":' .. cjson.encode(obj['connId'])
   .. ',"tmbId":' .. cjson.encode(obj['tmbId'])
   .. ',"source":' .. cjson.encode(obj['source'])
+if type(obj['keyId']) == 'string' and #obj['keyId'] > 0 then
+  nextJson = nextJson .. ',"keyId":' .. cjson.encode(obj['keyId'])
+end
+if type(obj['activationEventId']) == 'string' and #obj['activationEventId'] > 0 then
+  nextJson = nextJson .. ',"activationEventId":' .. cjson.encode(obj['activationEventId'])
+end
+nextJson = nextJson
   .. ',"connectedAt":' .. tostring(obj['connectedAt'])
   .. ',"updatedAt":' .. tostring(tonumber(ARGV[2]))
   .. ',"metadata":' .. ARGV[3] .. '}'

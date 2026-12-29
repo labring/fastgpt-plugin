@@ -61,12 +61,58 @@ export const makeHandleGatewayUplinkEventUC =
     }
 
     if (event.kind === 'inbound.connected') {
+      const verifySessionActive = async (tmbId: string, keyId?: string): Promise<boolean> => {
+        if (!pluginDebugSessionRepo) {
+          return true;
+        }
+        const session = await pluginDebugSessionRepo.get({ tmbId });
+        return Boolean(
+          session &&
+            session.enabled &&
+            session.status === 'enabled' &&
+            (!keyId || session.keyId === keyId)
+        );
+      };
+
+      const tryIdempotentRetry = async (): Promise<Result<HandleGatewayUplinkEventOutput> | null> => {
+        const existingActive = await pluginDebugConnectionStore.getActiveByConnId?.(
+          event.connectionId
+        );
+        if (
+          !existingActive ||
+          existingActive.connId !== event.connectionId ||
+          !existingActive.activationEventId ||
+          existingActive.activationEventId !== event.id
+        ) {
+          return null;
+        }
+
+        // 幂等重试仍复核通道是否被撤权或轮换，避免已吊销通道借重试重新放行。
+        if (!(await verifySessionActive(existingActive.tmbId, existingActive.keyId))) {
+          logger.warn('Rejected retried plugin-debug connection for revoked or rotated session', {
+            connId: event.connectionId,
+            tmbId: existingActive.tmbId,
+            nodeId: event.nodeId
+          });
+          return createUplinkFailure(
+            GatewayUplinkEventErrorCode.connectionNotAuthorized,
+            'Debug channel has been revoked or rotated'
+          );
+        }
+
+        return successResult({ accepted: true });
+      };
+
       if (pluginDebugSessionRepo) {
         const pending = await pluginDebugConnectionStore.getPending(
           event.connectionId,
           event.timestamp
         );
         if (!pending) {
+          const retryOutcome = await tryIdempotentRetry();
+          if (retryOutcome) {
+            return retryOutcome;
+          }
           logger.warn('Rejected unapproved plugin-debug gateway connection', {
             connId: event.connectionId,
             nodeId: event.nodeId
@@ -78,13 +124,7 @@ export const makeHandleGatewayUplinkEventUC =
         }
 
         // 激活前复核通道仍处于启用态且 keyId 未因 refresh/revoke 失效，防并发竞态绕过。
-        const session = await pluginDebugSessionRepo.get({ tmbId: pending.tmbId });
-        if (
-          !session ||
-          !session.enabled ||
-          session.status !== 'enabled' ||
-          (pending.keyId && session.keyId !== pending.keyId)
-        ) {
+        if (!(await verifySessionActive(pending.tmbId, pending.keyId))) {
           logger.warn('Rejected plugin-debug connection for revoked or rotated session', {
             connId: event.connectionId,
             tmbId: pending.tmbId,
@@ -99,10 +139,15 @@ export const makeHandleGatewayUplinkEventUC =
 
       const result = await pluginDebugConnectionStore.activate({
         connId: event.connectionId,
+        activationEventId: event.id,
         now: event.timestamp
       });
 
       if (!result) {
+        const retryOutcome = await tryIdempotentRetry();
+        if (retryOutcome) {
+          return retryOutcome;
+        }
         logger.warn('Rejected unapproved plugin-debug gateway connection', {
           connId: event.connectionId,
           nodeId: event.nodeId

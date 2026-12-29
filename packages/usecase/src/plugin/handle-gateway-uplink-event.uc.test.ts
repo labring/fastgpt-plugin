@@ -25,6 +25,7 @@ function makeStore(): PluginDebugConnectionPort {
     activate: vi.fn(async () => null),
     updateMetadata: vi.fn(async () => true),
     getActiveBySource: vi.fn(async () => null),
+    getActiveByConnId: vi.fn(async () => null),
     touchActive: vi.fn(async () => true),
     deactivate: vi.fn(async () => true),
     clearBySource: vi.fn(async () => ({}))
@@ -238,5 +239,82 @@ describe('makeHandleGatewayUplinkEventUC', () => {
     expect(rotatedData).toBeNull();
     expect(rotatedErr?.code).toBe(GatewayUplinkEventErrorCode.connectionNotAuthorized);
     expect(store.activate).not.toHaveBeenCalled();
+  });
+
+  it('treats retried inbound.connected with the same event id as idempotent while rejecting replays and revoked retries', async () => {
+    const store = makeStore();
+    const getSession = vi.fn(async () => ({
+      tmbId: 't1',
+      source: 'debug:tmbId:t1',
+      status: 'enabled' as const,
+      enabled: true,
+      keyId: 'key-1',
+      connectionKeyHash: 'h1',
+      createdAt: 1,
+      updatedAt: 2
+    }));
+    const uc = makeHandleGatewayUplinkEventUC({
+      pluginDebugConnectionStore: store,
+      pluginDebugSessionRepo: { get: getSession },
+      logger: makeLogger()
+    });
+
+    // Pending was already consumed on attempt 1, active connection holds activationEventId = 'evt-idem-1'
+    vi.mocked(store.getPending).mockResolvedValue(null);
+    vi.mocked(store.getActiveByConnId!).mockResolvedValue({
+      connId: 'c-idem',
+      tmbId: 't1',
+      source: 'debug:tmbId:t1',
+      keyId: 'key-1',
+      activationEventId: 'evt-idem-1',
+      connectedAt: 1000,
+      updatedAt: 1000
+    });
+
+    // 1. Same event.id -> idempotent accept!
+    const [okData, okErr] = await uc({
+      id: 'evt-idem-1',
+      kind: 'inbound.connected',
+      namespace: 'plugin-debug',
+      connectionId: 'c-idem',
+      nodeId: 'n1',
+      timestamp: 1000
+    });
+    expect(okErr).toBeNull();
+    expect(okData).toEqual({ accepted: true });
+
+    // 2. Different event.id (token replay from another node/attempt) -> rejected!
+    const [replayData, replayErr] = await uc({
+      id: 'evt-different-replay',
+      kind: 'inbound.connected',
+      namespace: 'plugin-debug',
+      connectionId: 'c-idem',
+      nodeId: 'n2',
+      timestamp: 1001
+    });
+    expect(replayData).toBeNull();
+    expect(replayErr?.code).toBe(GatewayUplinkEventErrorCode.connectionNotAuthorized);
+
+    // 3. Same event.id after channel key rotated -> rejected!
+    getSession.mockResolvedValueOnce({
+      tmbId: 't1',
+      source: 'debug:tmbId:t1',
+      status: 'enabled',
+      enabled: true,
+      keyId: 'key-rotated',
+      connectionKeyHash: 'h2',
+      createdAt: 1,
+      updatedAt: 3
+    });
+    const [revokedRetryData, revokedRetryErr] = await uc({
+      id: 'evt-idem-1',
+      kind: 'inbound.connected',
+      namespace: 'plugin-debug',
+      connectionId: 'c-idem',
+      nodeId: 'n1',
+      timestamp: 1002
+    });
+    expect(revokedRetryData).toBeNull();
+    expect(revokedRetryErr?.code).toBe(GatewayUplinkEventErrorCode.connectionNotAuthorized);
   });
 });

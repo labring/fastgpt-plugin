@@ -68,6 +68,13 @@ const NON_RETRYABLE_CLOSE_CODES = new Set<number>([
   GatewayWsCloseCode.revoked
 ]);
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 5_000;
+const DEFAULT_METADATA_ACK_TIMEOUT_MS = 15_000;
+
+type PendingFrameAck = {
+  resolve: () => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
 
 export async function connectDebugGateway({
   targets,
@@ -208,17 +215,39 @@ async function connectSingleDebugGateway({
   const socket = await openWebSocket(options.gatewayUrl);
   let targetsByPluginId = createTargetsByPluginId(targets);
   const activeRequests = new Map<string, (reason?: string) => void>();
+  const pendingFrameAcks = new Map<string, PendingFrameAck>();
   let closed = false;
+  let initComplete = false;
+  let authedSettled = false;
+  let preReturnCloseError: Error | null = null;
   let session: DebugGatewaySession | null = null;
   let stopHeartbeat: () => void = () => undefined;
   let authedResolve: (result: { session: DebugGatewaySession; heartbeatIntervalMs: number }) => void;
   let authedReject: (error: Error) => void;
   const authed = new Promise<{ session: DebugGatewaySession; heartbeatIntervalMs: number }>(
     (resolve, reject) => {
-      authedResolve = resolve;
-      authedReject = reject;
+      authedResolve = (result) => {
+        if (authedSettled) return;
+        authedSettled = true;
+        resolve(result);
+      };
+      authedReject = (error) => {
+        if (authedSettled) return;
+        authedSettled = true;
+        reject(error);
+      };
     }
   );
+  // 防止 sendMessage('auth') 抛错早返时 socket.close() 触发 authedReject 导致未处理拒绝。
+  authed.catch(() => {});
+
+  const rejectAllPendingAcks = (error: Error) => {
+    for (const [frameId, pending] of pendingFrameAcks.entries()) {
+      clearTimeout(pending.timer);
+      pendingFrameAcks.delete(frameId);
+      pending.reject(error);
+    }
+  };
 
   const closedPromise = new Promise<void>((resolve, reject) => {
     socket.addEventListener('close', (event) => {
@@ -236,28 +265,28 @@ async function connectSingleDebugGateway({
         typeof event === 'object' && event && 'reason' in event && typeof event.reason === 'string'
           ? event.reason
           : '';
-      // 鉴权完成前断连必须始终通过 authedReject 向上抛出，并 resolve closedPromise 避免未返回前的 UnhandledRejection。
-      if (!session) {
-        const err = NON_RETRYABLE_CLOSE_CODES.has(closeCode)
-          ? createGatewayError(
-              GatewayProtocolErrorCode.connectionAlreadyExists,
-              `Connection closed by server (code=${closeCode})`
-            )
-          : new Error(
-              `Connection closed before authentication completed (code=${closeCode}${closeReason ? `, reason=${closeReason}` : ''})`
-            );
-        authedReject(err);
+      const closeError = NON_RETRYABLE_CLOSE_CODES.has(closeCode)
+        ? createGatewayError(
+            GatewayProtocolErrorCode.connectionAlreadyExists,
+            `Connection closed by server (code=${closeCode})`
+          )
+        : new Error(
+            `Connection closed before initialization completed (code=${closeCode}${closeReason ? `, reason=${closeReason}` : ''})`
+          );
+
+      rejectAllPendingAcks(closeError);
+
+      // 初始化完成返回调用方之前（包括 auth 与初始 metadata ack 窗口期）断连，统一由 connectSingleDebugGateway
+      // 向上抛错并 resolve closedPromise，防止未交付调用方的 closedPromise 触发 UnhandledPromiseRejection。
+      if (!initComplete) {
+        preReturnCloseError = closeError;
+        authedReject(closeError);
         resolve();
         return;
       }
 
       if (NON_RETRYABLE_CLOSE_CODES.has(closeCode)) {
-        reject(
-          createGatewayError(
-            GatewayProtocolErrorCode.connectionAlreadyExists,
-            `Connection closed by server (code=${closeCode})`
-          )
-        );
+        reject(closeError);
         return;
       }
       resolve();
@@ -268,7 +297,22 @@ async function connectSingleDebugGateway({
   });
 
   socket.addEventListener('message', (event) => {
-    const message = parseWsServerMessage(event.data);
+    let message: GatewayWsServerMessage;
+    try {
+      message = parseWsServerMessage(event.data);
+    } catch (error) {
+      const parseError = new Error(
+        `Connection Gateway 下行消息格式非法: ${formatErrorMessage(error)}`
+      );
+      onLog?.(parseError.message);
+      if (!initComplete) {
+        preReturnCloseError = parseError;
+        authedReject(parseError);
+        rejectAllPendingAcks(parseError);
+      }
+      socket.close();
+      return;
+    }
 
     if (message.type === 'authed') {
       session = {
@@ -293,6 +337,21 @@ async function connectSingleDebugGateway({
     }
 
     if (message.type === 'frame.ack') {
+      const pending = pendingFrameAcks.get(message.frameId);
+      if (pending) {
+        clearTimeout(pending.timer);
+        pendingFrameAcks.delete(message.frameId);
+        if (message.ok) {
+          pending.resolve();
+        } else {
+          pending.reject(
+            new Error(
+              `Connection Gateway 业务帧确认失败 (${message.frameId}): ${message.message ?? 'unknown'}`
+            )
+          );
+        }
+        return;
+      }
       if (!message.ok) {
         onLog?.(
           `Connection Gateway 业务帧确认失败 (${message.frameId}): ${message.message ?? 'unknown'}`
@@ -358,12 +417,21 @@ async function connectSingleDebugGateway({
 
   const { session: authedSession, heartbeatIntervalMs } = await authed;
   try {
-    await sendMetadataFrame({ socket, targets, source: options.source, onLog });
+    await sendMetadataFrame({
+      socket,
+      targets,
+      source: options.source,
+      pendingFrameAcks
+    });
   } catch (error) {
-    closedPromise.catch(() => {});
     socket.close();
     throw error;
   }
+  if (closed) {
+    throw preReturnCloseError ?? new Error('Connection Gateway WebSocket closed during initialization');
+  }
+
+  initComplete = true;
   stopHeartbeat = startGatewayHeartbeat(
     socket,
     heartbeatIntervalMs || DEFAULT_HEARTBEAT_INTERVAL_MS
@@ -377,8 +445,9 @@ async function connectSingleDebugGateway({
       void sendMetadataFrame({
         socket,
         targets: nextTargets,
-        source: options.source,
-        onLog
+        source: options.source
+      }).catch((error) => {
+        onLog?.(`Connection Gateway metadata 帧发送失败: ${formatErrorMessage(error)}`);
       });
       onLog?.(
         `已热更新本地调试插件: ${nextTargets.map((target) => target.snapshot.pluginId).join(', ')}`
@@ -398,25 +467,56 @@ async function sendMetadataFrame({
   socket,
   targets,
   source,
-  onLog
+  pendingFrameAcks,
+  ackTimeoutMs = DEFAULT_METADATA_ACK_TIMEOUT_MS
 }: {
   socket: WebSocket;
   targets: DebugGatewayTarget[];
   source?: string;
-  onLog?: (message: string) => void;
+  pendingFrameAcks?: Map<string, PendingFrameAck>;
+  ackTimeoutMs?: number;
 }): Promise<void> {
+  const frameId = randomUUID();
+  let ackPromise: Promise<void> | null = null;
+
+  if (pendingFrameAcks) {
+    ackPromise = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingFrameAcks.delete(frameId);
+        reject(
+          new Error(
+            `Connection Gateway metadata frame ack timed out after ${ackTimeoutMs}ms (${frameId})`
+          )
+        );
+      }, ackTimeoutMs);
+      if (typeof timer === 'object' && timer && 'unref' in timer) {
+        (timer as { unref(): void }).unref();
+      }
+      pendingFrameAcks.set(frameId, { resolve, reject, timer });
+    });
+  }
+
   try {
     await sendMessage(socket, {
       protocol: GATEWAY_WS_PROTOCOL,
       type: 'frame',
-      frameId: randomUUID(),
+      frameId,
       payload: {
         kind: 'plugin-debug.metadata',
         targets: makePluginDebugMetadataTargets(targets, source)
       }
     });
   } catch (error) {
-    onLog?.(`Connection Gateway metadata 帧发送失败: ${formatErrorMessage(error)}`);
+    const pending = pendingFrameAcks?.get(frameId);
+    if (pending) {
+      clearTimeout(pending.timer);
+      pendingFrameAcks?.delete(frameId);
+    }
+    throw error;
+  }
+
+  if (ackPromise) {
+    await ackPromise;
   }
 }
 

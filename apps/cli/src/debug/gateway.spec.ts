@@ -51,6 +51,15 @@ describe('connectDebugGateway (gw.ws.v2)', () => {
       nodeId: 'node-a',
       heartbeatIntervalMs: 5_000
     });
+    await vi.waitFor(() => {
+      expect(socket.sent).toHaveLength(2);
+    });
+    socket.receive({
+      protocol: GATEWAY_WS_PROTOCOL,
+      type: 'frame.ack',
+      frameId: (socket.sent[1] as { frameId: string }).frameId,
+      ok: true
+    });
     const client = await clientPromise;
 
     expect(client.session.connId).toBe('conn-a');
@@ -112,6 +121,15 @@ describe('connectDebugGateway (gw.ws.v2)', () => {
       namespace: 'plugin-debug',
       nodeId: 'node-a',
       heartbeatIntervalMs: 5_000
+    });
+    await vi.waitFor(() => {
+      expect(socket.sent).toHaveLength(2);
+    });
+    socket.receive({
+      protocol: GATEWAY_WS_PROTOCOL,
+      type: 'frame.ack',
+      frameId: (socket.sent[1] as { frameId: string }).frameId,
+      ok: true
     });
     const client = await clientPromise;
 
@@ -222,6 +240,13 @@ describe('connectDebugGateway (gw.ws.v2)', () => {
       nodeId: 'node-a',
       heartbeatIntervalMs: 5_000
     });
+    await vi.waitFor(() => expect(socket.sent).toHaveLength(2));
+    socket.receive({
+      protocol: GATEWAY_WS_PROTOCOL,
+      type: 'frame.ack',
+      frameId: (socket.sent[1] as { frameId: string }).frameId,
+      ok: true
+    });
     const client = await clientPromise;
 
     socket.receive({
@@ -297,6 +322,13 @@ describe('connectDebugGateway (gw.ws.v2)', () => {
       namespace: 'plugin-debug',
       nodeId: 'node-a',
       heartbeatIntervalMs: 5_000
+    });
+    await vi.waitFor(() => expect(socket.sent).toHaveLength(2));
+    socket.receive({
+      protocol: GATEWAY_WS_PROTOCOL,
+      type: 'frame.ack',
+      frameId: (socket.sent[1] as { frameId: string }).frameId,
+      ok: true
     });
 
     const client = await clientPromise;
@@ -393,6 +425,87 @@ describe('connectDebugGateway (gw.ws.v2)', () => {
       process.off('unhandledRejection', onUnhandled);
     }
   });
+
+  it('rejects initial connect on metadata frame.ack failure, malformed WS frame, or post-authed/pre-ack close without unhandledRejection', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      // 1. Initial metadata frame.ack { ok: false } rejects instead of silently reporting ready
+      const sockAckFail = new FakeWebSocket();
+      vi.stubGlobal('WebSocket', makeWebSocketConstructor(sockAckFail));
+      const pAckFail = connectDebugGateway({
+        targets: [makeTarget()],
+        options: { ...makeOptions(), reconnect: false }
+      });
+      sockAckFail.open();
+      await vi.waitFor(() => expect(sockAckFail.sent).toHaveLength(1));
+      sockAckFail.receive({
+        protocol: GATEWAY_WS_PROTOCOL,
+        type: 'authed',
+        requestId: (sockAckFail.sent[0] as { requestId: string }).requestId,
+        connId: 'conn-ack-fail',
+        namespace: 'plugin-debug',
+        nodeId: 'node-a',
+        heartbeatIntervalMs: 5_000
+      });
+      await vi.waitFor(() => expect(sockAckFail.sent).toHaveLength(2));
+      sockAckFail.receive({
+        protocol: GATEWAY_WS_PROTOCOL,
+        type: 'frame.ack',
+        frameId: (sockAckFail.sent[1] as { frameId: string }).frameId,
+        ok: false,
+        message: 'upstream rejected metadata'
+      });
+      await expect(pAckFail).rejects.toThrow(/upstream rejected metadata/);
+      expect(sockAckFail.closed).toBe(true);
+
+      // 2. Malformed WS server message during handshake rejects safely and closes socket
+      const sockBadMsg = new FakeWebSocket();
+      vi.stubGlobal('WebSocket', makeWebSocketConstructor(sockBadMsg));
+      const pBadMsg = connectDebugGateway({
+        targets: [makeTarget()],
+        options: { ...makeOptions(), reconnect: false }
+      });
+      sockBadMsg.open();
+      await vi.waitFor(() => expect(sockBadMsg.sent).toHaveLength(1));
+      sockBadMsg.receiveRaw('{malformed-json');
+      await expect(pBadMsg).rejects.toThrow(/下行消息格式非法/);
+      expect(sockBadMsg.closed).toBe(true);
+
+      // 3. Non-retryable close (4002) after authed but before initial frame.ack -> no unhandledRejection
+      const sockMidInitClose = new FakeWebSocket();
+      vi.stubGlobal('WebSocket', makeWebSocketConstructor(sockMidInitClose));
+      const pMidInit = connectDebugGateway({
+        targets: [makeTarget()],
+        options: { ...makeOptions(), reconnect: false }
+      });
+      sockMidInitClose.open();
+      await vi.waitFor(() => expect(sockMidInitClose.sent).toHaveLength(1));
+      sockMidInitClose.receive({
+        protocol: GATEWAY_WS_PROTOCOL,
+        type: 'authed',
+        requestId: (sockMidInitClose.sent[0] as { requestId: string }).requestId,
+        connId: 'conn-mid-close',
+        namespace: 'plugin-debug',
+        nodeId: 'node-a',
+        heartbeatIntervalMs: 5_000
+      });
+      await vi.waitFor(() => expect(sockMidInitClose.sent).toHaveLength(2));
+      sockMidInitClose.closeWith(GatewayWsCloseCode.revoked);
+      await expect(pMidInit).rejects.toMatchObject({
+        code: GatewayProtocolErrorCode.connectionAlreadyExists
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });
 
 class FakeWebSocket {
@@ -434,6 +547,10 @@ class FakeWebSocket {
 
   receive(message: GatewayWsServerMessage) {
     this.emit('message', { data: JSON.stringify(message) });
+  }
+
+  receiveRaw(raw: string) {
+    this.emit('message', { data: raw });
   }
 
   close() {
