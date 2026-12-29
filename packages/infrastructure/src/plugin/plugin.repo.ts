@@ -1351,7 +1351,7 @@ export class PluginRepo implements PluginRepoPort {
     // Build before any pending installation is created or renewed. The same gate
     // protects direct URL installs, while LocalPool leaves artifactBuilder absent.
     let artifact: Buffer | undefined;
-    if (this.deps.artifactBuilder && plugin.type === 'tool') {
+    if (this.deps.artifactBuilder && isRunnablePluginType(plugin.type)) {
       const [result, error] = await this.deps.artifactBuilder.build(files.index);
       if (error) return failureResult(error);
       artifact = result;

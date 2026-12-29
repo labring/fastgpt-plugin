@@ -580,4 +580,148 @@ describe('CoworkerdPluginRuntimeDriver', () => {
     );
     expect([...deletedTenants].sort()).toEqual(['system', 'team-team-a', 'team-team-b', upperTenant].sort());
   });
+
+  it('invokes successfully when issueToken is omitted (missing or empty invokeToken) without sending invoke token header', async () => {
+    const f = fixture();
+    const [result, err] = await f.driver.invoke({
+      uniqueId: id,
+      eventName: 'run',
+      payload: { input: {}, systemVar: {} },
+      returnStream: false,
+      options: { invocationId: 'inv-no-token', internalInvoke: { gatewayUrl } }
+    });
+    expect(err).toBeNull();
+    expect(result).toEqual({ ok: true });
+    const headers = new Headers(f.ingressFetch.mock.calls[0][1]?.headers);
+    expect(headers.get('x-fastgpt-invoke-token')).toBeNull();
+    expect(headers.get('x-fastgpt-invocation-id')).toBe('inv-no-token');
+  });
+
+  it('returns pluginRuntimeConfigInvalid for invalid config schema or tenant migration attempts', async () => {
+    const f = fixture();
+    const [, invalidErr] = await f.driver.updateConfig(id.pluginId, {
+      minPods: 0,
+      maxPods: 2,
+      podTimeout: 1000,
+      maxConcurrentRequestsPerPod: 1
+    } as never);
+    expect(invalidErr?.code).toBe(ErrorCode.pluginRuntimeConfigInvalid);
+
+    const [, tenantChangeErr] = await f.driver.updateConfig(id.pluginId, {
+      ...defaults,
+      tenantId: 'other-tenant'
+    });
+    expect(tenantChangeErr?.code).toBe(ErrorCode.pluginRuntimeConfigInvalid);
+
+    f.configRepo.getPluginRuntimeConfig.mockResolvedValueOnce(
+      successResult({ tenantId: 'other-tenant', limits: defaults.limits })
+    );
+    const [, resetTenantErr] = await f.driver.resetConfig(id.pluginId);
+    expect(resetTenantErr?.code).toBe(ErrorCode.pluginRuntimeConfigInvalid);
+  });
+
+  it('returns structured healthy:false from globalStatus() when control plane is unreachable', async () => {
+    const f = fixture();
+    f.managementFetch.mockRejectedValueOnce(new TypeError('fetch failed'));
+    const [status, err] = await f.driver.globalStatus();
+    expect(err).toBeNull();
+    expect(status).toMatchObject({
+      healthy: false,
+      reachableNodes: 0,
+      totalNodes: 0,
+      circuitBreaker: expect.objectContaining({
+        state: expect.any(String),
+        failureCount: expect.any(Number),
+        isAvailable: expect.any(Boolean)
+      })
+    });
+  });
+
+  it('cleans up only the deleted non-system source tenant on partial unregister and preserves system worker', async () => {
+    const storeRecords = new Map<string, Set<string>>();
+    const storeKey = (u: typeof id) => `${u.pluginId}:${u.version}:${u.etag}`;
+    const deploymentStore = {
+      record: vi.fn(async (u: typeof id, source: string, tenantId: string) => {
+        const set = storeRecords.get(storeKey(u)) ?? new Set<string>();
+        set.add(`${source}\0${tenantId}`);
+        storeRecords.set(storeKey(u), set);
+      }),
+      list: vi.fn(async (u: typeof id) =>
+        [...(storeRecords.get(storeKey(u)) ?? [])].map((entry) => {
+          const [source, tenantId] = entry.split('\0');
+          return { source, tenantId };
+        })
+      ),
+      removeSource: vi.fn(async (u: typeof id, source: string) => {
+        const set = storeRecords.get(storeKey(u));
+        if (!set) return;
+        for (const item of [...set]) {
+          if (item.startsWith(`${source}\0`)) set.delete(item);
+        }
+      }),
+      clear: vi.fn(async (u: typeof id) => {
+        storeRecords.delete(storeKey(u));
+      })
+    };
+
+    const f = fixture({ deploymentStore });
+    const issueToken = vi.fn((tenantId: string) => `scoped:${tenantId}`);
+    const makeOpts = (extra: Partial<PluginRuntimeInvokeOptions>): PluginRuntimeInvokeOptions => ({
+      invocationId: 'inv-partial',
+      internalInvoke: { gatewayUrl, issueToken },
+      ...extra
+    });
+
+    await f.invoke(false, makeOpts({ source: 'system' }));
+    await f.invoke(false, makeOpts({ source: 'team:alpha', teamId: 'alpha' }));
+    await f.invoke(false, makeOpts({ source: 'team:beta', teamId: 'beta' }));
+
+    f.calls.length = 0;
+    const [, unregErr] = await f.driver.unregister(id, {
+      source: 'team:alpha',
+      fullyDisabled: false
+    });
+    expect(unregErr).toBeNull();
+    const deletedTenants = new Set(
+      f.calls
+        .filter((c) => c.method === 'DELETE' && !c.path.includes('/versions/'))
+        .map((c) => c.path.split('/')[3])
+    );
+    expect([...deletedTenants]).toEqual(['team-alpha']);
+    expect(deploymentStore.removeSource).toHaveBeenCalledWith(id, 'team:alpha');
+
+    // Simulate restart: new driver instance with empty memory cache removes team:beta using persisted store + getWorker version discovery
+    const restarted = fixture({ deploymentStore });
+    const fallback = restarted.managementFetch.getMockImplementation()!;
+    restarted.managementFetch.mockImplementation(async (url, init) => {
+      const parsed = new URL(String(url));
+      if (init?.method === 'GET' && parsed.pathname.includes('/workers/')) {
+        return Response.json({
+          workerId: `${parsed.pathname.split('/')[3]}/${parsed.pathname.split('/').at(-1)}`,
+          activeVersion: 'v-discovered-1',
+          valid: true,
+          versions: [{ versionId: 'v-discovered-1', contentHash: 'h1' }, { versionId: 'v-discovered-old', contentHash: 'h2' }]
+        });
+      }
+      return fallback(url, init);
+    });
+
+    const [, betaErr] = await restarted.driver.unregister(id, {
+      source: 'team:beta',
+      fullyDisabled: false
+    });
+    expect(betaErr).toBeNull();
+    expect(restarted.calls.filter((c) => c.method === 'DELETE' && c.path.includes('/versions/')).map((c) => c.path.split('/').at(-1)).sort()).toEqual([
+      'v-discovered-1',
+      'v-discovered-old'
+    ]);
+    expect(restarted.calls.filter((c) => c.method === 'DELETE' && !c.path.includes('/versions/')).map((c) => c.path.split('/')[3])).toEqual(['team-beta']);
+
+    // Full delete clears remaining system worker and store
+    restarted.calls.length = 0;
+    const [, fullErr] = await restarted.driver.unregister(id, { fullyDisabled: true });
+    expect(fullErr).toBeNull();
+    expect(restarted.calls.filter((c) => c.method === 'DELETE' && !c.path.includes('/versions/')).map((c) => c.path.split('/')[3])).toEqual(['system']);
+    expect(deploymentStore.clear).toHaveBeenCalledWith(id);
+  });
 });

@@ -40,7 +40,11 @@ export class CompositePluginRuntimeManager
 
   unregister(
     uniqueId: PluginUniqueIdType,
-    options?: { replacementUniqueId?: PluginUniqueIdType }
+    options?: {
+      replacementUniqueId?: PluginUniqueIdType;
+      source?: string;
+      fullyDisabled?: boolean;
+    }
   ): Promise<Result> {
     return this.selectedPrimary.unregister(uniqueId, options);
   }

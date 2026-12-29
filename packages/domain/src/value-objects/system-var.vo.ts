@@ -10,7 +10,7 @@ export const SystemVarSchema = z.object({
     uid: z.string().optional(),
     usageId: z.string().optional()
   }),
-  invokeToken: z.string(),
+  invokeToken: z.string().optional(),
   teamId: z.string().optional(),
   time: z.string(),
   usageId: z.string().optional()

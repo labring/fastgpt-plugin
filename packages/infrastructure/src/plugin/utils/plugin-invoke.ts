@@ -90,12 +90,17 @@ export function createPluginInvokeOptions({
       ? {
           internalInvoke: {
             gatewayUrl: internalInvokeGatewayUrl,
-            issueToken: (tenantId: string) => internalInvokeTokenService.issue({
-              tenantId,
-              pluginId,
-              invocationId,
-              invokeToken
-            })
+            ...(invokeToken.length > 0
+              ? {
+                  issueToken: (tenantId: string) =>
+                    internalInvokeTokenService.issue({
+                      tenantId,
+                      pluginId,
+                      invocationId,
+                      invokeToken
+                    })
+                }
+              : {})
           }
         }
       : {}),

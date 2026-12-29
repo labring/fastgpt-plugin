@@ -5,7 +5,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import z, { type ZodType } from 'zod';
 
 import type { ErrorResponseType } from '@domain/value-objects/error.vo';
-import { createError, toErrorResponse } from '@domain/value-objects/error.vo';
+import { createError, getErrorDefinition, RegisteredError, toErrorResponse } from '@domain/value-objects/error.vo';
 import type { I18nStringType } from '@domain/value-objects/i18n-string.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 
@@ -144,6 +144,41 @@ function fail<S extends ContentfulStatusCode>(
   error: I18nStringType | z.ZodError | string | Error
 ) {
   return c.json({ error: normalizeError(status, error) }, status);
+}
+
+/**
+ * Resolve an HTTP status code from the outermost RegisteredError along an error cause chain.
+ * Only honors explicitly defined httpStatus values on the registered error definition.
+ */
+export function resolveErrorHttpStatus(
+  error: unknown,
+  fallback: ContentfulStatusCode
+): ContentfulStatusCode {
+  let current: unknown = error;
+  const seen = new Set<unknown>();
+
+  for (let depth = 0; depth <= 5 && current !== undefined && current !== null; depth++) {
+    if (current instanceof RegisteredError) {
+      const explicitStatus = getErrorDefinition(current.code)?.httpStatus;
+      if (
+        typeof explicitStatus === 'number' &&
+        explicitStatus >= 400 &&
+        explicitStatus <= 599
+      ) {
+        return explicitStatus as ContentfulStatusCode;
+      }
+      return fallback;
+    }
+
+    if (typeof current !== 'object' || seen.has(current)) {
+      return fallback;
+    }
+
+    seen.add(current);
+    current = (current as { cause?: unknown }).cause;
+  }
+
+  return fallback;
 }
 
 export const R = {

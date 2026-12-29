@@ -9,7 +9,12 @@ import {
   type ModerationDetailUCDeps
 } from '@usecase/moderation/moderation-detail.uc';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
-import { createOpenAPIHono, createRoute, R } from '@infrastructure/hono/utils/response';
+import {
+  createOpenAPIHono,
+  createRoute,
+  R,
+  resolveErrorHttpStatus
+} from '@infrastructure/hono/utils/response';
 import { getErrText } from '@shared/utils/err';
 
 export type ModerationRouteDeps = ModerationDetailUCDeps & ModerationCheckUCDeps;
@@ -93,7 +98,7 @@ export const makeModerationRoute = (deps: ModerationRouteDeps) => {
       try {
         const [result, err] = await moderationCheckUC(body);
         if (err) {
-          return R.fail(c, 400, err.error);
+          return R.fail(c, resolveErrorHttpStatus(err.error, 400), err.error);
         }
         return R.success(c, result);
       } catch (error) {

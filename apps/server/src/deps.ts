@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -15,7 +16,7 @@ import { ModerationManager } from '@infrastructure/plugin/moderation.impl';
 import { PluginRepo } from '@infrastructure/plugin/plugin.repo';
 import { CompositePluginRuntimeManager } from '@infrastructure/plugin/plugin-runtime/composite-runtime.manager';
 import { ConnectionGatewayDebugRuntimeManager } from '@infrastructure/plugin/plugin-runtime/drivers/connection-gateway/debug-runtime.driver';
-import { CoworkerdPluginRuntimeDriver } from '@infrastructure/plugin/plugin-runtime/drivers/coworkerd/coworkerd-runtime.driver';
+import { CoworkerdPluginRuntimeDriver, type CoworkerdTenantDeploymentStore } from '@infrastructure/plugin/plugin-runtime/drivers/coworkerd/coworkerd-runtime.driver';
 import { createWorkerArtifactBuilder, readWorkerArtifact } from '@infrastructure/plugin/plugin-runtime/drivers/coworkerd/worker-artifact';
 import { LocalPoolPluginRuntimeManager } from '@infrastructure/plugin/plugin-runtime/drivers/local-pool/local-pool-runtime.driver';
 import { resolveSdkFactoryPackageRoot } from '@infrastructure/plugin/plugin-runtime/drivers/local-pool/sdk-factory-runtime';
@@ -94,8 +95,60 @@ const connectionGatewayDebugRuntimeManager = new ConnectionGatewayDebugRuntimeMa
   requestTimeoutMs: serverEnv.CONNECTION_GATEWAY_DEBUG_REQUEST_TIMEOUT_MS
 });
 
+const coworkerdDeploymentStore: CoworkerdTenantDeploymentStore = {
+  async record(uniqueId, source, tenantId) {
+    try {
+      const key = coworkerdDeploymentKey(uniqueId);
+      await redisClient.getClient.sadd(key, `${source}\0${tenantId}`);
+    } catch {
+      // Best-effort cross-replica tracking
+    }
+  },
+  async list(uniqueId) {
+    try {
+      const members = await redisClient.getClient.smembers(coworkerdDeploymentKey(uniqueId));
+      return members
+        .map((member) => {
+          const sep = member.indexOf('\0');
+          if (sep <= 0 || sep === member.length - 1) return null;
+          return { source: member.slice(0, sep), tenantId: member.slice(sep + 1) };
+        })
+        .filter((item): item is { source: string; tenantId: string } => item !== null);
+    } catch {
+      return [];
+    }
+  },
+  async removeSource(uniqueId, source) {
+    try {
+      const key = coworkerdDeploymentKey(uniqueId);
+      const members = await redisClient.getClient.smembers(key);
+      const toRemove = members.filter((member) => member.startsWith(`${source}\0`));
+      if (toRemove.length > 0) {
+        await redisClient.getClient.srem(key, ...toRemove);
+      }
+    } catch {
+      // Best-effort cross-replica tracking
+    }
+  },
+  async clear(uniqueId) {
+    try {
+      await redisClient.getClient.del(coworkerdDeploymentKey(uniqueId));
+    } catch {
+      // Best-effort cross-replica tracking
+    }
+  }
+};
+
+function coworkerdDeploymentKey(uniqueId: { pluginId: string; version: string; etag: string }): string {
+  const digest = createHash('sha256')
+    .update(JSON.stringify([uniqueId.pluginId, uniqueId.version, uniqueId.etag]))
+    .digest('hex');
+  return `coworkerd:deployments:${digest}`;
+}
+
 const coworkerdRuntimeManager = serverEnv.PLUGIN_RUNTIME_MODE === 'coworkerd'
   ? new CoworkerdPluginRuntimeDriver({
+      deploymentStore: coworkerdDeploymentStore,
       config: CoworkerdConfigSchema.parse({
         apiServerUrl: serverEnv.COWORKERD_API_SERVER_URL,
         ingressUrl: serverEnv.COWORKERD_INGRESS_URL,

@@ -26,7 +26,7 @@ export type PluginRuntimeInvokeOptions = {
   /** Host-only callback: the selected remote driver supplies its resolved tenant. Never serialize it. */
   internalInvoke?: {
     gatewayUrl: string;
-    issueToken: (tenantId: string) => string;
+    issueToken?: (tenantId: string) => string;
   };
   debug?: {
     tmbId?: string;
@@ -55,6 +55,8 @@ export interface PluginRuntimeManagerPort<
     uniqueId: PluginUniqueIdType,
     options?: {
       replacementUniqueId?: PluginUniqueIdType;
+      source?: PluginSourceType;
+      fullyDisabled?: boolean;
     }
   ): Promise<Result>;
 

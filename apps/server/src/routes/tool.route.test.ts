@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { createError } from '@domain/value-objects/error.vo';
 import type { PluginStreamMessageType } from '@domain/value-objects/plugin-stream.vo';
+import { failureResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
+import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { makeToolRoute } from './tool.route';
 
@@ -216,6 +219,58 @@ describe('tool route', () => {
         })
       })
     );
+  });
+
+  it.each([undefined, ''])('accepts omitted or empty systemVar.invokeToken (%s)', async (invokeToken) => {
+    const stream = StreamData.create<PluginStreamMessageType>();
+    stream.send({ type: 'response', data: { ok: true } });
+    stream.close();
+    const run = vi.fn().mockResolvedValue([stream, null]);
+    const app = makeToolRoute({
+      logger: createLogger(),
+      toolManager: createToolManager(run)
+    });
+
+    const systemVar: Record<string, unknown> = {
+      app: { id: 'app', name: 'app' },
+      chat: { chatId: 'chat' },
+      time: '2026-01-01T00:00:00Z'
+    };
+    if (invokeToken !== undefined) {
+      systemVar.invokeToken = invokeToken;
+    }
+
+    const response = await app.request('/tool/runStream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pluginId: 'getTime', input: {}, systemVar })
+    });
+
+    expect(response.status).toBe(200);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [ErrorCode.pluginRuntimeClusterUnavailable, 503],
+    [ErrorCode.pluginInvokeMemoryLimitExceeded, 503],
+    [ErrorCode.pluginInvokeCpuLimitExceeded, 504],
+    [ErrorCode.pluginInvokeTimeout, 504],
+    [ErrorCode.pluginRuntimeTenantRequired, 400],
+    [ErrorCode.pluginInvokeFailed, 400]
+  ])('maps %s to HTTP %d on /tool/runStream', async (code, expectedStatus) => {
+    const app = makeToolRoute({
+      logger: createLogger(),
+      toolManager: createToolManager(vi.fn().mockResolvedValue(failureResult(createError(code))))
+    });
+
+    const response = await app.request('/tool/runStream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(createToolInput())
+    });
+
+    expect(response.status).toBe(expectedStatus);
+    expect(await response.json()).toMatchObject({ error: { code } });
   });
 });
 

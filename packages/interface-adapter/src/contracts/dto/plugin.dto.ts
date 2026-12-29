@@ -49,6 +49,7 @@ export const PluginListDTOSchema = z.array(PluginListItemDTOSchema);
 export const PluginUploadFailureDTOSchema = z
   .object({
     fileName: z.string().optional(),
+    code: z.string().optional(),
     reason: I18nStringDTOSchema
   });
 
