@@ -60,6 +60,7 @@ export class ConnectionGatewayClient {
     );
 
     if (response.status === 404) {
+      await response.body?.cancel().catch(() => {});
       return null;
     }
 
@@ -92,20 +93,49 @@ export class ConnectionGatewayClient {
   async openStream(
     connId: string,
     input: GatewayOpenStreamRequest,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: { connectTimeoutMs?: number }
   ): Promise<AsyncIterable<GatewayStreamChunk>> {
-    const response = await this.fetchImpl(
-      `${this.baseUrl}/internal/connections/${encodeURIComponent(connId)}/stream`,
-      {
-        method: 'POST',
-        headers: {
-          ...this.authHeaders(),
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(input),
-        ...(signal ? { signal } : {})
+    // 仅对建连与响应头阶段施加超时，响应头到达后立即清掉计时器避免误掐断长流。
+    let connectAbortController: AbortController | undefined;
+    let connectTimer: ReturnType<typeof setTimeout> | undefined;
+    let fetchSignal = signal;
+
+    if (options?.connectTimeoutMs && options.connectTimeoutMs > 0) {
+      const timeoutMs = options.connectTimeoutMs;
+      connectAbortController = new AbortController();
+      connectTimer = setTimeout(() => {
+        connectAbortController?.abort(
+          new Error(`Connection Gateway stream connect timed out after ${timeoutMs}ms`)
+        );
+      }, timeoutMs);
+      if (typeof connectTimer === 'object' && 'unref' in connectTimer) {
+        connectTimer.unref();
       }
-    );
+      fetchSignal = signal
+        ? AbortSignal.any([signal, connectAbortController.signal])
+        : connectAbortController.signal;
+    }
+
+    let response: Response;
+    try {
+      response = await this.fetchImpl(
+        `${this.baseUrl}/internal/connections/${encodeURIComponent(connId)}/stream`,
+        {
+          method: 'POST',
+          headers: {
+            ...this.authHeaders(),
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(input),
+          ...(fetchSignal ? { signal: fetchSignal } : {})
+        }
+      );
+    } finally {
+      if (connectTimer) {
+        clearTimeout(connectTimer);
+      }
+    }
 
     if (!response.ok || !response.body) {
       const text = await response.text().catch(() => '');
@@ -142,6 +172,7 @@ export class ConnectionGatewayClient {
     );
 
     if (response.status === 404) {
+      await response.body?.cancel().catch(() => {});
       return { closed: false };
     }
 
@@ -196,6 +227,7 @@ export class ConnectionGatewayClient {
     );
 
     if (response.status === 404) {
+      await response.body?.cancel().catch(() => {});
       return { deleted: false };
     }
 
@@ -217,6 +249,7 @@ export class ConnectionGatewayClient {
     );
 
     if (response.status === 404) {
+      await response.body?.cancel().catch(() => {});
       return null;
     }
 

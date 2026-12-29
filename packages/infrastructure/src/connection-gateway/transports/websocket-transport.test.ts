@@ -323,4 +323,70 @@ describe('WebSocketConnectionGatewayTransport (ws)', () => {
     expect(responseHead).toContain('404');
     expect(limiter.getActiveConnections()).toBe(0);
   });
+
+  it('bounds inbound message queue depth and drops queued frames when closed', async () => {
+    const processed: string[] = [];
+    const errors: Error[] = [];
+    const onClose = vi.fn();
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const limiter = new ConnectionGatewayResourceLimiter({
+      maxConnections: 10,
+      maxInFlightPerConnection: 10,
+      maxFrameBytes: 64 * 1024,
+      slowConsumerBufferBytes: 64 * 1024
+    });
+
+    const transport = new WebSocketConnectionGatewayTransport({
+      path: '/gw',
+      maxFrameBytes: 64 * 1024,
+      slowConsumerBufferBytes: 64 * 1024,
+      maxInboundQueueMessages: 2,
+      limiter,
+      handlers: {
+        onMessage: async (_conn, raw) => {
+          const text = raw.data.toString('utf8');
+          processed.push(text);
+          if (text === 'msg-1') {
+            await firstGate;
+          }
+        },
+        onError: (_conn, err) => errors.push(err),
+        onClose
+      }
+    });
+
+    const srv = await startServer(transport);
+    cleanups.push(srv.close);
+
+    const ws = new WsClient(`ws://127.0.0.1:${srv.port}/gw`);
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve());
+      ws.once('error', reject);
+    });
+
+    // Send 4 frames while msg-1 is blocked -> exceeds maxInboundQueueMessages (2) -> terminates connection
+    ws.send('msg-1');
+    ws.send('msg-2');
+    ws.send('msg-3');
+    ws.send('msg-4');
+
+    await vi.waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+    expect(onClose).toHaveBeenCalledWith(
+      expect.anything(),
+      GatewayWsCloseCode.slowConsumer,
+      'inbound queue limit exceeded'
+    );
+    expect(errors.some((e) => e.message.includes('Inbound message queue limit exceeded'))).toBe(true);
+
+    // Releasing msg-1 after close must NOT drain dropped queued messages
+    releaseFirst();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(processed).toEqual(['msg-1']);
+  });
 });

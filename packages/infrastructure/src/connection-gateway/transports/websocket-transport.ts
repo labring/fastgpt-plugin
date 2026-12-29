@@ -18,9 +18,13 @@ export type WebSocketConnectionGatewayTransportOptions = {
   path: string;
   maxFrameBytes: number;
   slowConsumerBufferBytes: number;
+  maxInboundQueueMessages?: number;
+  maxInboundQueueBytes?: number;
   limiter: ConnectionGatewayResourceLimiter;
   handlers: GatewayTransportHandlers;
 };
+
+const DEFAULT_MAX_INBOUND_QUEUE_MESSAGES = 256;
 
 /**
  * 基于 ws 库的 WebSocket 传输层：
@@ -85,6 +89,11 @@ export class WebSocketConnectionGatewayTransport {
           remoteAddress: request.socket.remoteAddress,
           limiter: this.options.limiter,
           slowConsumerBufferBytes: this.options.slowConsumerBufferBytes,
+          maxInboundQueueMessages:
+            this.options.maxInboundQueueMessages ?? DEFAULT_MAX_INBOUND_QUEUE_MESSAGES,
+          maxInboundQueueBytes:
+            this.options.maxInboundQueueBytes ??
+            Math.max(this.options.maxFrameBytes * 4, this.options.slowConsumerBufferBytes),
           onMessage: (raw): Promise<void> | void => this.options.handlers.onMessage(connection, raw),
           onError: (error) => this.options.handlers.onError?.(connection, error),
           onSlowConsumer: (bufferedBytes) =>
@@ -104,6 +113,10 @@ export class WebSocketConnectionGatewayTransport {
       this.options.handlers.onError?.(null, normalized);
       socket.destroy(normalized);
     }
+  }
+
+  stopAccepting(): void {
+    this.accepting = false;
   }
 
   async stop(): Promise<void> {
@@ -135,8 +148,16 @@ class WsGatewayConnection implements GatewayTransportConnection {
   readonly id = randomUUID();
   readonly remoteAddress?: string;
   private closed = false;
-  // 按连接串行化入向 WS 帧处理，避免并发热更新或异步重试导致帧乱序覆盖。
-  private messageQueue: Promise<void> = Promise.resolve();
+  private forcedClose: { code: number; reason: string } | null = null;
+  // 有界串行入向消息队列 + socket pause/resume 背压，防慢处理或恶意洪泛打爆 Pod 内存。
+  private readonly pendingMessages: Array<{ data: Buffer; isBinary: boolean }> = [];
+  private pendingMessageBytes = 0;
+  private draining = false;
+  private paused = false;
+  private readonly pauseHighWaterMessages: number;
+  private readonly resumeLowWaterMessages: number;
+  private readonly pauseHighWaterBytes: number;
+  private readonly resumeLowWaterBytes: number;
 
   constructor(
     private readonly options: {
@@ -144,6 +165,8 @@ class WsGatewayConnection implements GatewayTransportConnection {
       remoteAddress?: string;
       limiter: ConnectionGatewayResourceLimiter;
       slowConsumerBufferBytes: number;
+      maxInboundQueueMessages: number;
+      maxInboundQueueBytes: number;
       onMessage(message: { data: Buffer; isBinary: boolean }): Promise<void> | void;
       onError(error: Error): void;
       onSlowConsumer(bufferedBytes: number): void;
@@ -152,16 +175,49 @@ class WsGatewayConnection implements GatewayTransportConnection {
     }
   ) {
     this.remoteAddress = options.remoteAddress;
+    this.pauseHighWaterMessages = Math.max(1, Math.floor(options.maxInboundQueueMessages / 2));
+    this.resumeLowWaterMessages = Math.max(0, Math.floor(this.pauseHighWaterMessages / 2));
+    this.pauseHighWaterBytes = Math.max(1, Math.floor(options.maxInboundQueueBytes / 2));
+    this.resumeLowWaterBytes = Math.max(0, Math.floor(this.pauseHighWaterBytes / 2));
 
     options.ws.on('message', (data: RawData, isBinary: boolean) => {
+      if (this.closed) {
+        return;
+      }
       const buffer = rawDataToBuffer(data);
-      this.messageQueue = this.messageQueue.then(async () => {
-        try {
-          await this.options.onMessage({ data: buffer, isBinary });
-        } catch (error) {
-          this.options.onError(normalizeError(error));
-        }
-      });
+      const nextBytes = this.pendingMessageBytes + buffer.byteLength;
+      if (
+        this.pendingMessages.length >= this.options.maxInboundQueueMessages ||
+        nextBytes > this.options.maxInboundQueueBytes
+      ) {
+        this.pendingMessages.length = 0;
+        this.pendingMessageBytes = 0;
+        this.options.onError(
+          new GatewayError(
+            GatewayProtocolErrorCode.slowConsumer,
+            429,
+            `Inbound message queue limit exceeded (messages=${this.pendingMessages.length}, bytes=${nextBytes})`
+          )
+        );
+        this.forceTerminate(GatewayWsCloseCode.slowConsumer, 'inbound queue limit exceeded');
+        return;
+      }
+
+      this.pendingMessages.push({ data: buffer, isBinary });
+      this.pendingMessageBytes = nextBytes;
+
+      if (
+        !this.paused &&
+        (this.pendingMessages.length >= this.pauseHighWaterMessages ||
+          this.pendingMessageBytes >= this.pauseHighWaterBytes)
+      ) {
+        this.paused = true;
+        this.options.ws.pause();
+      }
+
+      if (!this.draining) {
+        void this.drainInboundQueue();
+      }
     });
 
     options.ws.on('error', (error: Error) => {
@@ -173,8 +229,45 @@ class WsGatewayConnection implements GatewayTransportConnection {
         return;
       }
       this.closed = true;
-      this.options.onClose(code, reasonBuffer.toString('utf8'));
+      this.pendingMessages.length = 0;
+      this.pendingMessageBytes = 0;
+      const effectiveCode = this.forcedClose?.code ?? code;
+      const effectiveReason = this.forcedClose?.reason ?? reasonBuffer.toString('utf8');
+      this.options.onClose(effectiveCode, effectiveReason);
     });
+  }
+
+  private async drainInboundQueue(): Promise<void> {
+    this.draining = true;
+    try {
+      while (!this.closed && this.pendingMessages.length > 0) {
+        const next = this.pendingMessages.shift()!;
+        this.pendingMessageBytes = Math.max(0, this.pendingMessageBytes - next.data.byteLength);
+
+        if (
+          this.paused &&
+          this.pendingMessages.length <= this.resumeLowWaterMessages &&
+          this.pendingMessageBytes <= this.resumeLowWaterBytes
+        ) {
+          this.paused = false;
+          if (this.options.ws.readyState === WebSocket.OPEN) {
+            this.options.ws.resume();
+          }
+        }
+
+        try {
+          await this.options.onMessage(next);
+        } catch (error) {
+          this.options.onError(normalizeError(error));
+        }
+      }
+    } finally {
+      this.draining = false;
+      if (this.closed) {
+        this.pendingMessages.length = 0;
+        this.pendingMessageBytes = 0;
+      }
+    }
   }
 
   get bufferedAmount(): number {
@@ -199,10 +292,10 @@ class WsGatewayConnection implements GatewayTransportConnection {
     const projectedBuffered = this.options.ws.bufferedAmount + payloadBytes;
     this.options.onBufferBytes(projectedBuffered);
 
-    // 慢消费者保护：当待发缓冲区超过阈值时主动断开，避免单个慢端拖垮 Gateway Pod 内存。
+    // 慢消费者保护：超限时立即 terminate() 释放底层 TCP 与待发缓冲，不再排队等待 ws.close() 握手。
     if (projectedBuffered > this.options.slowConsumerBufferBytes) {
       this.options.onSlowConsumer(projectedBuffered);
-      this.close(GatewayWsCloseCode.slowConsumer, 'slow consumer buffer exceeded');
+      this.forceTerminate(GatewayWsCloseCode.slowConsumer, 'slow consumer buffer exceeded');
       throw new GatewayError(
         GatewayProtocolErrorCode.slowConsumer,
         429,
@@ -243,6 +336,14 @@ class WsGatewayConnection implements GatewayTransportConnection {
     } catch {
       this.options.ws.terminate();
     }
+  }
+
+  private forceTerminate(code: number, reason: string): void {
+    if (this.closed) {
+      return;
+    }
+    this.forcedClose = { code, reason };
+    this.options.ws.terminate();
   }
 }
 

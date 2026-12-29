@@ -300,4 +300,80 @@ describe('OutboundShardScheduler & OutboundPoolManager', () => {
     expect(ackedAfterRelease).toBe(false);
     expect(delivered.filter((e) => e.kind === 'outbound.frame')).toHaveLength(0);
   });
+
+  it('aborts updateEndpoint if stop() or releaseEndpoint runs while releasing old connection, and awaits staleConn.close()', async () => {
+    const limits = {
+      maxConnections: 10,
+      maxInFlightPerConnection: 10,
+      maxFrameBytes: 64 * 1024,
+      slowConsumerBufferBytes: 1024 * 1024
+    };
+    const metrics = new InMemoryConnectionGatewayMetrics('node-a', ['outbound'], limits);
+    const pool = new OutboundPoolManager({
+      nodeId: 'node-a',
+      uplinkSinks: new UplinkSinkRegistry(),
+      metrics,
+      reconnectBaseDelayMs: 60_000
+    });
+
+    let finishClose!: () => void;
+    let closeFinished = false;
+    let triggerDisconnect!: (reason?: string) => void;
+    let connectCalls = 0;
+
+    pool.registerDriver({
+      name: 'slow-close',
+      connect: async (ctx) => {
+        connectCalls += 1;
+        triggerDisconnect = ctx.onDisconnected;
+        ctx.onConnected();
+        return {
+          close: async () => {
+            await new Promise<void>((resolve) => {
+              finishClose = resolve;
+            });
+            closeFinished = true;
+          }
+        };
+      }
+    });
+
+    await pool.acquireEndpoint({
+      endpointId: 'ep-close-track',
+      namespace: 'im-feishu',
+      driver: 'slow-close',
+      version: 1,
+      enabled: true,
+      config: {},
+      updatedAt: Date.now()
+    });
+    expect(connectCalls).toBe(1);
+
+    // 1. Trigger onDisconnected -> staleConn.close() is tracked by releaseEndpoint
+    triggerDisconnect('drop');
+    let releaseDone = false;
+    const releasePromise = pool.releaseEndpoint('ep-close-track').then(() => {
+      releaseDone = true;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(releaseDone).toBe(false);
+
+    // 2. Concurrent updateEndpoint aborted by stop() while release is in flight must NOT call driver.connect() again
+    const updatePromise = pool.updateEndpoint({
+      endpointId: 'ep-close-track',
+      namespace: 'im-feishu',
+      driver: 'slow-close',
+      version: 2,
+      enabled: true,
+      config: {},
+      updatedAt: Date.now()
+    });
+    const stopPromise = pool.stop();
+    finishClose();
+    await Promise.all([releasePromise, updatePromise, stopPromise]);
+
+    expect(closeFinished).toBe(true);
+    expect(releaseDone).toBe(true);
+    expect(connectCalls).toBe(1);
+  });
 });

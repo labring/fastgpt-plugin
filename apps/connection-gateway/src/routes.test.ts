@@ -365,4 +365,108 @@ describe('connection-gateway HTTP routes + cross-pod forwarding', () => {
       })
     ]);
   });
+
+  it('handles resolveConnectionTarget auth-completion race without deleting route and revokes authenticating connections via DELETE', async () => {
+    const clusterState = new InMemoryClusterState();
+    let releaseConnectGate!: () => void;
+    const connectGate = new Promise<void>((resolve) => {
+      releaseConnectGate = resolve;
+    });
+    let holdConnect = false;
+    const uplinkSinks = new UplinkSinkRegistry();
+    uplinkSinks.register('plugin-debug', {
+      type: 'gate',
+      deliver: async (event) => {
+        if (event.kind === 'inbound.connected' && holdConnect) {
+          holdConnect = false;
+          await connectGate;
+        }
+      }
+    });
+
+    const podA = await startGatewayInstance({ nodeId: 'pod-race-a', clusterState, uplinkSinks });
+    cleanups.push(podA.close);
+
+    const tokenSigner = new HmacGatewayConnectToken(JWT_SECRET);
+    const client = new ConnectionGatewayClient({ baseUrl: podA.podAddr, authToken: AUTH_TOKEN });
+
+    // 1. DELETE while auth is in flight intercepts auth and returns { closed: true }
+    holdConnect = true;
+    const ws1 = new WsClient(podA.wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      ws1.once('open', () => resolve());
+      ws1.once('error', reject);
+    });
+    let gotAuthed = false;
+    ws1.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString('utf8')) as { type?: string };
+      if (msg.type === 'authed') gotAuthed = true;
+    });
+    const ws1Closed = new Promise<void>((resolve) => ws1.once('close', () => resolve()));
+
+    const now = Date.now();
+    const token1 = tokenSigner.sign({
+      connId: 'conn-revoke-route',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+    ws1.send(
+      JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'a-rev', token: token1 })
+    );
+
+    await vi.waitFor(() => {
+      expect(podA.deps.inboundPool?.isAuthenticating('conn-revoke-route')).toBe(true);
+    });
+    const closeRes = await client.close('conn-revoke-route', 'revoked_during_auth');
+    expect(closeRes).toEqual({ closed: true });
+    releaseConnectGate();
+    await ws1Closed;
+    expect(gotAuthed).toBe(false);
+    expect(await clusterState.getConnectionRoute('conn-revoke-route')).toBeNull();
+
+    // 2. Race where handleAuth finishes while resolveConnectionTarget is awaiting getConnectionRoute
+    const ws2 = new WsClient(podA.wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      ws2.once('open', () => resolve());
+      ws2.once('error', reject);
+    });
+    const token2 = tokenSigner.sign({
+      connId: 'conn-finish-race',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+    const ws2Authed = new Promise<void>((resolve) => {
+      ws2.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString('utf8')) as { type?: string };
+        if (msg.type === 'authed') resolve();
+      });
+    });
+
+    const origGetRoute = clusterState.getConnectionRoute.bind(clusterState);
+    let intercepted = false;
+    vi.spyOn(clusterState, 'getConnectionRoute').mockImplementation(async (connId, ts) => {
+      if (!intercepted && connId === 'conn-finish-race') {
+        intercepted = true;
+        // Simulate auth completing while getConnectionRoute is in flight
+        ws2.send(
+          JSON.stringify({
+            protocol: GATEWAY_WS_PROTOCOL,
+            type: 'auth',
+            requestId: 'a-race',
+            token: token2
+          })
+        );
+        await ws2Authed;
+      }
+      return origGetRoute(connId, ts);
+    });
+
+    const status = await client.getConnection('conn-finish-race');
+    expect(status?.connId).toBe('conn-finish-race');
+    expect(status?.connected).toBe(true);
+    expect((await origGetRoute('conn-finish-race'))?.nodeId).toBe('pod-race-a');
+    ws2.close();
+  });
 });

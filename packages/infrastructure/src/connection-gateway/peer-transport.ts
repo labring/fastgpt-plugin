@@ -102,7 +102,10 @@ export class HttpNodePeerTransport implements NodePeerTransport {
     return this.forward(
       route.podAddr,
       route.nodeId,
-      (client, effectiveSignal) => client.openStream(route.connId, input, effectiveSignal),
+      (client, effectiveSignal) =>
+        client.openStream(route.connId, input, effectiveSignal, {
+          connectTimeoutMs: this.requestTimeoutMs
+        }),
       { signal, withTimeout: false }
     );
   }

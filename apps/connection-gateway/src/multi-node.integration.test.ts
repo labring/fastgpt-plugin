@@ -588,9 +588,10 @@ describe.skipIf(!HAS_REAL_REDIS)(
         await clientViaPodB.send('conn-slow-redis', { payload: { i, data: bigPayload } }).catch(() => {});
       }
 
-      // Resume so WS close frame is processed by client
+      // 慢消费者保护直接 ws.terminate() 立即释放拥塞缓冲与 TCP 连接（客户端观测到 1006 异常关闭，服务端记录 slowConsumer 指标并清路由）。
       (slowWs as unknown as { _socket?: { resume?: () => void } })._socket?.resume?.();
-      expect(await slowCloseCode).toBe(GatewayWsCloseCode.slowConsumer);
+      expect(await slowCloseCode).toBe(1006);
+      expect(podA.deps.metrics.snapshot().slowConsumers).toBeGreaterThanOrEqual(1);
       await vi.waitFor(async () => {
         expect(await stateA.getConnectionRoute('conn-slow-redis')).toBeNull();
       });

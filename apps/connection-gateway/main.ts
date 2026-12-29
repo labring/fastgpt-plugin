@@ -23,18 +23,40 @@ async function prepare(activeDeps: ReturnType<typeof makeConnectionGatewayDeps>)
   await activeDeps.startClusterHeartbeat();
 }
 
+const SHUTDOWN_CLOSE_TIMEOUT_MS = 10_000;
+
 function startCloseServer(server: ServerType | null): Promise<void> {
   if (!server) {
     return Promise.resolve();
   }
 
   return new Promise<void>((resolve, reject) => {
-    server.close((error) => {
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(forceCloseTimer);
       if (error) {
         reject(error);
         return;
       }
       resolve();
+    };
+
+    const forceCloseTimer = setTimeout(() => {
+      if ('closeAllConnections' in server && typeof server.closeAllConnections === 'function') {
+        server.closeAllConnections();
+      }
+      finish();
+    }, SHUTDOWN_CLOSE_TIMEOUT_MS);
+    if (typeof forceCloseTimer === 'object' && 'unref' in forceCloseTimer) {
+      forceCloseTimer.unref();
+    }
+
+    server.close((error) => {
+      finish(error);
     });
     if ('closeIdleConnections' in server && typeof server.closeIdleConnections === 'function') {
       server.closeIdleConnections();
@@ -80,11 +102,6 @@ function shutdown(initialExitCode = 0) {
 async function main() {
   await configureLogger(gatewayEnv);
   await configureMetrics(gatewayEnv);
-  if (gatewayEnv.NODE_ENV === 'production' && gatewayEnv.JWT_SECRET === 'fastgpt-plugin-secret') {
-    logger.warn(
-      'Connection Gateway is running in production with the default JWT_SECRET; please configure a strong secret'
-    );
-  }
   deps = makeConnectionGatewayDeps();
   const app = createConnectionGatewayApp(deps);
 

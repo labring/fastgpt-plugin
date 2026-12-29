@@ -82,4 +82,56 @@ describe('HttpNodePeerTransport', () => {
       code: 'gateway.peer_forward_failed'
     });
   });
+
+  it('times out hanging stream connect/headers with 502 but does not abort an established long-lived stream', async () => {
+    // 1. Hanging fetch during connect/headers -> aborted by requestTimeoutMs -> 502 peerForwardFailed
+    const hangingFetch = vi.fn<typeof fetch>((_url, init) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(init.signal?.reason ?? new Error('aborted')),
+          { once: true }
+        );
+      });
+    });
+
+    const slowPeer = new HttpNodePeerTransport({
+      authToken: 'peer-secret',
+      fetchImpl: hangingFetch,
+      requestTimeoutMs: 40
+    });
+    await expect(
+      slowPeer.stream(route, { streamId: 's-hang', payload: {} })
+    ).rejects.toMatchObject({
+      httpStatus: 502,
+      code: 'gateway.peer_forward_failed'
+    });
+
+    // 2. Established stream whose headers arrive immediately stays open past requestTimeoutMs
+    const encoder = new TextEncoder();
+    const delayedStreamFetch = vi.fn<typeof fetch>(async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          setTimeout(() => {
+            controller.enqueue(
+              encoder.encode(`${JSON.stringify({ type: 'end', streamId: 's-long' })}\n`)
+            );
+            controller.close();
+          }, 80);
+        }
+      });
+      return new Response(body, { status: 200 });
+    });
+
+    const longPeer = new HttpNodePeerTransport({
+      authToken: 'peer-secret',
+      fetchImpl: delayedStreamFetch,
+      requestTimeoutMs: 30
+    });
+    const received = [];
+    for await (const chunk of await longPeer.stream(route, { streamId: 's-long', payload: {} })) {
+      received.push(chunk);
+    }
+    expect(received).toEqual([{ type: 'end', streamId: 's-long' }]);
+  });
 });

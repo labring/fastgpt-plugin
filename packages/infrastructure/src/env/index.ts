@@ -21,6 +21,19 @@ const MIN_PRODUCTION_JWT_SECRET_LENGTH = 16;
 const WEAK_AUTH_TOKENS = new Set(['token', 'changeme', 'password', 'secret', 'default']);
 const WEAK_JWT_SECRETS = new Set([...WEAK_AUTH_TOKENS, DEV_JWT_SECRET]);
 
+const validateProductionJwtSecret = (secret: string, ctx: z.RefinementCtx) => {
+  if (
+    secret.length < MIN_PRODUCTION_JWT_SECRET_LENGTH ||
+    WEAK_JWT_SECRETS.has(secret.toLowerCase())
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['JWT_SECRET'],
+      message: `JWT_SECRET must be at least ${MIN_PRODUCTION_JWT_SECRET_LENGTH} characters and not use a default value in production`
+    });
+  }
+};
+
 const JwtSecretSchema = z
   .string()
   .trim()
@@ -351,49 +364,61 @@ const ServerEnvSchema = z
         path: ['CONNECTION_GATEWAY_AUTH_TOKEN'],
         message: 'CONNECTION_GATEWAY_AUTH_TOKEN is required in production'
       });
-      return;
-    }
-
-    if (token.length < MIN_PRODUCTION_AUTH_TOKEN_LENGTH || WEAK_AUTH_TOKENS.has(token.toLowerCase())) {
+    } else if (
+      token.length < MIN_PRODUCTION_AUTH_TOKEN_LENGTH ||
+      WEAK_AUTH_TOKENS.has(token.toLowerCase())
+    ) {
       ctx.addIssue({
         code: 'custom',
         path: ['CONNECTION_GATEWAY_AUTH_TOKEN'],
         message: `CONNECTION_GATEWAY_AUTH_TOKEN must be at least ${MIN_PRODUCTION_AUTH_TOKEN_LENGTH} characters and not use a default value in production`
       });
     }
+
+    // 生产启用远程调试时强制要求显式强 JWT_SECRET，禁止静默回退开发默认密钥导致公网伪造 Connect Token。
+    validateProductionJwtSecret(env.JWT_SECRET, ctx);
   })
   .transform((env) => ({
     ...env,
     REMOTE_DEBUG_ENABLED: Boolean(env.CONNECTION_GATEWAY_BASE_URL)
   }));
 
-const GatewayEnvSchema = z.object({
-  ...SharedRuntimeEnvSchema,
+const GatewayEnvSchema = z
+  .object({
+    ...SharedRuntimeEnvSchema,
 
-  // Connection Gateway 服务配置
-  CONNECTION_GATEWAY_PORT: PositiveIntSchema.min(1024).max(65535).default(3010),
-  CONNECTION_GATEWAY_WS_PORT: PositiveIntSchema.min(1024).max(65535).default(3011),
-  CONNECTION_GATEWAY_WS_PATH: z.string().min(1).default('/connection-gateway/v1'),
-  CONNECTION_GATEWAY_ROLES: GatewayRolesEnvSchema,
-  CONNECTION_GATEWAY_STATE_DRIVER: z.enum(['redis', 'memory']).default('redis'),
-  CONNECTION_GATEWAY_REDIS_PREFIX: z.string().min(1).default('gw:'),
-  CONNECTION_GATEWAY_NODE_ID: z.string().optional(),
-  CONNECTION_GATEWAY_INTERNAL_URL: z.url().optional(),
-  POD_IP: z.string().optional(),
-  CONNECTION_GATEWAY_HEARTBEAT_INTERVAL_MS: PositiveIntSchema.default(5_000),
-  CONNECTION_GATEWAY_NODE_HEARTBEAT_TTL_MS: PositiveIntSchema.default(15_000),
-  CONNECTION_GATEWAY_LEASE_TTL_MS: PositiveIntSchema.default(15_000),
-  CONNECTION_GATEWAY_OUTBOUND_RECONCILE_INTERVAL_MS: PositiveIntSchema.default(10_000),
-  CONNECTION_GATEWAY_MAX_CONNECTIONS: PositiveIntSchema.default(5_000),
-  CONNECTION_GATEWAY_MAX_IN_FLIGHT_PER_CONNECTION: PositiveIntSchema.default(50),
-  CONNECTION_GATEWAY_MAX_FRAME_BYTES: PositiveIntSchema.default(1024 * 1024),
-  CONNECTION_GATEWAY_SLOW_CONSUMER_BUFFER_BYTES: PositiveIntSchema.default(8 * 1024 * 1024),
-  CONNECTION_GATEWAY_UPSTREAM_SINKS: GatewayUpstreamSinksEnvSchema,
+    // Connection Gateway 服务配置
+    CONNECTION_GATEWAY_PORT: PositiveIntSchema.min(1024).max(65535).default(3010),
+    CONNECTION_GATEWAY_WS_PORT: PositiveIntSchema.min(1024).max(65535).default(3011),
+    CONNECTION_GATEWAY_WS_PATH: z.string().min(1).default('/connection-gateway/v1'),
+    CONNECTION_GATEWAY_ROLES: GatewayRolesEnvSchema,
+    CONNECTION_GATEWAY_STATE_DRIVER: z.enum(['redis', 'memory']).default('redis'),
+    CONNECTION_GATEWAY_REDIS_PREFIX: z.string().min(1).default('gw:'),
+    CONNECTION_GATEWAY_NODE_ID: z.string().optional(),
+    CONNECTION_GATEWAY_INTERNAL_URL: z.url().optional(),
+    POD_IP: z.string().optional(),
+    CONNECTION_GATEWAY_HEARTBEAT_INTERVAL_MS: PositiveIntSchema.default(5_000),
+    CONNECTION_GATEWAY_NODE_HEARTBEAT_TTL_MS: PositiveIntSchema.default(15_000),
+    CONNECTION_GATEWAY_LEASE_TTL_MS: PositiveIntSchema.default(15_000),
+    CONNECTION_GATEWAY_OUTBOUND_RECONCILE_INTERVAL_MS: PositiveIntSchema.default(10_000),
+    CONNECTION_GATEWAY_MAX_CONNECTIONS: PositiveIntSchema.default(5_000),
+    CONNECTION_GATEWAY_MAX_IN_FLIGHT_PER_CONNECTION: PositiveIntSchema.default(50),
+    CONNECTION_GATEWAY_MAX_FRAME_BYTES: PositiveIntSchema.default(1024 * 1024),
+    CONNECTION_GATEWAY_SLOW_CONSUMER_BUFFER_BYTES: PositiveIntSchema.default(8 * 1024 * 1024),
+    CONNECTION_GATEWAY_UPSTREAM_SINKS: GatewayUpstreamSinksEnvSchema,
 
-  // 认证配置
-  AUTH_TOKEN: AuthTokenSchema,
-  JWT_SECRET: JwtSecretSchema
-});
+    // 认证配置
+    AUTH_TOKEN: AuthTokenSchema,
+    JWT_SECRET: JwtSecretSchema
+  })
+  .superRefine((env, ctx) => {
+    if (env.NODE_ENV !== 'production') {
+      return;
+    }
+
+    // 生产环境 Connection Gateway 必须配置强 JWT_SECRET，禁止回退开发默认密钥。
+    validateProductionJwtSecret(env.JWT_SECRET, ctx);
+  });
 
 export type ServerEnv = {
   NODE_ENV: 'development' | 'production' | 'test';

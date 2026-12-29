@@ -26,17 +26,18 @@ export type OutboundShardSchedulerOptions = {
 type LeasedEndpointState = {
   version: number;
   active: boolean;
+  opGen: number;
 };
 
 /**
  * 出向连接池分布式分片与租约调度器：
  * - 通过 Rendezvous Hashing 按存活 outbound 节点集合计算本机归属子集；
  * - 建连前强制抢占 Redis 租约（SET NX PX），失去归属或关闭时先断外连再释放租约防脑裂；
- * - 租约续期与停机不阻塞在单端点的慢建连上，避免续租饿死与优雅停机死锁。
+ * - 租约续期、全 Pod 对账与停机均不阻塞在单端点的慢建连上，避免续租饿死、同 Pod 冻结与停机死锁。
  */
 export class OutboundShardScheduler {
   private readonly leasedEndpoints = new Map<string, LeasedEndpointState>();
-  private readonly inFlightEndpointIds = new Set<string>();
+  private readonly endpointTasks = new Map<string, Set<Promise<void>>>();
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
   private leaseRenewTimer: ReturnType<typeof setInterval> | null = null;
   private unsubscribeBroadcast: (() => Promise<void>) | null = null;
@@ -54,14 +55,22 @@ export class OutboundShardScheduler {
   async start(): Promise<void> {
     this.stopped = false;
 
-    this.unsubscribeBroadcast = await this.options.clusterState.subscribeBroadcast(
+    const unsub = await this.options.clusterState.subscribeBroadcast(
       OUTBOUND_SYNC_BROADCAST_CHANNEL,
       () => {
         void this.reconcile();
       }
     );
+    if (this.stopped) {
+      await unsub().catch(() => {});
+      return;
+    }
+    this.unsubscribeBroadcast = unsub;
 
     await this.reconcile();
+    if (this.stopped) {
+      return;
+    }
 
     const renewIntervalMs = Math.max(500, Math.floor(this.options.leaseTtlMs / 3));
     this.leaseRenewTimer = setInterval(() => {
@@ -134,7 +143,7 @@ export class OutboundShardScheduler {
     // 先触发所有在途与已持有端点的断连中止（暂不释放 Redis 租约），打破慢建连导致的停机死锁。
     const ownedBeforeStop = new Set<string>([
       ...this.leasedEndpoints.keys(),
-      ...this.inFlightEndpointIds
+      ...this.endpointTasks.keys()
     ]);
     for (const state of this.leasedEndpoints.values()) {
       state.active = false;
@@ -150,10 +159,11 @@ export class OutboundShardScheduler {
       )
     );
 
-    // 等待在途对账与续租收尾（此时 driver.connect() 已被中止，不会阻塞）。
-    await Promise.all([
-      this.reconcilePromise?.catch(() => {}),
-      this.renewPromise?.catch(() => {})
+    // 等待在途对账、续租及单端点异步建连/热更新任务全部收尾（此时 driver.connect() 已被中止）。
+    await Promise.allSettled([
+      this.reconcilePromise,
+      this.renewPromise,
+      ...[...this.endpointTasks.values()].flatMap((set) => [...set])
     ]);
 
     // 优雅退出：确保所有剩余外连已彻底断开后，再统一释放 Redis 租约，防止 peer 节点在旧连接未关时双连。
@@ -219,24 +229,33 @@ export class OutboundShardScheduler {
       }
       if (currentState.version !== record.version) {
         currentState.version = record.version;
-        this.inFlightEndpointIds.add(endpointId);
-        try {
-          await this.options.onUpdate(record);
-        } catch (error) {
-          this.options.onError?.(normalizeError(error), {
-            endpointId,
-            phase: 'onUpdate'
-          });
-          await this.releaseOwnedEndpoint(endpointId, currentState.active, currentState);
-          return;
-        } finally {
-          this.inFlightEndpointIds.delete(endpointId);
-        }
+        const opGen = ++currentState.opGen;
+        // 单端点热更新异步派发并按 endpointId 追踪，不阻塞全局 reconcilePromise 导致同 Pod 其他端点冻结。
+        this.launchEndpointTask(endpointId, async () => {
+          try {
+            await this.options.onUpdate(record);
+          } catch (error) {
+            this.options.onError?.(normalizeError(error), {
+              endpointId,
+              phase: 'onUpdate'
+            });
+            if (currentState.opGen === opGen) {
+              await this.releaseOwnedEndpoint(endpointId, currentState.active, currentState);
+            }
+            return;
+          }
 
-        // 若 onUpdate 期间并发触发了丢租约或停机，立即补调 onRelease 清理可能已新建的无租约连接。
-        if (this.stopped || !currentState.active || this.leasedEndpoints.get(endpointId) !== currentState) {
-          await this.options.onRelease(endpointId).catch(() => {});
-        }
+          // 若 onUpdate 期间并发触发了丢租约或停机，立即补调 onRelease 清理可能已新建的无租约连接。
+          if (
+            this.stopped ||
+            !currentState.active ||
+            this.leasedEndpoints.get(endpointId) !== currentState
+          ) {
+            if (currentState.opGen === opGen || this.stopped || !this.leasedEndpoints.has(endpointId)) {
+              await this.options.onRelease(endpointId).catch(() => {});
+            }
+          }
+        });
       }
       return;
     }
@@ -260,26 +279,54 @@ export class OutboundShardScheduler {
 
     const nextState: LeasedEndpointState = {
       version: record.version,
-      active: true
+      active: true,
+      opGen: 1
     };
     this.leasedEndpoints.set(endpointId, nextState);
-    this.inFlightEndpointIds.add(endpointId);
-    try {
-      await this.options.onAcquire(record);
-    } catch (error) {
-      this.options.onError?.(normalizeError(error), {
-        endpointId,
-        phase: 'onAcquire'
-      });
-      await this.releaseOwnedEndpoint(endpointId, nextState.active, nextState);
-      return;
-    } finally {
-      this.inFlightEndpointIds.delete(endpointId);
+    // 单端点建连异步派发，避免慢建连冻结同 Pod 其他端点的增删改与下线清理。
+    this.launchEndpointTask(endpointId, async () => {
+      try {
+        await this.options.onAcquire(record);
+      } catch (error) {
+        this.options.onError?.(normalizeError(error), {
+          endpointId,
+          phase: 'onAcquire'
+        });
+        if (nextState.opGen === 1) {
+          await this.releaseOwnedEndpoint(endpointId, nextState.active, nextState);
+        }
+        return;
+      }
+
+      if (
+        this.stopped ||
+        !nextState.active ||
+        this.leasedEndpoints.get(endpointId) !== nextState
+      ) {
+        if (nextState.opGen === 1 || this.stopped || !this.leasedEndpoints.has(endpointId)) {
+          await this.options.onRelease(endpointId).catch(() => {});
+        }
+      }
+    });
+  }
+
+  private launchEndpointTask(endpointId: string, fn: () => Promise<void>): void {
+    let tasks = this.endpointTasks.get(endpointId);
+    if (!tasks) {
+      tasks = new Set();
+      this.endpointTasks.set(endpointId, tasks);
     }
 
-    if (this.stopped || !nextState.active || this.leasedEndpoints.get(endpointId) !== nextState) {
-      await this.options.onRelease(endpointId).catch(() => {});
-    }
+    let task: Promise<void> | null = null;
+    task = fn().finally(() => {
+      if (task) {
+        tasks.delete(task);
+      }
+      if (tasks.size === 0 && this.endpointTasks.get(endpointId) === tasks) {
+        this.endpointTasks.delete(endpointId);
+      }
+    });
+    tasks.add(task);
   }
 
   private async renewOwnedLeases(): Promise<void> {

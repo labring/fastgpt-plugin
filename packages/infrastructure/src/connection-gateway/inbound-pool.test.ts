@@ -82,7 +82,7 @@ function makePool(onDeliver?: (event: GatewayUplinkEvent) => Promise<void>) {
     metrics
   });
 
-  return { pool, tokenVerifier, clusterState, events, metrics, limiter };
+  return { pool, tokenVerifier, clusterState, uplinkSinks, events, metrics, limiter };
 }
 
 describe('InboundPoolManager', () => {
@@ -321,13 +321,15 @@ describe('InboundPoolManager', () => {
     expect(await clusterState.getConnectionRoute('conn-original')).toBeNull();
   });
 
-  it('does not emit inbound.disconnected when setConnectionRoute fails during auth', async () => {
-    const { pool, tokenVerifier, clusterState, events } = makePool();
+  it('emits compensating inbound.disconnected when Redis route write fails after uplink connected, and does not touch other-node routes on uplink rejection', async () => {
+    const { pool, tokenVerifier, clusterState, events, uplinkSinks } = makePool();
+    const now = Date.now();
+
+    // Case 1: Redis write fails AFTER inbound.connected succeeded -> emit compensating inbound.disconnected
     const setRouteSpy = vi
-      .spyOn(clusterState, 'setConnectionRoute')
+      .spyOn(clusterState, 'setConnectionRouteIfAbsent')
       .mockRejectedValueOnce(new Error('redis write failed'));
     const fake = createFakeTransport('t-redis-fail');
-    const now = Date.now();
     const token = tokenVerifier.sign({
       connId: 'conn-redis-fail',
       namespace: 'plugin-debug',
@@ -343,11 +345,48 @@ describe('InboundPoolManager', () => {
     });
     expect(setRouteSpy).toHaveBeenCalledTimes(1);
     expect(fake.isClosed()).toBe(true);
-
-    // Transport close event fires after auth rejection: must NOT emit spurious inbound.disconnected
-    await pool.handleDisconnect(fake.conn, 4004, 'redis write failed');
     expect(pool.hasLocalConnection('conn-redis-fail')).toBe(false);
-    expect(events.filter((e) => e.kind === 'inbound.disconnected')).toHaveLength(0);
+    expect(events.filter((e) => e.kind === 'inbound.disconnected')).toHaveLength(1);
+
+    // Case 2: Uplink rejects duplicate token -> existing route on another node stays completely untouched
+    await clusterState.setConnectionRoute(
+      {
+        connId: 'conn-owned-by-b',
+        namespace: 'plugin-debug',
+        nodeId: 'node-b',
+        podAddr: 'http://10.0.0.2:3010',
+        connectedAt: now,
+        lastSeenAt: now,
+        expiresAt: now + 60_000
+      },
+      60_000
+    );
+    uplinkSinks.register('plugin-debug', {
+      type: 'test-reject',
+      deliver: async () => {
+        throw new Error('403 rejected');
+      }
+    });
+    const fakeReplay = createFakeTransport('t-replay');
+    const replayToken = tokenVerifier.sign({
+      connId: 'conn-owned-by-b',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+    await pool.handleRawMessage(fakeReplay.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({
+          protocol: GATEWAY_WS_PROTOCOL,
+          type: 'auth',
+          requestId: 'r-replay',
+          token: replayToken
+        })
+      )
+    });
+    expect(fakeReplay.isClosed()).toBe(true);
+    expect((await clusterState.getConnectionRoute('conn-owned-by-b'))?.nodeId).toBe('node-b');
   });
 
   it('enforces per-connection maxFrameBytes on inbound text and binary frames', async () => {
@@ -611,5 +650,144 @@ describe('InboundPoolManager', () => {
     expect(authed.isClosed()).toBe(true);
     expect(pool.hasLocalConnection('conn-dup-stream')).toBe(false);
     await pool.shutdown();
+  });
+
+  it('immediately cleans up state in closeLocalConnection and intercepts revoke during auth', async () => {
+    const clusterState = new InMemoryClusterState();
+    const events: GatewayUplinkEvent[] = [];
+    let releaseAuthGate!: () => void;
+    const authGate = new Promise<void>((resolve) => {
+      releaseAuthGate = resolve;
+    });
+    let holdNextConnect = false;
+
+    const uplinkSinks = new UplinkSinkRegistry();
+    uplinkSinks.register('plugin-debug', {
+      type: 'test',
+      deliver: async (event) => {
+        events.push(event);
+        if (event.kind === 'inbound.connected' && holdNextConnect) {
+          holdNextConnect = false;
+          await authGate;
+        }
+      }
+    });
+
+    const tokenVerifier = new HmacGatewayConnectToken('pool-test-secret-32-chars-minimum');
+    const limits = {
+      maxConnections: 10,
+      maxInFlightPerConnection: 5,
+      maxFrameBytes: 64 * 1024,
+      slowConsumerBufferBytes: 1024 * 1024
+    };
+    const pool = new InboundPoolManager({
+      nodeId: 'node-a',
+      podAddr: 'http://10.0.0.1:3010',
+      heartbeatIntervalMs: 5_000,
+      leaseTtlMs: 15_000,
+      maxStreamBufferChunks: 2,
+      tokenVerifier,
+      clusterState,
+      uplinkSinks,
+      limiter: new ConnectionGatewayResourceLimiter(limits),
+      metrics: new InMemoryConnectionGatewayMetrics('node-a', ['inbound'], limits)
+    });
+
+    const now = Date.now();
+    // 1. closeLocalConnection immediately cleans up even if transport.close never emits onClose
+    const liveFake = createFakeTransport('t-close-immediate');
+    const liveToken = tokenVerifier.sign({
+      connId: 'conn-close-immediate',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+    await pool.handleRawMessage(liveFake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'r1', token: liveToken })
+      )
+    });
+    const closed = await pool.closeLocalConnection('conn-close-immediate', 'revoked');
+    expect(closed).toBe(true);
+    expect(pool.hasLocalConnection('conn-close-immediate')).toBe(false);
+    expect(await clusterState.getConnectionRoute('conn-close-immediate')).toBeNull();
+    expect(
+      events.filter((e) => e.kind === 'inbound.disconnected' && e.connectionId === 'conn-close-immediate')
+    ).toHaveLength(1);
+
+    // 2. Revoke while handleAuth is awaiting inbound.connected prevents authed and emits compensating disconnect
+    holdNextConnect = true;
+    const authFake = createFakeTransport('t-revoke-mid-auth');
+    const authToken = tokenVerifier.sign({
+      connId: 'conn-revoke-mid-auth',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+    const authPromise = pool.handleRawMessage(authFake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'r2', token: authToken })
+      )
+    });
+    await vi.waitFor(() => {
+      expect(pool.isAuthenticating('conn-revoke-mid-auth')).toBe(true);
+    });
+    expect(await pool.closeLocalConnection('conn-revoke-mid-auth', 'revoked_mid_auth')).toBe(true);
+    releaseAuthGate();
+    await authPromise;
+
+    expect(authFake.isClosed()).toBe(true);
+    expect(authFake.sent.some((m) => (m as { type?: string }).type === 'authed')).toBe(false);
+    expect(pool.hasLocalConnection('conn-revoke-mid-auth')).toBe(false);
+    expect(await clusterState.getConnectionRoute('conn-revoke-mid-auth')).toBeNull();
+    expect(
+      events.filter((e) => e.kind === 'inbound.disconnected' && e.connectionId === 'conn-revoke-mid-auth')
+    ).toHaveLength(1);
+
+    // 3. Bounded stream channel fails & cancels when unread chunks exceed maxStreamBufferChunks (2)
+    const streamFake = createFakeTransport('t-stream-cap');
+    const streamToken = tokenVerifier.sign({
+      connId: 'conn-stream-cap',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+    await pool.handleRawMessage(streamFake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'r3', token: streamToken })
+      )
+    });
+    const opened = await pool.openStream('conn-stream-cap', { streamId: 's-cap', payload: {} });
+    for (let i = 0; i < 3; i += 1) {
+      await pool.handleRawMessage(streamFake.conn, {
+        isBinary: false,
+        data: Buffer.from(
+          JSON.stringify({
+            protocol: GATEWAY_WS_PROTOCOL,
+            type: 'stream.data',
+            streamId: 's-cap',
+            payload: { i }
+          })
+        )
+      });
+    }
+    expect(
+      streamFake.sent.some(
+        (m) =>
+          (m as { type?: string; reason?: string }).type === 'stream.cancel' &&
+          (m as { reason?: string }).reason === 'stream_buffer_exceeded'
+      )
+    ).toBe(true);
+    const consumeOverflow = async () => {
+      for await (const _chunk of opened.chunks) {
+        // drain buffered chunks until overflow failure surfaces
+      }
+    };
+    await expect(consumeOverflow()).rejects.toMatchObject({
+      code: GatewayProtocolErrorCode.slowConsumer
+    });
   });
 });

@@ -42,6 +42,11 @@ export interface ClusterStatePort {
   removeNode(nodeId: string): Promise<void>;
 
   setConnectionRoute(route: GatewayConnectionRoute, ttlMs: number): Promise<void>;
+  setConnectionRouteIfAbsent(
+    route: GatewayConnectionRoute,
+    ttlMs: number,
+    now?: number
+  ): Promise<boolean>;
   getConnectionRoute(connId: GatewayConnId, now?: number): Promise<GatewayConnectionRoute | null>;
   renewConnectionRoute(
     connId: GatewayConnId,

@@ -383,12 +383,16 @@ export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
         const reason = parsedBody.success ? parsedBody.data?.reason : undefined;
 
         return await executeConnectionRoute(deps, connId, extractForwardHeaders(c), {
-          onMiss: (miss) =>
-            miss.reason === 'target_mismatch' ||
-            miss.reason === 'forwarded_miss' ||
-            miss.reason === 'authenticating'
+          onMiss: async (miss) => {
+            if (miss.reason === 'authenticating') {
+              // 鉴权握手期间收到撤销请求时立即登记撤销标记，阻止 handleAuth 发送 authed。
+              const closed = await deps.inboundPool!.closeLocalConnection(connId, reason);
+              return R.success(c, { closed });
+            }
+            return miss.reason === 'target_mismatch' || miss.reason === 'forwarded_miss'
               ? R.fail(c, miss.status ?? 404, miss.message)
-              : R.success(c, { closed: false }),
+              : R.success(c, { closed: false });
+          },
           onLocal: async () => {
             const closed = await deps.inboundPool!.closeLocalConnection(connId, reason);
             return R.success(c, { closed });
@@ -448,7 +452,7 @@ async function executeConnectionRoute<TL, TP, TM>(
   handlers: {
     onLocal: () => Promise<TL>;
     onPeer: (route: GatewayConnectionRoute) => Promise<TP>;
-    onMiss: (miss: Extract<ConnectionRouteResolution, { kind: 'miss' }>) => TM;
+    onMiss: (miss: Extract<ConnectionRouteResolution, { kind: 'miss' }>) => TM | Promise<TM>;
   }
 ): Promise<TL | TP | TM> {
   const target = await resolveConnectionTarget(deps, connId, headers);
@@ -510,9 +514,19 @@ async function resolveConnectionTarget(
   }
 
   if (route.nodeId === deps.nodeId) {
-    if (!deps.inboundPool?.isAuthenticating(connId)) {
-      await deps.clusterState.deleteConnectionRoute(connId, deps.nodeId).catch(() => {});
+    // 等待 getConnectionRoute 期间本机可能刚好完成 handleAuth（从未鉴权迁移至活跃表），需先复查活跃与鉴权状态再判定为失效路由。
+    if (deps.inboundPool?.hasLocalConnection(connId)) {
+      return { kind: 'local' };
     }
+    if (deps.inboundPool?.isAuthenticating(connId)) {
+      return {
+        kind: 'miss',
+        reason: 'authenticating',
+        status: 503,
+        message: 'Gateway connection authentication is in progress'
+      };
+    }
+    await deps.clusterState.deleteConnectionRoute(connId, deps.nodeId).catch(() => {});
     return { kind: 'miss', reason: 'not_found', message: 'Gateway connection not found' };
   }
 

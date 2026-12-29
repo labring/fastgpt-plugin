@@ -42,6 +42,7 @@ type LiveInboundConnection = {
   expiresAt: number;
   maxFrameBytes?: number;
   activeStreams: Map<string, ActiveStreamEntry>;
+  renewPromise: Promise<boolean> | null;
   closed: boolean;
 };
 
@@ -53,6 +54,7 @@ export type InboundPoolManagerOptions = {
   authTimeoutMs?: number;
   sweepIntervalMs?: number;
   defaultStreamTimeoutMs?: number;
+  maxStreamBufferChunks?: number;
   tokenVerifier: HmacGatewayConnectToken;
   clusterState: ClusterStatePort;
   uplinkSinks: UplinkSinkRegistry;
@@ -62,6 +64,7 @@ export type InboundPoolManagerOptions = {
 };
 
 const DEFAULT_AUTH_TIMEOUT_MS = 10_000;
+const DEFAULT_MAX_STREAM_BUFFER_CHUNKS = 1_024;
 
 /**
  * 纯入向长连接池管理器（零业务语义）：
@@ -74,14 +77,21 @@ export class InboundPoolManager {
   private readonly authenticatingTransportIds = new Set<string>();
   private readonly authenticatingConnIds = new Set<string>();
   private readonly closedDuringAuthTransportIds = new Set<string>();
+  private readonly revokedDuringAuthConnIds = new Map<
+    string,
+    { reason: string; closeCode: number }
+  >();
+  private readonly disconnectingByTransportId = new Map<string, Promise<void>>();
   private readonly pendingAuthTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private readonly authTimeoutMs: number;
   private readonly defaultStreamTimeoutMs: number;
+  private readonly maxStreamBufferChunks: number;
 
   constructor(private readonly options: InboundPoolManagerOptions) {
     this.authTimeoutMs = options.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS;
     this.defaultStreamTimeoutMs = options.defaultStreamTimeoutMs ?? 120_000;
+    this.maxStreamBufferChunks = options.maxStreamBufferChunks ?? DEFAULT_MAX_STREAM_BUFFER_CHUNKS;
   }
 
   start(): void {
@@ -341,6 +351,11 @@ export class InboundPoolManager {
   ): Promise<void> {
     this.clearPendingAuthTimer(transport.id);
 
+    const existingDisconnect = this.disconnectingByTransportId.get(transport.id);
+    if (existingDisconnect) {
+      return existingDisconnect;
+    }
+
     if (this.authenticatingTransportIds.has(transport.id)) {
       this.closedDuringAuthTransportIds.add(transport.id);
       return;
@@ -371,29 +386,42 @@ export class InboundPoolManager {
       stream.cleanup();
     }
 
-    await this.options.clusterState.deleteConnectionRoute(connId, this.options.nodeId).catch((error) => {
-      this.options.onError?.(normalizeError(error), { connId, phase: 'deleteConnectionRoute' });
-    });
+    const disconnectPromise = (async () => {
+      await this.options.clusterState
+        .deleteConnectionRoute(connId, this.options.nodeId)
+        .catch((error) => {
+          this.options.onError?.(normalizeError(error), { connId, phase: 'deleteConnectionRoute' });
+        });
 
-    await this.options.uplinkSinks
-      .deliver(
-        {
-          id: randomUUID(),
-          kind: 'inbound.disconnected',
-          namespace: live.namespace,
-          connectionId: connId,
-          nodeId: this.options.nodeId,
-          timestamp: Date.now(),
-          meta: {
-            closeCode: String(code),
-            ...(reason ? { reason } : {})
-          }
-        },
-        { ignoreMissing: true }
-      )
-      .catch((error) => {
-        this.options.onError?.(normalizeError(error), { connId, phase: 'inbound.disconnected' });
-      });
+      await this.options.uplinkSinks
+        .deliver(
+          {
+            id: randomUUID(),
+            kind: 'inbound.disconnected',
+            namespace: live.namespace,
+            connectionId: connId,
+            nodeId: this.options.nodeId,
+            timestamp: Date.now(),
+            meta: {
+              closeCode: String(code),
+              ...(reason ? { reason } : {})
+            }
+          },
+          { ignoreMissing: true }
+        )
+        .catch((error) => {
+          this.options.onError?.(normalizeError(error), { connId, phase: 'inbound.disconnected' });
+        });
+    })();
+
+    this.disconnectingByTransportId.set(transport.id, disconnectPromise);
+    try {
+      await disconnectPromise;
+    } finally {
+      if (this.disconnectingByTransportId.get(transport.id) === disconnectPromise) {
+        this.disconnectingByTransportId.delete(transport.id);
+      }
+    }
   }
 
   async sendFrame(
@@ -451,7 +479,6 @@ export class InboundPoolManager {
     this.options.limiter.acquireInFlight(connId);
     this.options.metrics.recordStreamStarted();
 
-    const channel = createStreamChannel();
     const timeoutMs = input.timeoutMs ?? this.defaultStreamTimeoutMs;
     let cleanedUp = false;
     let cancelSent = false;
@@ -470,6 +497,22 @@ export class InboundPoolManager {
         })
         .catch(() => {});
     };
+
+    const channel = createStreamChannel({
+      maxBufferedChunks: this.maxStreamBufferChunks,
+      onOverflow: () => {
+        sendCancel('stream_buffer_exceeded');
+        channel.fail(
+          new GatewayError(
+            GatewayProtocolErrorCode.slowConsumer,
+            429,
+            `Gateway stream buffer exceeded (${this.maxStreamBufferChunks} chunks)`,
+            { connId, streamId, limit: this.maxStreamBufferChunks }
+          )
+        );
+        cleanup();
+      }
+    });
 
     const timeoutTimer = setTimeout(() => {
       sendCancel('stream_timeout');
@@ -540,12 +583,20 @@ export class InboundPoolManager {
     closeCode: number = GatewayWsCloseCode.revoked
   ): Promise<boolean> {
     const live = this.liveByConnId.get(connId);
-    if (!live || live.closed) {
-      return false;
+    if (live && !live.closed) {
+      // 立刻发出关闭帧并同步回收本地表、在途流、Redis 路由与上行断连事件，不等待半开 TCP 30s 超时。
+      live.transport.close(closeCode, reason);
+      await this.handleDisconnect(live.transport, closeCode, reason);
+      return true;
     }
 
-    live.transport.close(closeCode, reason);
-    return true;
+    // 连接仍在鉴权握手期时登记撤销标记，确保 handleAuth 收尾前立即拦截并拒绝发送 authed。
+    if (this.authenticatingConnIds.has(connId)) {
+      this.revokedDuringAuthConnIds.set(connId, { reason, closeCode });
+      return true;
+    }
+
+    return false;
   }
 
   async shutdown(): Promise<void> {
@@ -592,7 +643,11 @@ export class InboundPoolManager {
       return;
     }
 
+    let authConnId: string | null = null;
+    let authNamespace: string | null = null;
     let claimedConnId: string | null = null;
+    let uplinkConnected = false;
+    let routeWritten = false;
     let registeredLive = false;
     this.authenticatingTransportIds.add(transport.id);
     this.closedDuringAuthTransportIds.delete(transport.id);
@@ -608,8 +663,11 @@ export class InboundPoolManager {
         );
       }
 
+      authConnId = claims.connId;
+      authNamespace = claims.namespace;
       claimedConnId = claims.connId;
       this.authenticatingConnIds.add(claims.connId);
+      this.revokedDuringAuthConnIds.delete(claims.connId);
 
       const now = Date.now();
       const expiresAt = now + this.options.leaseTtlMs;
@@ -623,25 +681,12 @@ export class InboundPoolManager {
         expiresAt,
         maxFrameBytes: claims.maxFrameBytes,
         activeStreams: new Map(),
+        renewPromise: null,
         closed: false
       };
 
-      // 先落 Redis 路由再投递 inbound.connected，成功后再写入内存连接表；
-      // 这样 Redis 写入或上层拒连失败时，transport.close 不会误发 inbound.disconnected。
-      await this.options.clusterState.setConnectionRoute(
-        {
-          connId: claims.connId,
-          namespace: claims.namespace,
-          nodeId: this.options.nodeId,
-          podAddr: this.options.podAddr,
-          connectedAt: now,
-          lastSeenAt: now,
-          expiresAt
-        },
-        this.options.leaseTtlMs
-      );
-
-      // 先将 connected 通知给上层控制面（允许控制面校验 pending 记录并顶替旧连接），再回 authed。
+      // 先由上层控制面校验并确认 inbound.connected，再写入跨 Pod Redis 路由；
+      // 避免重放或未授权令牌落到其他 Pod 时抢先覆盖/误删原活跃 Pod 的路由。
       try {
         await this.options.uplinkSinks.deliver(
           {
@@ -654,10 +699,8 @@ export class InboundPoolManager {
           },
           { ignoreMissing: true }
         );
+        uplinkConnected = true;
       } catch (error) {
-        await this.options.clusterState
-          .deleteConnectionRoute(claims.connId, this.options.nodeId)
-          .catch(() => {});
         throw new GatewayError(
           GatewayProtocolErrorCode.uplinkDeliveryFailed,
           502,
@@ -665,25 +708,61 @@ export class InboundPoolManager {
         );
       }
 
-      // 若在等待 Redis / uplink 期间底层 WS 已断开，立刻回滚路由并补发 inbound.disconnected。
-      if (this.closedDuringAuthTransportIds.has(transport.id)) {
+      const abortReasonBeforeRoute = this.checkAuthAborted(transport, claims.connId);
+      if (abortReasonBeforeRoute) {
+        await this.emitCompensatingDisconnect(
+          claims.namespace,
+          claims.connId,
+          abortReasonBeforeRoute.reason,
+          abortReasonBeforeRoute.closeCode
+        );
+        return;
+      }
+
+      const route = {
+        connId: claims.connId,
+        namespace: claims.namespace,
+        nodeId: this.options.nodeId,
+        podAddr: this.options.podAddr,
+        connectedAt: now,
+        lastSeenAt: now,
+        expiresAt
+      };
+      const claimedRoute = await this.options.clusterState.setConnectionRouteIfAbsent(
+        route,
+        this.options.leaseTtlMs,
+        now
+      );
+      if (!claimedRoute) {
+        const existingRoute = await this.options.clusterState.getConnectionRoute(
+          claims.connId,
+          now
+        );
+        if (existingRoute && existingRoute.nodeId !== this.options.nodeId) {
+          // 另一节点已持有该 connId 路由：绝不覆盖或删除他节点路由，也不向上层补发 disconnect 以免误伤原连接。
+          uplinkConnected = false;
+          throw new GatewayError(
+            GatewayProtocolErrorCode.connectionAlreadyExists,
+            409,
+            `Connection ${claims.connId} is already active on node ${existingRoute.nodeId}`
+          );
+        }
+        await this.options.clusterState.setConnectionRoute(route, this.options.leaseTtlMs);
+      }
+      routeWritten = true;
+
+      // 再次检查等待 Redis 路由写入期间是否发生断连或控制面撤销。
+      const abortReasonAfterRoute = this.checkAuthAborted(transport, claims.connId);
+      if (abortReasonAfterRoute) {
         await this.options.clusterState
           .deleteConnectionRoute(claims.connId, this.options.nodeId)
           .catch(() => {});
-        await this.options.uplinkSinks
-          .deliver(
-            {
-              id: randomUUID(),
-              kind: 'inbound.disconnected',
-              namespace: claims.namespace,
-              connectionId: claims.connId,
-              nodeId: this.options.nodeId,
-              timestamp: Date.now(),
-              meta: { reason: 'closed_during_auth' }
-            },
-            { ignoreMissing: true }
-          )
-          .catch(() => {});
+        await this.emitCompensatingDisconnect(
+          claims.namespace,
+          claims.connId,
+          abortReasonAfterRoute.reason,
+          abortReasonAfterRoute.closeCode
+        );
         return;
       }
 
@@ -715,6 +794,19 @@ export class InboundPoolManager {
         transport.close(GatewayWsCloseCode.authFailed, message);
         await this.handleDisconnect(transport, GatewayWsCloseCode.authFailed, message);
       } else {
+        if (routeWritten && authConnId) {
+          await this.options.clusterState
+            .deleteConnectionRoute(authConnId, this.options.nodeId)
+            .catch(() => {});
+        }
+        if (uplinkConnected && authConnId && authNamespace) {
+          await this.emitCompensatingDisconnect(
+            authNamespace,
+            authConnId,
+            message,
+            GatewayWsCloseCode.authFailed
+          );
+        }
         await this.safeSendError(transport, requestId, code, message);
         transport.close(GatewayWsCloseCode.authFailed, message);
       }
@@ -724,7 +816,51 @@ export class InboundPoolManager {
       if (claimedConnId) {
         this.authenticatingConnIds.delete(claimedConnId);
       }
+      if (authConnId) {
+        this.revokedDuringAuthConnIds.delete(authConnId);
+      }
     }
+  }
+
+  private checkAuthAborted(
+    transport: GatewayTransportConnection,
+    connId: string
+  ): { reason: string; closeCode: number } | null {
+    const revoked = this.revokedDuringAuthConnIds.get(connId);
+    if (revoked) {
+      this.revokedDuringAuthConnIds.delete(connId);
+      transport.close(revoked.closeCode, revoked.reason);
+      return revoked;
+    }
+    if (this.closedDuringAuthTransportIds.has(transport.id)) {
+      return { reason: 'closed_during_auth', closeCode: GatewayWsCloseCode.goingAway };
+    }
+    return null;
+  }
+
+  private async emitCompensatingDisconnect(
+    namespace: string,
+    connId: string,
+    reason: string,
+    closeCode: number
+  ): Promise<void> {
+    await this.options.uplinkSinks
+      .deliver(
+        {
+          id: randomUUID(),
+          kind: 'inbound.disconnected',
+          namespace,
+          connectionId: connId,
+          nodeId: this.options.nodeId,
+          timestamp: Date.now(),
+          meta: {
+            closeCode: String(closeCode),
+            ...(reason ? { reason } : {})
+          }
+        },
+        { ignoreMissing: true }
+      )
+      .catch(() => {});
   }
 
   private async deliverUplinkFrame(
@@ -786,69 +922,105 @@ export class InboundPoolManager {
       return !live.closed;
     }
 
-    try {
-      const renewed = await this.options.clusterState.renewConnectionRoute(
-        live.connId,
-        this.options.nodeId,
-        this.options.leaseTtlMs,
-        now
-      );
-      if (live.closed) {
-        return false;
-      }
-
-      if (renewed) {
-        live.lastLeaseRenewedAt = now;
-        live.expiresAt = now + this.options.leaseTtlMs;
-        return true;
-      }
-
-      // renew 返回 false 时区分“归属已漂移至其他节点”与“Redis 重启/驱逐导致路由键丢失”。
-      const currentRoute = await this.options.clusterState.getConnectionRoute(live.connId, now);
-      if (live.closed) {
-        return false;
-      }
-
-      if (currentRoute && currentRoute.nodeId !== this.options.nodeId) {
-        this.options.onError?.(
-          new Error(`Connection ${live.connId} route ownership moved to ${currentRoute.nodeId}`),
-          { connId: live.connId, ownerNodeId: currentRoute.nodeId, phase: 'routeOwnershipLost' }
-        );
-        live.transport.close(
-          GatewayWsCloseCode.replacedByNewConnection,
-          'connection route owned by another node'
-        );
-        await this.handleDisconnect(
-          live.transport,
-          GatewayWsCloseCode.replacedByNewConnection,
-          'connection route owned by another node'
-        );
-        return false;
-      }
-
-      const nextExpiresAt = now + this.options.leaseTtlMs;
-      await this.options.clusterState.setConnectionRoute(
-        {
-          connId: live.connId,
-          namespace: live.namespace,
-          nodeId: this.options.nodeId,
-          podAddr: this.options.podAddr,
-          connectedAt: live.connectedAt,
-          lastSeenAt: now,
-          expiresAt: nextExpiresAt
-        },
-        this.options.leaseTtlMs
-      );
-      live.lastLeaseRenewedAt = now;
-      live.expiresAt = nextExpiresAt;
-      return true;
-    } catch (error) {
-      this.options.onError?.(normalizeError(error), {
-        connId: live.connId,
-        phase: 'renewConnectionRoute'
-      });
-      return !live.closed;
+    // 热流并发帧触发续租时复用同一在途 Promise，避免同一连接产生冗余 Redis 写风暴。
+    if (live.renewPromise) {
+      return live.renewPromise;
     }
+
+    let inFlight: Promise<boolean> | null = null;
+    inFlight = (async () => {
+      try {
+        const renewed = await this.options.clusterState.renewConnectionRoute(
+          live.connId,
+          this.options.nodeId,
+          this.options.leaseTtlMs,
+          now
+        );
+        if (live.closed) {
+          return false;
+        }
+
+        if (renewed) {
+          live.lastLeaseRenewedAt = now;
+          live.expiresAt = now + this.options.leaseTtlMs;
+          return true;
+        }
+
+        // renew 返回 false 时区分“归属已漂移至其他节点”与“Redis 重启/驱逐导致路由键丢失”。
+        const currentRoute = await this.options.clusterState.getConnectionRoute(live.connId, now);
+        if (live.closed) {
+          return false;
+        }
+
+        if (currentRoute && currentRoute.nodeId !== this.options.nodeId) {
+          await this.evictOwnershipLostConnection(live, currentRoute.nodeId);
+          return false;
+        }
+
+        // 使用 SET NX 原子恢复缺失路由，防止并发漂移瞬间覆盖新 Owner 节点的路由。
+        const nextExpiresAt = now + this.options.leaseTtlMs;
+        const recovered = await this.options.clusterState.setConnectionRouteIfAbsent(
+          {
+            connId: live.connId,
+            namespace: live.namespace,
+            nodeId: this.options.nodeId,
+            podAddr: this.options.podAddr,
+            connectedAt: live.connectedAt,
+            lastSeenAt: now,
+            expiresAt: nextExpiresAt
+          },
+          this.options.leaseTtlMs,
+          now
+        );
+        if (live.closed) {
+          return false;
+        }
+
+        if (!recovered) {
+          const raceRoute = await this.options.clusterState.getConnectionRoute(live.connId, now);
+          if (raceRoute && raceRoute.nodeId !== this.options.nodeId) {
+            await this.evictOwnershipLostConnection(live, raceRoute.nodeId);
+            return false;
+          }
+        }
+
+        live.lastLeaseRenewedAt = now;
+        live.expiresAt = nextExpiresAt;
+        return true;
+      } catch (error) {
+        this.options.onError?.(normalizeError(error), {
+          connId: live.connId,
+          phase: 'renewConnectionRoute'
+        });
+        return !live.closed;
+      } finally {
+        if (live.renewPromise === inFlight) {
+          live.renewPromise = null;
+        }
+      }
+    })();
+
+    live.renewPromise = inFlight;
+    return inFlight;
+  }
+
+  private async evictOwnershipLostConnection(
+    live: LiveInboundConnection,
+    ownerNodeId: string
+  ): Promise<void> {
+    this.options.onError?.(
+      new Error(`Connection ${live.connId} route ownership moved to ${ownerNodeId}`),
+      { connId: live.connId, ownerNodeId, phase: 'routeOwnershipLost' }
+    );
+    live.transport.close(
+      GatewayWsCloseCode.replacedByNewConnection,
+      'connection route owned by another node'
+    );
+    await this.handleDisconnect(
+      live.transport,
+      GatewayWsCloseCode.replacedByNewConnection,
+      'connection route owned by another node'
+    );
   }
 
   private clearPendingAuthTimer(transportId: string): void {
@@ -901,7 +1073,10 @@ export class InboundPoolManager {
   }
 }
 
-function createStreamChannel(): StreamChannel {
+function createStreamChannel(options: {
+  maxBufferedChunks: number;
+  onOverflow: () => void;
+}): StreamChannel {
   const queue: GatewayStreamChunk[] = [];
   let waiting: ((result: IteratorResult<GatewayStreamChunk>) => void) | null = null;
   let waitingReject: ((error: Error) => void) | null = null;
@@ -918,6 +1093,10 @@ function createStreamChannel(): StreamChannel {
         waiting = null;
         waitingReject = null;
         resolve({ value: chunk, done: false });
+        return;
+      }
+      if (queue.length >= options.maxBufferedChunks) {
+        options.onOverflow();
         return;
       }
       queue.push(chunk);

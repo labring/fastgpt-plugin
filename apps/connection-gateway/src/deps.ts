@@ -252,7 +252,8 @@ export function makeConnectionGatewayDeps(overrides: MakeConnectionGatewayDepsOv
       heartbeatTimer = null;
     }
 
-    // 先向在途出向建连发送中止信号，避免 scheduler.stop() 与慢建连互相等待死锁。
+    // 先停止接收新 WS 升级请求，再中止出向建连与排空入向连接，防止停机窗口有新连接滑入。
+    websocketTransport?.stopAccepting();
     outboundPool?.abortAll();
     await outboundScheduler?.stop();
     await outboundPool?.stop();

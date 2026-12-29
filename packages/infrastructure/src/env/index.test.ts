@@ -144,6 +144,7 @@ describe('env AUTH_TOKEN', () => {
   it('accepts different strong server and gateway auth tokens in production', async () => {
     process.env.NODE_ENV = 'production';
     process.env.AUTH_TOKEN = 's'.repeat(32);
+    process.env.JWT_SECRET = 'j'.repeat(32);
     process.env.CONNECTION_GATEWAY_BASE_URL = 'http://localhost:3010';
     process.env.CONNECTION_GATEWAY_AUTH_TOKEN = 'g'.repeat(32);
 
@@ -151,6 +152,7 @@ describe('env AUTH_TOKEN', () => {
 
     expect(serverEnv.AUTH_TOKEN).toBe('s'.repeat(32));
     expect(serverEnv.CONNECTION_GATEWAY_AUTH_TOKEN).toBe('g'.repeat(32));
+    expect(serverEnv.JWT_SECRET).toBe('j'.repeat(32));
   });
 
   it('keeps metrics disabled by default', async () => {
@@ -181,6 +183,7 @@ describe('env AUTH_TOKEN', () => {
   it('does not require server gateway client token when only gateway env is read', async () => {
     process.env.NODE_ENV = 'production';
     process.env.AUTH_TOKEN = 'g'.repeat(32);
+    process.env.JWT_SECRET = 'j'.repeat(32);
 
     const { gatewayEnv } = await import('./index');
 
@@ -327,13 +330,48 @@ describe('env AUTH_TOKEN', () => {
     expect(() => gatewayEnv.CONNECTION_GATEWAY_ROLES).toThrow('CONNECTION_GATEWAY_ROLES');
   });
 
-  it('rejects explicitly configured weak JWT_SECRET in production', async () => {
+  it('rejects missing, blank, default, or short JWT_SECRET in production for gateway and remote-debug server', async () => {
+    // 1. Gateway omits JWT_SECRET in production
+    process.env.NODE_ENV = 'production';
+    process.env.AUTH_TOKEN = 'g'.repeat(32);
+    let mod = await import('./index');
+    expect(() => mod.gatewayEnv.JWT_SECRET).toThrow('JWT_SECRET');
+
+    // 2. Gateway sets blank JWT_SECRET in production
+    vi.resetModules();
+    resetEnv();
+    process.env.NODE_ENV = 'production';
+    process.env.AUTH_TOKEN = 'g'.repeat(32);
+    process.env.JWT_SECRET = '   ';
+    mod = await import('./index');
+    expect(() => mod.gatewayEnv.JWT_SECRET).toThrow('JWT_SECRET');
+
+    // 3. Gateway sets default DEV_JWT_SECRET in production
+    vi.resetModules();
+    resetEnv();
+    process.env.NODE_ENV = 'production';
+    process.env.AUTH_TOKEN = 'g'.repeat(32);
+    process.env.JWT_SECRET = 'fastgpt-plugin-secret';
+    mod = await import('./index');
+    expect(() => mod.gatewayEnv.JWT_SECRET).toThrow('JWT_SECRET');
+
+    // 4. Gateway sets short JWT_SECRET in production
+    vi.resetModules();
+    resetEnv();
     process.env.NODE_ENV = 'production';
     process.env.AUTH_TOKEN = 'g'.repeat(32);
     process.env.JWT_SECRET = 'short';
+    mod = await import('./index');
+    expect(() => mod.gatewayEnv.JWT_SECRET).toThrow('JWT_SECRET');
 
-    const { gatewayEnv } = await import('./index');
-
-    expect(() => gatewayEnv.JWT_SECRET).toThrow('JWT_SECRET');
+    // 5. Server with CONNECTION_GATEWAY_BASE_URL omits JWT_SECRET in production
+    vi.resetModules();
+    resetEnv();
+    process.env.NODE_ENV = 'production';
+    process.env.AUTH_TOKEN = 's'.repeat(32);
+    process.env.CONNECTION_GATEWAY_BASE_URL = 'http://localhost:3010';
+    process.env.CONNECTION_GATEWAY_AUTH_TOKEN = 'g'.repeat(32);
+    mod = await import('./index');
+    expect(() => mod.serverEnv.JWT_SECRET).toThrow('JWT_SECRET');
   });
 });

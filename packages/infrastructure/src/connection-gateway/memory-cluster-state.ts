@@ -55,6 +55,19 @@ export class InMemoryClusterState implements ClusterStatePort {
     });
   }
 
+  async setConnectionRouteIfAbsent(
+    route: GatewayConnectionRoute,
+    ttlMs: number,
+    now = Date.now()
+  ): Promise<boolean> {
+    const existing = this.routes.get(route.connId);
+    if (existing && existing.expiresAt > now) {
+      return false;
+    }
+    await this.setConnectionRoute(route, ttlMs);
+    return true;
+  }
+
   async getConnectionRoute(
     connId: string,
     now = Date.now()

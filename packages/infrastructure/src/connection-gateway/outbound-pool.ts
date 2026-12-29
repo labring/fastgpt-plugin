@@ -25,6 +25,7 @@ type EndpointRunner = {
   abortController: AbortController;
   connection: OutboundDriverConnection | null;
   connectPromise: Promise<void> | null;
+  closingPromises: Set<Promise<void>>;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   attempt: number;
   connectionGen: number;
@@ -48,6 +49,8 @@ export class OutboundPoolManager {
   private readonly drivers = new Map<string, OutboundDriver>();
   private readonly runners = new Map<string, EndpointRunner>();
   private readonly releasing = new Map<string, Promise<void>>();
+  private readonly endpointOpGen = new Map<string, number>();
+  private stopped = false;
   private readonly reconnectBaseDelayMs: number;
   private readonly reconnectMaxDelayMs: number;
 
@@ -66,8 +69,18 @@ export class OutboundPoolManager {
   }
 
   async acquireEndpoint(record: OutboundEndpointRecord): Promise<void> {
+    if (this.stopped) {
+      return;
+    }
+
+    const opGen = this.bumpEndpointOpGen(record.endpointId);
     if (this.runners.has(record.endpointId) || this.releasing.has(record.endpointId)) {
-      await this.releaseEndpoint(record.endpointId);
+      await this.releaseEndpointInternal(record.endpointId);
+    }
+
+    // 释放旧连接期间若并发触发了停机、releaseEndpoint 或更新的 acquire/update，立即中止建连防脑裂与死锁。
+    if (this.stopped || this.endpointOpGen.get(record.endpointId) !== opGen) {
+      return;
     }
 
     const runner: EndpointRunner = {
@@ -75,6 +88,7 @@ export class OutboundPoolManager {
       abortController: new AbortController(),
       connection: null,
       connectPromise: null,
+      closingPromises: new Set(),
       reconnectTimer: null,
       attempt: 0,
       connectionGen: 0,
@@ -91,7 +105,6 @@ export class OutboundPoolManager {
   }
 
   async updateEndpoint(record: OutboundEndpointRecord): Promise<void> {
-    await this.releaseEndpoint(record.endpointId);
     await this.acquireEndpoint(record);
   }
 
@@ -99,6 +112,7 @@ export class OutboundPoolManager {
    * 立即向全部在途建连发送中止信号（不等待清理完成），供停机阶段打破调度等待避免死锁。
    */
   abortAll(): void {
+    this.stopped = true;
     for (const runner of this.runners.values()) {
       runner.stopped = true;
       runner.abortController.abort('shutdown');
@@ -110,6 +124,11 @@ export class OutboundPoolManager {
   }
 
   async releaseEndpoint(endpointId: string): Promise<void> {
+    this.bumpEndpointOpGen(endpointId);
+    await this.releaseEndpointInternal(endpointId);
+  }
+
+  private async releaseEndpointInternal(endpointId: string): Promise<void> {
     const inFlightRelease = this.releasing.get(endpointId);
     if (inFlightRelease) {
       await inFlightRelease;
@@ -134,7 +153,7 @@ export class OutboundPoolManager {
     }
 
     const releasePromise = (async () => {
-      // 必须等待在途 driver.connect() 收尾并关闭其产出的连接，再允许上层释放 Redis 租约，消除双连窗口。
+      // 必须等待在途 driver.connect() 与断连回调中的 staleConn.close() 收尾，再允许释放 Redis 租约。
       if (runner.connectPromise) {
         await runner.connectPromise.catch(() => {});
       }
@@ -142,6 +161,9 @@ export class OutboundPoolManager {
         const conn = runner.connection;
         runner.connection = null;
         await conn.close().catch(() => {});
+      }
+      if (runner.closingPromises.size > 0) {
+        await Promise.allSettled([...runner.closingPromises]);
       }
       this.updateMetrics();
     })();
@@ -160,6 +182,12 @@ export class OutboundPoolManager {
     this.abortAll();
     const ids = new Set<string>([...this.runners.keys(), ...this.releasing.keys()]);
     await Promise.all([...ids].map((id) => this.releaseEndpoint(id)));
+  }
+
+  private bumpEndpointOpGen(endpointId: string): number {
+    const next = (this.endpointOpGen.get(endpointId) ?? 0) + 1;
+    this.endpointOpGen.set(endpointId, next);
+    return next;
   }
 
   private async connectRunner(runner: EndpointRunner): Promise<void> {
@@ -224,7 +252,11 @@ export class OutboundPoolManager {
             const staleConn = runner.connection;
             runner.connection = null;
             if (staleConn) {
-              void staleConn.close().catch(() => {});
+              const closeTask = staleConn.close().catch(() => {});
+              runner.closingPromises.add(closeTask);
+              void closeTask.finally(() => {
+                runner.closingPromises.delete(closeTask);
+              });
             }
             runner.runtime.state = 'reconnecting';
             if (reason) {

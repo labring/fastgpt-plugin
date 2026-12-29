@@ -225,5 +225,74 @@ describe('RedisClusterState', () => {
     expect(await state.getConnectionRoute('bad-json')).toBeNull();
     store.set('custom:conn:bad-schema', JSON.stringify({ connId: 'bad-schema' }));
     expect(await state.getConnectionRoute('bad-schema')).toBeNull();
+
+    // Valid route with older expiresAt (clock skew) must NOT be deleted by getConnectionRoute
+    const skewedRoute = {
+      connId: 'conn-skew',
+      namespace: 'plugin-debug',
+      nodeId: 'pod-2',
+      podAddr: 'http://100.64.0.2:3010',
+      connectedAt: 100,
+      lastSeenAt: 200,
+      expiresAt: 300
+    };
+    expect(await state.setConnectionRouteIfAbsent(skewedRoute, 15_000)).toBe(true);
+    expect(await state.setConnectionRouteIfAbsent(skewedRoute, 15_000)).toBe(false);
+    expect(await state.getConnectionRoute('conn-skew')).toEqual(skewedRoute);
+    expect(store.has('custom:conn:conn-skew')).toBe(true);
+  });
+
+  it('rolls back channelHandlers on subscribe failure and isolates throwing message handlers', async () => {
+    const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+    let failFirstSubscribe = true;
+    const subscriberMock = {
+      on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(cb);
+        listeners.set(event, list);
+      }),
+      subscribe: vi.fn(async () => {
+        if (failFirstSubscribe) {
+          failFirstSubscribe = false;
+          throw new Error('redis subscribe failed');
+        }
+        return 1;
+      }),
+      unsubscribe: vi.fn(async () => 0),
+      quit: vi.fn(async () => 'OK')
+    };
+
+    const redisMock = {
+      duplicate: vi.fn(() => subscriberMock),
+      publish: vi.fn(async (channel: string, message: string) => {
+        for (const cb of listeners.get('message') ?? []) {
+          cb(channel, message);
+        }
+        return 1;
+      })
+    } as unknown as Redis;
+
+    const errors: Error[] = [];
+    const state = new RedisClusterState(redisMock, {
+      prefix: 'rb:',
+      onError: (err) => errors.push(err)
+    });
+
+    await expect(state.subscribeBroadcast('sync', () => {})).rejects.toThrow(
+      'redis subscribe failed'
+    );
+
+    // Retry must actually re-subscribe (not silently skip because of stale channelHandlers entry)
+    const received: string[] = [];
+    await state.subscribeBroadcast('sync', () => {
+      throw new Error('boom-handler');
+    });
+    await state.subscribeBroadcast('sync', (msg) => received.push(msg));
+    expect(subscriberMock.subscribe).toHaveBeenCalledTimes(2);
+
+    await state.publishBroadcast('sync', 'payload-1');
+    expect(received).toEqual(['payload-1']);
+    expect(errors.map((e) => e.message)).toContain('boom-handler');
+    await state.close();
   });
 });

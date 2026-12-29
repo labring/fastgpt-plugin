@@ -44,6 +44,7 @@ export class RedisClusterState implements ClusterStatePort {
   private readonly prefix: string;
   private subscriber: Redis | null = null;
   private readonly channelHandlers = new Map<string, Set<(message: string) => void>>();
+  private readonly pendingSubscribes = new Map<string, Promise<void>>();
 
   constructor(
     private readonly redis: Redis,
@@ -132,10 +133,24 @@ export class RedisClusterState implements ClusterStatePort {
     });
   }
 
-  async getConnectionRoute(
-    connId: string,
-    now = Date.now()
-  ): Promise<GatewayConnectionRoute | null> {
+  async setConnectionRouteIfAbsent(
+    route: GatewayConnectionRoute,
+    ttlMs: number
+  ): Promise<boolean> {
+    const effectiveTtl = Math.max(1, ttlMs);
+    return this.measure(async () => {
+      const result = await this.redis.set(
+        this.connKey(route.connId),
+        JSON.stringify(route),
+        'PX',
+        effectiveTtl,
+        'NX'
+      );
+      return result === 'OK';
+    });
+  }
+
+  async getConnectionRoute(connId: string): Promise<GatewayConnectionRoute | null> {
     return this.measure(async () => {
       const raw = await this.redis.get(this.connKey(connId));
       if (!raw) {
@@ -150,8 +165,9 @@ export class RedisClusterState implements ClusterStatePort {
         return null;
       }
 
+      // 信任 Redis PX TTL 淘汰过期路由，禁止用本机时钟对比他节点 expiresAt 误删活跃路由。
       const parsed = GatewayConnectionRouteSchema.safeParse(parsedJson);
-      if (!parsed.success || parsed.data.expiresAt <= now) {
+      if (!parsed.success) {
         await this.redis.del(this.connKey(connId)).catch(() => {});
         return null;
       }
@@ -269,9 +285,43 @@ export class RedisClusterState implements ClusterStatePort {
     }
     handlers.add(handler);
 
+    const rollbackHandler = () => {
+      const current = this.channelHandlers.get(fullChannel);
+      if (!current) {
+        return;
+      }
+      current.delete(handler);
+      if (current.size === 0) {
+        this.channelHandlers.delete(fullChannel);
+      }
+    };
+
     if (shouldSubscribe) {
       const sub = this.ensureSubscriber();
-      await sub.subscribe(fullChannel);
+      const subscribePromise = (async () => {
+        await sub.subscribe(fullChannel);
+      })();
+      this.pendingSubscribes.set(fullChannel, subscribePromise);
+      try {
+        await subscribePromise;
+      } catch (error) {
+        rollbackHandler();
+        throw error;
+      } finally {
+        if (this.pendingSubscribes.get(fullChannel) === subscribePromise) {
+          this.pendingSubscribes.delete(fullChannel);
+        }
+      }
+    } else {
+      const pending = this.pendingSubscribes.get(fullChannel);
+      if (pending) {
+        try {
+          await pending;
+        } catch (error) {
+          rollbackHandler();
+          throw error;
+        }
+      }
     }
 
     return async () => {
@@ -291,6 +341,7 @@ export class RedisClusterState implements ClusterStatePort {
 
   async close(): Promise<void> {
     this.channelHandlers.clear();
+    this.pendingSubscribes.clear();
     if (this.subscriber) {
       const sub = this.subscriber;
       this.subscriber = null;
@@ -314,8 +365,12 @@ export class RedisClusterState implements ClusterStatePort {
       if (!handlers) {
         return;
       }
-      for (const handler of handlers) {
-        handler(message);
+      for (const handler of [...handlers]) {
+        try {
+          handler(message);
+        } catch (error) {
+          this.options.onError?.(normalizeError(error));
+        }
       }
     });
     this.subscriber = sub;

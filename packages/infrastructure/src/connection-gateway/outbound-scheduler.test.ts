@@ -248,10 +248,11 @@ describe('Rendezvous Hashing & OutboundShardScheduler', () => {
     releaseUpdateGate();
     await Promise.all([reconcilePromise, renewPromise]);
 
-    // Because renewOwnedLeases serialized behind reconcile, it saw the lost lease AFTER onUpdate finished
-    // and properly released the newly opened connection (zero unleased orphan connection!)
-    expect(scheduler.getOwnedEndpointIds()).toEqual([]);
-    expect(activeCount).toBe(0);
+    // After onUpdate finishes, post-check sees the lost lease and immediately releases the unleased connection
+    await vi.waitFor(() => {
+      expect(scheduler.getOwnedEndpointIds()).toEqual([]);
+      expect(activeCount).toBe(0);
+    });
     await scheduler.stop();
   });
 
@@ -359,15 +360,25 @@ describe('Rendezvous Hashing & OutboundShardScheduler', () => {
     await scheduler.reconcile();
     expect(scheduler.getOwnedEndpointIds()).toEqual(['ep-healthy']);
 
-    // Add a hanging endpoint and trigger reconcile
+    // Add a hanging endpoint and trigger reconcile: reconcile() itself must NOT hang behind ep-hanging!
     await store.upsert('ep-hanging', {
       namespace: 'im-feishu',
       driver: 'mock',
       enabled: true,
       config: {}
     });
-    const reconcilePromise = scheduler.reconcile();
+    await scheduler.reconcile();
     await slowConnectStartedPromise;
+
+    // While ep-hanging is still stuck in onAcquire, another endpoint can be added and acquired immediately
+    await store.upsert('ep-fast', {
+      namespace: 'im-feishu',
+      driver: 'mock',
+      enabled: true,
+      config: {}
+    });
+    await scheduler.reconcile();
+    expect(scheduler.getOwnedEndpointIds()).toContain('ep-fast');
 
     // renewOwnedLeases MUST NOT block behind ep-hanging's slow connect
     const renewSpy = vi.spyOn(clusterState, 'renewLease');
@@ -378,9 +389,53 @@ describe('Rendezvous Hashing & OutboundShardScheduler', () => {
       30_000
     );
 
-    // stop() MUST abort ep-hanging via onRelease without deadlocking and release both Redis leases
-    await Promise.all([scheduler.stop(), reconcilePromise]);
-    expect(await clusterState.getLeaseOwner(makeOutboundLeaseKey('ep-healthy'))).toBeNull();
+    // Deleting ep-hanging while its connect is still stuck MUST immediately cancel and release its lease
+    await store.remove('ep-hanging');
+    await scheduler.reconcile();
+    expect(abortControllers.get('ep-hanging')?.signal.aborted).toBe(true);
     expect(await clusterState.getLeaseOwner(makeOutboundLeaseKey('ep-hanging'))).toBeNull();
+
+    // stop() MUST cleanly release remaining leases without deadlocking
+    await scheduler.stop();
+    expect(await clusterState.getLeaseOwner(makeOutboundLeaseKey('ep-healthy'))).toBeNull();
+    expect(await clusterState.getLeaseOwner(makeOutboundLeaseKey('ep-fast'))).toBeNull();
+  });
+
+  it('unsubscribes and avoids leaking timers if stop() is called while start() is awaiting subscribeBroadcast', async () => {
+    const clusterState = new InMemoryClusterState();
+    const store = new InMemoryOutboundEndpointStore();
+    const unsubSpy = vi.fn(async () => {});
+    let releaseSub!: () => void;
+    const subGate = new Promise<void>((resolve) => {
+      releaseSub = resolve;
+    });
+    vi.spyOn(clusterState, 'subscribeBroadcast').mockImplementation(async () => {
+      await subGate;
+      return unsubSpy;
+    });
+
+    const scheduler = new OutboundShardScheduler({
+      nodeId: 'node-stop-start',
+      clusterState,
+      endpointStore: store,
+      leaseTtlMs: 30_000,
+      reconcileIntervalMs: 60_000,
+      onAcquire: vi.fn(async () => {}),
+      onUpdate: vi.fn(async () => {}),
+      onRelease: vi.fn(async () => {})
+    });
+
+    const startPromise = scheduler.start();
+    const stopPromise = scheduler.stop();
+    releaseSub();
+    await Promise.all([startPromise, stopPromise]);
+
+    expect(unsubSpy).toHaveBeenCalledTimes(1);
+    expect(
+      (scheduler as unknown as { reconcileTimer: unknown; leaseRenewTimer: unknown }).reconcileTimer
+    ).toBeNull();
+    expect(
+      (scheduler as unknown as { reconcileTimer: unknown; leaseRenewTimer: unknown }).leaseRenewTimer
+    ).toBeNull();
   });
 });
