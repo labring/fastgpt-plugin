@@ -110,11 +110,79 @@ describe('Worker runtime shim', () => {
     expect(text).not.toContain('SECRET');
     expect(text).not.toContain('greeting');
     if (stream) {
-      expect(text.trim().split('\n').map((line) => JSON.parse(line))).toEqual([
-        { event: 'chunk', data: { type: 'error', data: 'Tool execution failed' } },
-        { event: 'end' }
-      ]);
+      const frames = text.trim().split('\n').map((line) => JSON.parse(line));
+      expect(frames).toHaveLength(2);
+      expect(frames[0].event).toBe('chunk');
+      expect(frames[0].data.type).toBe('error');
+      expect(typeof frames[0].data.data).toBe('string');
+      expect(frames[0].data.data.length).toBeGreaterThan(0);
+      expect(frames[1]).toEqual({ event: 'end' });
     } else expect(response.status).toBe(500);
+  });
+
+  it('surfaces sanitized tool errors in NDJSON stream and redacts secrets and invoke tokens', async () => {
+    const tool = defineTool({
+      manifest,
+      handler: createToolHandler({
+        inputSchema: z.object({}),
+        outputSchema: z.object({ ok: z.boolean() }),
+        secretSchema: z.object({ apiKey: z.string(), nested: z.object({ password: z.string() }) }),
+        handler: async (_input, ctx) => {
+          throw new Error(
+            `EGRESS_DENIED: upstream auth failed with key=${ctx.secrets?.apiKey} pass=${ctx.secrets?.nested.password} tok=scoped-token`
+          );
+        }
+      })
+    });
+    const runtime = createWorkerRuntime(tool, options);
+    const response = await runtime.fetch(
+      request({}, true, { secrets: { apiKey: 'super-secret-key', nested: { password: 'db-password-999' } } })
+    );
+    expect(response.status).toBe(200);
+    const frames = (await response.text()).trim().split('\n').map((line) => JSON.parse(line));
+    expect(frames).toEqual([
+      {
+        event: 'chunk',
+        data: {
+          type: 'error',
+          data: 'EGRESS_DENIED: upstream auth failed with key=[REDACTED] pass=[REDACTED] tok=[REDACTED]'
+        }
+      },
+      { event: 'end' }
+    ]);
+  });
+
+  it('defers NDJSON response resolution until handler finishes when no stream chunk is emitted', async () => {
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    const tool = defineTool({
+      manifest,
+      handler: createToolHandler({
+        inputSchema: z.object({}),
+        outputSchema: z.object({ done: z.boolean() }),
+        handler: async () => {
+          await gate;
+          return { done: true };
+        }
+      })
+    });
+    const runtime = createWorkerRuntime(tool, options);
+    let resolved = false;
+    const responsePromise = runtime.fetch(request({}, true)).then((res) => {
+      resolved = true;
+      return res;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(resolved).toBe(false);
+    finish();
+    const response = await responsePromise;
+    expect(resolved).toBe(true);
+    expect(response.status).toBe(200);
+    expect((await response.text()).trim().split('\n').map((line) => JSON.parse(line))).toEqual([
+      { event: 'chunk', data: { type: 'response', data: { done: true } } },
+      { event: 'end' }
+    ]);
   });
 
   it('rejects invalid HTTP requests before calling a handler', async () => {
@@ -173,7 +241,36 @@ describe('Worker runtime shim', () => {
     expect(new Headers(hostFetch.mock.calls[0][1]?.headers).get('x-fastgpt-tenant-id')).toBe('system');
   });
 
-  it('cancels pending reverse calls when the output consumer disconnects', async () => {
+  it('cancels pending reverse calls when the output consumer disconnects after streaming starts', async () => {
+    let started!: () => void;
+    const hostStarted = new Promise<void>((resolve) => { started = resolve; });
+    let hostSignal: AbortSignal | null | undefined;
+    const hostFetch: typeof fetch = async (_url, init) => {
+      hostSignal = init?.signal;
+      started();
+      return new Promise((_resolve, reject) => {
+        hostSignal?.addEventListener('abort', () => reject(hostSignal?.reason), { once: true });
+      });
+    };
+    const tool = defineTool({
+      manifest,
+      handler: createToolHandler({
+        inputSchema: z.object({}), outputSchema: z.object({ ok: z.boolean() }),
+        handler: async (_, ctx) => {
+          ctx.streamResponse({ type: 'answer', content: 'starting' });
+          await ctx.invoke.userInfo();
+          return { ok: true };
+        }
+      })
+    });
+    const runtime = createWorkerRuntime(tool, { ...options, fetch: hostFetch });
+    const response = await runtime.fetch(request({}, true));
+    await hostStarted;
+    await response.body!.cancel();
+    expect(hostSignal?.aborted).toBe(true);
+  });
+
+  it('rejects fetch and aborts pending reverse calls when request aborts before any stream chunk', async () => {
     let started!: () => void;
     const hostStarted = new Promise<void>((resolve) => { started = resolve; });
     let hostSignal: AbortSignal | null | undefined;
@@ -194,10 +291,12 @@ describe('Worker runtime shim', () => {
         }
       })
     });
-    const runtime = createWorkerRuntime(tool, { ...options, fetch: hostFetch });
-    const response = await runtime.fetch(request({}, true));
+    const cancellation = new AbortController();
+    const req = new Request(request({}, true), { signal: cancellation.signal });
+    const responsePromise = createWorkerRuntime(tool, { ...options, fetch: hostFetch }).fetch(req);
     await hostStarted;
-    await response.body!.cancel();
+    cancellation.abort(new Error('caller cancelled'));
+    await expect(responsePromise).rejects.toThrow('caller cancelled');
     expect(hostSignal?.aborted).toBe(true);
   });
 
@@ -208,7 +307,11 @@ describe('Worker runtime shim', () => {
       manifest,
       handler: createToolHandler({
         inputSchema: z.object({}), outputSchema: z.object({ ok: z.boolean() }),
-        handler: async () => { await gate; return { ok: true }; }
+        handler: async (_input, ctx) => {
+          ctx.streamResponse({ type: 'answer', content: 'started' });
+          await gate;
+          return { ok: true };
+        }
       })
     });
     const cancellation = new AbortController();

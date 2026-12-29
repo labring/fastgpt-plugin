@@ -200,52 +200,110 @@ export function createWorkerRuntime(
 
       const encoder = new TextEncoder();
       let closed = false;
-      const body = new ReadableStream<Uint8Array>({
-        start(controller) {
-          const onAbort = () => {
-            if (!closed) {
-              closed = true;
-              controller.error(request.signal.reason);
-            }
-          };
-          request.signal.addEventListener('abort', onAbort, { once: true });
-          if (request.signal.aborted) onAbort();
-          const send = (frame: unknown) => {
-            if (!closed && !signal.aborted) {
-              controller.enqueue(encoder.encode(`${JSON.stringify(frame)}\n`));
-            }
-          };
-          void (async () => {
-            try {
-              const result = await run((message) => {
-                send({ event: 'chunk', data: { type: 'stream', data: message } });
-              });
-              send({ event: 'chunk', data: { type: 'response', data: result } });
-            } catch (error) {
-              const message = moderationMode
-                ? getErrText(error, 'Unknown error during moderation')
-                : 'Tool execution failed';
-              // Preserve ToolFactory/ModerationFactory business-error message shapes without leaking tool secrets.
-              send({ event: 'chunk', data: { type: 'error', data: message } });
-            } finally {
-              request.signal.removeEventListener('abort', onAbort);
-              send({ event: 'end' });
-              if (!closed) {
-                closed = true;
-                controller.close();
-              }
-              cancellation.abort();
-            }
-          })();
-        },
-        cancel(reason) {
-          closed = true;
-          cancellation.abort(reason);
+      let responseResolved = false;
+      let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+      const pendingFrames: string[] = [];
+
+      let resolveResponse!: (response: Response) => void;
+      let rejectResponse!: (reason?: unknown) => void;
+      const responsePromise = new Promise<Response>((resolve, reject) => {
+        resolveResponse = resolve;
+        rejectResponse = reject;
+      });
+
+      const onAbort = () => {
+        if (closed) return;
+        closed = true;
+        cancellation.abort(request.signal.reason);
+        if (!responseResolved) {
+          responseResolved = true;
+          rejectResponse(request.signal.reason ?? new Error('Request aborted'));
+          return;
         }
-      });
-      return new Response(body, {
-        headers: { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' }
-      });
+        if (streamController) {
+          streamController.error(request.signal.reason);
+        }
+      };
+
+      const startStreamingResponse = () => {
+        if (responseResolved || closed) return;
+        responseResolved = true;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+            while (pendingFrames.length > 0 && !closed && !signal.aborted) {
+              controller.enqueue(encoder.encode(pendingFrames.shift()!));
+            }
+          },
+          cancel(reason) {
+            closed = true;
+            request.signal.removeEventListener('abort', onAbort);
+            cancellation.abort(reason);
+          }
+        });
+        resolveResponse(
+          new Response(body, {
+            headers: { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' }
+          })
+        );
+      };
+
+      const send = (frame: unknown) => {
+        if (closed || signal.aborted) return;
+        const encoded = `${JSON.stringify(frame)}\n`;
+        if (streamController) {
+          streamController.enqueue(encoder.encode(encoded));
+        } else {
+          pendingFrames.push(encoded);
+        }
+      };
+
+      request.signal.addEventListener('abort', onAbort, { once: true });
+      if (request.signal.aborted) {
+        onAbort();
+        return responsePromise;
+      }
+
+      void (async () => {
+        try {
+          const result = await run((message) => {
+            send({ event: 'chunk', data: { type: 'stream', data: message } });
+            if (!responseResolved) {
+              startStreamingResponse();
+            }
+          });
+          send({ event: 'chunk', data: { type: 'response', data: result } });
+        } catch (error) {
+          const message = moderationMode
+            ? getErrText(error, 'Unknown error during moderation')
+            : formatSafeToolError(
+                error,
+                payload.secrets,
+                request.headers.get('x-fastgpt-invoke-token') ?? ''
+              );
+          // Preserve ToolFactory/ModerationFactory business-error message shapes without leaking tool secrets.
+          send({ event: 'chunk', data: { type: 'error', data: message } });
+        } finally {
+          request.signal.removeEventListener('abort', onAbort);
+          send({ event: 'end' });
+          if (!responseResolved && !closed) {
+            responseResolved = true;
+            closed = true;
+            resolveResponse(
+              new Response(pendingFrames.join(''), {
+                status: 200,
+                headers: { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' }
+              })
+            );
+          } else if (!closed && streamController) {
+            closed = true;
+            streamController.close();
+          }
+          cancellation.abort();
+        }
+      })();
+
+      return responsePromise;
     }
   };
 }
@@ -281,6 +339,41 @@ function stripControlPlaneSystemVar(
   delete copy.invokeToken;
   delete copy.teamId;
   return copy as PluginRuntimeSystemVarType;
+}
+
+function formatSafeToolError(error: unknown, secrets: unknown, invokeToken: string): string {
+  let message = getErrText(error, 'Tool execution failed');
+  const sensitiveValues = new Set<string>();
+  const collectSecrets = (value: unknown) => {
+    if (typeof value === 'string') {
+      if (value.length >= 3) {
+        sensitiveValues.add(value);
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        collectSecrets(item);
+      }
+      return;
+    }
+    if (isRecord(value)) {
+      for (const nested of Object.values(value)) {
+        collectSecrets(nested);
+      }
+    }
+  };
+  collectSecrets(secrets);
+  if (invokeToken.length >= 3) {
+    sensitiveValues.add(invokeToken);
+  }
+  const sorted = [...sensitiveValues].sort((a, b) => b.length - a.length);
+  for (const secret of sorted) {
+    if (message.includes(secret)) {
+      message = message.split(secret).join('[REDACTED]');
+    }
+  }
+  return message.length > 2000 ? `${message.slice(0, 2000)}...` : message;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
