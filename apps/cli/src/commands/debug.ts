@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { bundlePluginIndex } from '@fastgpt-plugin/cli/build';
 import { BaseCommand } from '@fastgpt-plugin/cli/commands/base';
 import {
   type RemoteDebugCommandOptions,
@@ -194,13 +196,23 @@ export class DebugCommand extends BaseCommand {
     }
 
     logger.info('正在编译并在本地 workerd (Coworkerd) 环境中加载插件...');
-    const runner = await startLocalCoworkerdRunner({
-      entry: session.snapshot.indexPath,
-      bundledInput: false,
-      uploadDir: session.uploadDir
-    });
+    const tempOutDir = await fs.mkdtemp(path.join(tmpdir(), 'fastgpt-debug-coworkerd-'));
+    let runner: Awaited<ReturnType<typeof startLocalCoworkerdRunner>> | undefined;
 
     try {
+      const { indexPath: bundledIndexPath } = await bundlePluginIndex({
+        entryDir: session.snapshot.entryDir,
+        outDir: tempOutDir,
+        format: 'esm',
+        minify: false
+      });
+
+      runner = await startLocalCoworkerdRunner({
+        entry: bundledIndexPath,
+        bundledInput: true,
+        uploadDir: session.uploadDir
+      });
+
       for (const warning of runner.warnings) {
         logger.warn(warning);
       }
@@ -247,7 +259,8 @@ export class DebugCommand extends BaseCommand {
         process.exit(1);
       }
     } finally {
-      await runner.close();
+      await runner?.close();
+      await fs.rm(tempOutDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 

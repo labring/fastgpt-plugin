@@ -403,7 +403,7 @@ async function handleGatewayEnvelope({
     }
 
     target.invokeBridge?.bind(traceId, {
-      invokeToken: request.payload.systemVar.invokeToken
+      invokeToken: request.payload.systemVar.invokeToken ?? ''
     });
 
     await runDebugPlugin({

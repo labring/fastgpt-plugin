@@ -71,31 +71,39 @@ type BuildPlan = {
  *   dist/README.md（可选）
  *   dist/assets/**（可选）
  */
-export async function buildPluginPackage(options: PluginBuildOptions): Promise<PluginBuildResult> {
-  const entryDir = path.resolve(options.entry);
-  const outputDir = path.resolve(options.output);
-  const indexPath = path.join(entryDir, 'index.ts');
-  const tempDir = path.join(entryDir, '.build-temp');
+/**
+ * 将插件源码（应用 fastgptPlugin.build.alias 并内联除 SDK 外的依赖）打包为单个 index.js。
+ * 供 `cli build` 与 `cli debug --runtime coworkerd` 共同复用。
+ */
+export async function bundlePluginIndex(options: {
+  entryDir: string;
+  outDir: string;
+  format?: 'esm' | 'cjs';
+  minify?: boolean;
+  /** 可选临时源码复制目录；默认放在系统临时目录，避免污染插件源码目录。 */
+  tempDir?: string;
+}): Promise<{ indexPath: string; copyDurationMs: number; buildDurationMs: number }> {
+  const entryDir = path.resolve(options.entryDir);
+  const outDir = path.resolve(options.outDir);
+  const indexEntryPath = path.join(entryDir, 'index.ts');
 
   await assertPathExists(entryDir, `入口目录不存在: ${entryDir}`);
-  await assertPathExists(indexPath, `找不到 index.ts 文件: ${indexPath}`);
+  await assertPathExists(indexEntryPath, `找不到 index.ts 文件: ${indexEntryPath}`);
 
-  const readmeFiles = await findReadmeFiles(entryDir);
   const buildAlias = await loadPluginBuildAlias(entryDir);
-
-  const tStart = Date.now();
-  let tCopy = 0;
-  let tBuild = 0;
-  let tAssemble = 0;
+  // Keep temp source copy inside entryDir so dependency resolution finds plugin/workspace node_modules.
+  const tempDir = options.tempDir
+    ? path.resolve(options.tempDir)
+    : path.join(entryDir, '.build-temp');
 
   try {
     await resetDir(tempDir);
 
     const tCopyStart = Date.now();
     await copySourceFiles(entryDir, tempDir);
-    tCopy = Date.now() - tCopyStart;
+    const copyDurationMs = Date.now() - tCopyStart;
 
-    await resetDir(outputDir);
+    await resetDir(outDir);
 
     const tempIndexPath = path.join(tempDir, 'index.ts');
     const tBuildStart = Date.now();
@@ -107,53 +115,26 @@ export async function buildPluginPackage(options: PluginBuildOptions): Promise<P
         neverBundle: [SDK_FACTORY_PACKAGE, `${SDK_FACTORY_PACKAGE}/*`]
       },
       entry: { index: tempIndexPath },
-      outDir: outputDir,
-      format: [options.format],
+      outDir,
+      format: [options.format ?? 'esm'],
       clean: true,
-      minify: options.minify,
+      minify: options.minify ?? false,
       nodeProtocol: true,
       platform: 'node',
       target: 'node22',
       dts: false,
       treeshake: true,
-      // noExternal: ['*'],
       outExtensions: () => ({ dts: '.d.ts', js: '.js' }),
       outputOptions: {
         codeSplitting: false
       }
     });
-    tBuild = Date.now() - tBuildStart;
-
-    const tAssembleStart = Date.now();
-    const indexJsPath = path.join(outputDir, 'index.js');
-    const toolExport = await loadPackablePlugin(indexJsPath);
-    const plan = await createBuildPlan(entryDir, toolExport);
-    await fs.writeFile(
-      path.join(outputDir, 'manifest.json'),
-      JSON.stringify(plan.manifest, null, 2),
-      'utf-8'
-    );
-    await copyLogoFiles(outputDir, plan.logoFiles);
-    await copyOptionalStaticFiles(entryDir, outputDir, readmeFiles);
-    tAssemble = Date.now() - tAssembleStart;
-
-    const files = await collectRelativeFiles(outputDir);
-    const tTotal = Date.now() - tStart;
-
-    logger.info(
-      [
-        '构建阶段耗时统计：',
-        `• 源码复制:      ${formatDuration(tCopy)}`,
-        `• tsdown 构建:   ${formatDuration(tBuild)}`,
-        `• 产物组装:      ${formatDuration(tAssemble)}`,
-        `• 总耗时:        ${formatDuration(tTotal)}`
-      ].join('\n')
-    );
+    const buildDurationMs = Date.now() - tBuildStart;
 
     return {
-      entryDir,
-      outputDir,
-      files
+      indexPath: path.join(outDir, 'index.js'),
+      copyDurationMs,
+      buildDurationMs
     };
   } finally {
     try {
@@ -162,6 +143,59 @@ export async function buildPluginPackage(options: PluginBuildOptions): Promise<P
       // noop
     }
   }
+}
+
+export async function buildPluginPackage(options: PluginBuildOptions): Promise<PluginBuildResult> {
+  const entryDir = path.resolve(options.entry);
+  const outputDir = path.resolve(options.output);
+  const indexPath = path.join(entryDir, 'index.ts');
+  const tempDir = path.join(entryDir, '.build-temp');
+
+  await assertPathExists(entryDir, `入口目录不存在: ${entryDir}`);
+  await assertPathExists(indexPath, `找不到 index.ts 文件: ${indexPath}`);
+
+  const readmeFiles = await findReadmeFiles(entryDir);
+
+  const tStart = Date.now();
+  const { indexPath: indexJsPath, copyDurationMs: tCopy, buildDurationMs: tBuild } =
+    await bundlePluginIndex({
+      entryDir,
+      outDir: outputDir,
+      format: options.format,
+      minify: options.minify,
+      tempDir
+    });
+
+  const tAssembleStart = Date.now();
+  const toolExport = await loadPackablePlugin(indexJsPath);
+  const plan = await createBuildPlan(entryDir, toolExport);
+  await fs.writeFile(
+    path.join(outputDir, 'manifest.json'),
+    JSON.stringify(plan.manifest, null, 2),
+    'utf-8'
+  );
+  await copyLogoFiles(outputDir, plan.logoFiles);
+  await copyOptionalStaticFiles(entryDir, outputDir, readmeFiles);
+  const tAssemble = Date.now() - tAssembleStart;
+
+  const files = await collectRelativeFiles(outputDir);
+  const tTotal = Date.now() - tStart;
+
+  logger.info(
+    [
+      '构建阶段耗时统计：',
+      `• 源码复制:      ${formatDuration(tCopy)}`,
+      `• tsdown 构建:   ${formatDuration(tBuild)}`,
+      `• 产物组装:      ${formatDuration(tAssemble)}`,
+      `• 总耗时:        ${formatDuration(tTotal)}`
+    ].join('\n')
+  );
+
+  return {
+    entryDir,
+    outputDir,
+    files
+  };
 }
 
 const PLUGIN_BUILD_GUARD_GLOBAL_KEY = '__FASTGPT_PLUGIN_BUILD_MODE__';
