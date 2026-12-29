@@ -35,7 +35,7 @@ const moderationRoute = makeModerationRoute({
   moderationManager: deps.moderationManager,
   logger: getLogger(mod.moderation)
 });
-const workflowRoute = makeWorkflowRoute(deps);
+const workflowRoute = makeWorkflowRoute();
 
 app.openAPIRegistry.registerComponent('securitySchemes', 'bearerAuth', {
   type: 'http',

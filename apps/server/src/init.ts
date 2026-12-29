@@ -3,10 +3,6 @@ import { serverEnv } from '@infrastructure/env';
 import { getLogger, root } from '@infrastructure/logger';
 import { ensureSdkFactoryRuntimeDependencyAtRoot } from '@infrastructure/plugin/plugin-runtime/drivers/local-pool/sdk-factory-runtime';
 import { initStaticModelAssets } from '@infrastructure/static-data/models/model-static';
-import {
-  initStaticWorkflowAssets,
-  initWorkflowTemplates
-} from '@infrastructure/static-data/workflow/init';
 
 import {
   localFileStorageRepo,
@@ -33,17 +29,10 @@ export const init = async () => {
   });
 
   try {
-    await Promise.all([
-      initStaticModelAssets({
-        redisClient,
-        s3Clients: s3PublicClients
-      }),
-      initStaticWorkflowAssets({
-        redisClient,
-        s3Clients: s3PublicClients
-      }),
-      initWorkflowTemplates()
-    ]);
+    await initStaticModelAssets({
+      redisClient,
+      s3Clients: s3PublicClients
+    });
   } catch (error) {
     logger.error('Init static data failed', { error });
     return Promise.reject(error);

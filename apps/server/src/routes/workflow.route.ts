@@ -1,18 +1,10 @@
 import { WorkflowContract } from '@interface-adapter/contracts/route/workflow.contract';
 
-import type { RemoteFileStoragePort } from '@domain/ports/file-storage/remote-file-storage.port';
 import { createRoute } from '@infrastructure/hono/utils/response';
 import { createOpenAPIHono, R } from '@infrastructure/hono/utils/response';
-import {
-  attachWorkflowAvatarUrls,
-  workflows
-} from '@infrastructure/static-data/workflow/init';
 
-export type WorkflowRouteDeps = {
-  publicRemoteFileStorageRepo: Pick<RemoteFileStoragePort, 'getAccessUrl'>;
-};
-
-export const makeWorkflowRoute = (deps: WorkflowRouteDeps) => {
+/** Keep the list endpoint available to older App versions after retiring built-in templates. */
+export const makeWorkflowRoute = () => {
   const route = createOpenAPIHono();
 
   route.openapi(
@@ -37,14 +29,7 @@ export const makeWorkflowRoute = (deps: WorkflowRouteDeps) => {
         }
       }
     }),
-    async (c) => {
-      const workflowTemplates = await attachWorkflowAvatarUrls(
-        workflows,
-        deps.publicRemoteFileStorageRepo
-      );
-
-      return R.success(c, workflowTemplates);
-    }
+    (c) => R.success(c, [])
   );
 
   return route;
