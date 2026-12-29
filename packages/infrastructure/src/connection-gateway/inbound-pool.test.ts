@@ -781,13 +781,15 @@ describe('InboundPoolManager', () => {
           (m as { reason?: string }).reason === 'stream_buffer_exceeded'
       )
     ).toBe(true);
+    const receivedChunks: unknown[] = [];
     const consumeOverflow = async () => {
-      for await (const _chunk of opened.chunks) {
-        // drain buffered chunks until overflow failure surfaces
+      for await (const chunk of opened.chunks) {
+        receivedChunks.push(chunk);
       }
     };
     await expect(consumeOverflow()).rejects.toMatchObject({
       code: GatewayProtocolErrorCode.slowConsumer
     });
+    expect(receivedChunks).toHaveLength(2);
   });
 });

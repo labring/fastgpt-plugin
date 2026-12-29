@@ -438,4 +438,74 @@ describe('Rendezvous Hashing & OutboundShardScheduler', () => {
       (scheduler as unknown as { reconcileTimer: unknown; leaseRenewTimer: unknown }).leaseRenewTimer
     ).toBeNull();
   });
+
+  it('does not call onRelease when a stale onAcquire resolves after the endpoint was re-acquired under a new lease', async () => {
+    const clusterState = new InMemoryClusterState();
+    const store = new InMemoryOutboundEndpointStore();
+    await clusterState.upsertNodeHeartbeat(
+      {
+        nodeId: 'node-reacquire',
+        podAddr: 'http://10.0.0.10:3010',
+        roles: ['outbound'],
+        startedAt: Date.now()
+      },
+      60_000
+    );
+    await store.upsert('ep-reacquire', {
+      namespace: 'im-feishu',
+      driver: 'mock',
+      enabled: true,
+      config: {}
+    });
+
+    let releaseFirstAcquire!: () => void;
+    const firstAcquireGate = new Promise<void>((resolve) => {
+      releaseFirstAcquire = resolve;
+    });
+    let acquireCalls = 0;
+    const onAcquire = vi.fn(async () => {
+      acquireCalls += 1;
+      if (acquireCalls === 1) {
+        await firstAcquireGate;
+      }
+    });
+    const onRelease = vi.fn(async () => {});
+
+    const scheduler = new OutboundShardScheduler({
+      nodeId: 'node-reacquire',
+      clusterState,
+      endpointStore: store,
+      leaseTtlMs: 30_000,
+      reconcileIntervalMs: 60_000,
+      onAcquire,
+      onUpdate: vi.fn(async () => {}),
+      onRelease
+    });
+
+    // 1. Start first reconcile; first onAcquire blocks on firstAcquireGate
+    await scheduler.reconcile();
+    expect(onAcquire).toHaveBeenCalledTimes(1);
+    expect(scheduler.getOwnedEndpointIds()).toEqual(['ep-reacquire']);
+
+    // 2. Simulate lease hijacked externally -> reconcile releases old lease state
+    await clusterState.releaseLease(makeOutboundLeaseKey('ep-reacquire'), 'node-reacquire');
+    await clusterState.acquireLease(makeOutboundLeaseKey('ep-reacquire'), 'node-other', 30_000);
+    await scheduler.reconcile();
+    expect(onRelease).toHaveBeenCalledTimes(1);
+    expect(scheduler.getOwnedEndpointIds()).toEqual([]);
+
+    // 3. Lease becomes available again -> re-acquire under a brand-new LeasedEndpointState
+    await clusterState.releaseLease(makeOutboundLeaseKey('ep-reacquire'), 'node-other');
+    await scheduler.reconcile();
+    expect(onAcquire).toHaveBeenCalledTimes(2);
+    expect(scheduler.getOwnedEndpointIds()).toEqual(['ep-reacquire']);
+
+    // 4. Stale first onAcquire finishes now -> must NOT invoke onRelease again or evict new lease
+    releaseFirstAcquire();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(onRelease).toHaveBeenCalledTimes(1);
+    expect(scheduler.getOwnedEndpointIds()).toEqual(['ep-reacquire']);
+
+    await scheduler.stop();
+  });
 });

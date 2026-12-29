@@ -245,15 +245,10 @@ export class OutboundShardScheduler {
             return;
           }
 
-          // 若 onUpdate 期间并发触发了丢租约或停机，立即补调 onRelease 清理可能已新建的无租约连接。
-          if (
-            this.stopped ||
-            !currentState.active ||
-            this.leasedEndpoints.get(endpointId) !== currentState
-          ) {
-            if (currentState.opGen === opGen || this.stopped || !this.leasedEndpoints.has(endpointId)) {
-              await this.options.onRelease(endpointId).catch(() => {});
-            }
+          // 若 onUpdate 期间并发触发了丢租约或停机，立即补调 onRelease 清理可能已新建的无租约连接；
+          // 若端点已由新一轮租约重新持有则不误释放新连接。
+          if (this.stopped || !this.leasedEndpoints.has(endpointId)) {
+            await this.options.onRelease(endpointId).catch(() => {});
           }
         });
       }
@@ -298,14 +293,8 @@ export class OutboundShardScheduler {
         return;
       }
 
-      if (
-        this.stopped ||
-        !nextState.active ||
-        this.leasedEndpoints.get(endpointId) !== nextState
-      ) {
-        if (nextState.opGen === 1 || this.stopped || !this.leasedEndpoints.has(endpointId)) {
-          await this.options.onRelease(endpointId).catch(() => {});
-        }
+      if (this.stopped || !this.leasedEndpoints.has(endpointId)) {
+        await this.options.onRelease(endpointId).catch(() => {});
       }
     });
   }

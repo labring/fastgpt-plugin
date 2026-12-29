@@ -382,7 +382,9 @@ describe('WebSocketConnectionGatewayTransport (ws)', () => {
       GatewayWsCloseCode.slowConsumer,
       'inbound queue limit exceeded'
     );
-    expect(errors.some((e) => e.message.includes('Inbound message queue limit exceeded'))).toBe(true);
+    expect(
+      errors.some((e) => e.message.includes('Inbound message queue limit exceeded (messages=3,'))
+    ).toBe(true);
 
     // Releasing msg-1 after close must NOT drain dropped queued messages
     releaseFirst();

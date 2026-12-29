@@ -185,9 +185,10 @@ class WsGatewayConnection implements GatewayTransportConnection {
         return;
       }
       const buffer = rawDataToBuffer(data);
+      const nextMessages = this.pendingMessages.length + 1;
       const nextBytes = this.pendingMessageBytes + buffer.byteLength;
       if (
-        this.pendingMessages.length >= this.options.maxInboundQueueMessages ||
+        nextMessages > this.options.maxInboundQueueMessages ||
         nextBytes > this.options.maxInboundQueueBytes
       ) {
         this.pendingMessages.length = 0;
@@ -196,7 +197,7 @@ class WsGatewayConnection implements GatewayTransportConnection {
           new GatewayError(
             GatewayProtocolErrorCode.slowConsumer,
             429,
-            `Inbound message queue limit exceeded (messages=${this.pendingMessages.length}, bytes=${nextBytes})`
+            `Inbound message queue limit exceeded (messages=${nextMessages}, bytes=${nextBytes})`
           )
         );
         this.forceTerminate(GatewayWsCloseCode.slowConsumer, 'inbound queue limit exceeded');
