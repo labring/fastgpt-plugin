@@ -9,12 +9,52 @@ import {
   PluginUniqueIdSchema,
   type PluginUniqueIdType
 } from '@domain/value-objects/plugin.vo';
-import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
+import {
+  failureResult,
+  type Result,
+  type ResultFailure,
+  successResult
+} from '@domain/value-objects/result.vo';
 import { logUsecaseNestedError } from '@usecase/log-error';
 import type { UsecaseLogger } from '@usecase/logger.port';
 import { unregisterPluginRuntimeBestEffort } from '@usecase/plugin/plugin-runtime';
 
 import { assertPluginEngineCompatibility } from './plugin-engine-compatibility';
+
+const PLUGIN_NOT_FOUND_MESSAGE = 'Plugin not found';
+
+/**
+ * 判断删除安装关系失败是否由并发删除导致的 "Plugin not found"：
+ * 既兼容直接返回 `Plugin not found` 的失败，也兼容 `PluginRepo.deletePluginInstallation`
+ * 将 `new Error('Plugin not found')` 包装到 `error.cause` 链中的真实失败结构。
+ */
+const isPluginNotFoundFailure = (failure: ResultFailure): boolean => {
+  if (
+    failure.reason.en === PLUGIN_NOT_FOUND_MESSAGE ||
+    failure.message === PLUGIN_NOT_FOUND_MESSAGE
+  ) {
+    return true;
+  }
+
+  const visited = new Set<unknown>();
+  let current: unknown = failure.error;
+  while (current !== undefined && current !== null && !visited.has(current)) {
+    visited.add(current);
+    if (typeof current === 'string') {
+      return current === PLUGIN_NOT_FOUND_MESSAGE;
+    }
+    if (current instanceof Error) {
+      if (current.message === PLUGIN_NOT_FOUND_MESSAGE) {
+        return true;
+      }
+      current = current.cause;
+      continue;
+    }
+    break;
+  }
+
+  return false;
+};
 
 export type ActivePluginsReplacementPlan = {
   replacedPlugins: PluginType[];
@@ -151,9 +191,7 @@ export const removeIncompatibleActivePluginVersions = async (deps: {
     });
 
     if (deleteErr) {
-      const causeMessage =
-        deleteErr.error instanceof Error ? deleteErr.error.message : undefined;
-      if (causeMessage === 'Plugin not found') {
+      if (isPluginNotFoundFailure(deleteErr)) {
         continue;
       }
 

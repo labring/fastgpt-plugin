@@ -14,6 +14,7 @@ import type { UsecaseLogger } from '@usecase/logger.port';
 import { makePluginConfirmUC } from './plugin-confirm.uc';
 import { makePluginInstallUC } from './plugin-install.uc';
 import { makePluginRegisterActiveUC } from './plugin-register-active.uc';
+import { removeIncompatibleActivePluginVersions } from './plugin-replace-active';
 import { makePluginUploadUC } from './plugin-upload.uc';
 
 const createLogger = (): UsecaseLogger => ({
@@ -422,5 +423,84 @@ describe('plugin engine compatibility enforcement in usecases', () => {
     });
     // disabled 为 false（尚有其他 source 引用）时不应注销全局 runtime
     expect(pluginRuntimeManager.unregister).not.toHaveBeenCalled();
+  });
+
+  it('skips wrapped Plugin not found cause errors on concurrent incompatible version removal while failing on other delete errors', async () => {
+    const remainingIncompat = createToolPlugin({
+      pluginId: 'demo-tool',
+      version: '2.1.0',
+      etag: 'high0002',
+      engines: { pluginServer: '>=1.6.0' }
+    });
+    const wrappedNotFoundResult = failureResult(
+      {
+        en: 'Failed to delete plugin installation',
+        'zh-CN': '删除插件安装关系失败'
+      },
+      new Error('Plugin not found')
+    );
+
+    const pluginRepo = {
+      listVersions: vi
+        .fn()
+        .mockResolvedValue(successResult([{ version: '2.0.0' }, { version: '2.1.0' }])),
+      deletePluginInstallation: vi
+        .fn()
+        .mockResolvedValueOnce(wrappedNotFoundResult)
+        .mockResolvedValueOnce(
+          successResult({
+            plugins: [{ plugin: remainingIncompat, disabled: true }]
+          })
+        )
+    } as unknown as PluginRepoPort;
+    const pluginRuntimeManager = {
+      unregister: vi.fn().mockResolvedValue(successResult({}))
+    } as unknown as PluginRuntimeManagerPort;
+
+    const [okResult, okErr] = await removeIncompatibleActivePluginVersions({
+      pluginRepo,
+      pluginRuntimeManager,
+      logger: createLogger(),
+      pluginId: 'demo-tool',
+      source: 'system',
+      incompatibleVersions: ['2.0.0', '2.1.0'],
+      serverVersion: '1.3.2'
+    });
+
+    expect(okErr).toBeNull();
+    expect(okResult).toEqual({ removedVersions: ['2.1.0'] });
+    expect(pluginRepo.deletePluginInstallation).toHaveBeenCalledTimes(2);
+    expect(pluginRuntimeManager.unregister).toHaveBeenCalledTimes(1);
+    expect(pluginRuntimeManager.unregister).toHaveBeenCalledWith({
+      pluginId: 'demo-tool',
+      version: '2.1.0',
+      etag: 'high0002'
+    });
+
+    // 非 Plugin not found 的包装错误不得被静默吞掉
+    const wrappedDbErrorResult = failureResult(
+      {
+        en: 'Failed to delete plugin installation',
+        'zh-CN': '删除插件安装关系失败'
+      },
+      new Error('Mongo write timeout')
+    );
+    const failingRepo = {
+      listVersions: vi.fn().mockResolvedValue(successResult([{ version: '2.0.0' }])),
+      deletePluginInstallation: vi.fn().mockResolvedValueOnce(wrappedDbErrorResult)
+    } as unknown as PluginRepoPort;
+
+    const [failResult, failErr] = await removeIncompatibleActivePluginVersions({
+      pluginRepo: failingRepo,
+      pluginRuntimeManager,
+      logger: createLogger(),
+      pluginId: 'demo-tool',
+      source: 'system',
+      incompatibleVersions: ['2.0.0'],
+      serverVersion: '1.3.2'
+    });
+
+    expect(failResult).toBeNull();
+    expect(failErr?.reason.en).toContain('Failed to remove incompatible plugin version');
   });
 });
