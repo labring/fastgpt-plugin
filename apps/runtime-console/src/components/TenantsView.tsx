@@ -17,6 +17,7 @@ import {
   formatCount,
   formatCpuMs,
   formatTimestamp,
+  normalizeWorkerId,
   shortHash,
   tenantIdOf
 } from '../format';
@@ -471,14 +472,15 @@ export function TenantsView({
                       </thead>
                       <tbody>
                         {filteredWorkers.map((w) => {
+                          const displayWorkerId = normalizeWorkerId(selectedTenantId, w.workerId);
                           const isTombstone = !w.activeVersion && !(w.versions?.length ?? 0);
                           return (
                             <tr
-                              key={w.workerId}
+                              key={displayWorkerId}
                               className="clickable"
-                              onClick={() => setSelectedWorkerId(w.workerId)}
+                              onClick={() => setSelectedWorkerId(displayWorkerId)}
                             >
-                              <td className="mono">{shortHash(w.workerId, 36)}</td>
+                              <td className="mono">{shortHash(displayWorkerId, 36)}</td>
                               <td>
                                 {isTombstone ? (
                                   <span className="badge">tombstone</span>

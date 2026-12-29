@@ -11,8 +11,8 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { ConsoleApiError, consoleApi } from '../api';
-import { formatLogTime, formatTimestamp, shortHash } from '../format';
+import { consoleApi,ConsoleApiError } from '../api';
+import { formatLogTime, formatTimestamp, normalizeWorkerId, shortHash } from '../format';
 import type {
   CoworkerdDeploymentStatus,
   CoworkerdLogLine,
@@ -42,6 +42,7 @@ export function WorkerDrawer({
   onMutated,
   onNotify
 }: WorkerDrawerProps) {
+  const normalizedWorkerId = normalizeWorkerId(tenantId, workerId);
   const [tab, setTab] = useState<DrawerTab>('overview');
   const [worker, setWorker] = useState<CoworkerdWorkerRecord | null>(null);
   const [secrets, setSecrets] = useState<CoworkerdSecretMetadata[]>([]);
@@ -81,8 +82,8 @@ export function WorkerDrawer({
     setError('');
     try {
       const [detail, secretsRes] = await Promise.all([
-        consoleApi.getWorker(tenantId, workerId),
-        consoleApi.listSecrets(tenantId, workerId).catch(() => ({ secrets: [] }))
+        consoleApi.getWorker(tenantId, normalizedWorkerId),
+        consoleApi.listSecrets(tenantId, normalizedWorkerId).catch(() => ({ secrets: [] }))
       ]);
       setWorker(detail);
       setSecrets(secretsRes.secrets ?? []);
@@ -93,7 +94,7 @@ export function WorkerDrawer({
     } finally {
       setLoading(false);
     }
-  }, [tenantId, workerId]);
+  }, [tenantId, normalizedWorkerId]);
 
   useEffect(() => {
     void loadWorkerDetail();
@@ -117,7 +118,7 @@ export function WorkerDrawer({
     setLogsError('');
     try {
       const since = sinceMinutes > 0 ? Date.now() - sinceMinutes * 60_000 : undefined;
-      const res = await consoleApi.getWorkerLogs(tenantId, workerId, {
+      const res = await consoleApi.getWorkerLogs(tenantId, normalizedWorkerId, {
         since,
         limit: logLimit
       });
@@ -128,7 +129,7 @@ export function WorkerDrawer({
     } finally {
       setLogsLoading(false);
     }
-  }, [logLimit, sinceMinutes, stopFollow, tenantId, workerId]);
+  }, [logLimit, sinceMinutes, stopFollow, tenantId, normalizedWorkerId]);
 
   const startFollowLogs = useCallback(async () => {
     stopFollow();
@@ -142,7 +143,7 @@ export function WorkerDrawer({
       const since = sinceMinutes > 0 ? Date.now() - sinceMinutes * 60_000 : undefined;
       await consoleApi.streamWorkerLogs(
         tenantId,
-        workerId,
+        normalizedWorkerId,
         { since, limit: logLimit },
         {
           onNodes: (nodes) => setLogNodes(nodes),
@@ -165,7 +166,7 @@ export function WorkerDrawer({
       }
       setFollowing(false);
     }
-  }, [logLimit, sinceMinutes, stopFollow, tenantId, workerId]);
+  }, [logLimit, sinceMinutes, stopFollow, tenantId, normalizedWorkerId]);
 
   useEffect(() => {
     if (tab === 'logs' && logLines.length === 0 && !following && !logsLoading) {
@@ -232,7 +233,7 @@ export function WorkerDrawer({
         onNotify('err', 'CPU ms 和 Memory MiB 必须为正整数，或留空以继承租户/节点默认值');
         return;
       }
-      const res = await consoleApi.updateWorkerLimits(tenantId, workerId, limits);
+      const res = await consoleApi.updateWorkerLimits(tenantId, normalizedWorkerId, limits);
       onNotify('ok', res.unchanged ? 'Limits 未变化' : '已更新 Worker Limits');
       await checkPropagation(res.change);
       await loadWorkerDetail();
@@ -249,7 +250,7 @@ export function WorkerDrawer({
     setUncertainWarning('');
     setDeployStatus(null);
     try {
-      const res = await consoleApi.activateVersion(tenantId, workerId, versionId);
+      const res = await consoleApi.activateVersion(tenantId, normalizedWorkerId, versionId);
       onNotify('ok', res.unchanged ? `${versionId} 已是当前激活版本` : `已激活版本 ${versionId}`);
       await checkPropagation(res.change);
       await loadWorkerDetail();
@@ -265,7 +266,7 @@ export function WorkerDrawer({
     setBusyVersion(versionId);
     setUncertainWarning('');
     try {
-      await consoleApi.deleteVersion(tenantId, workerId, versionId);
+      await consoleApi.deleteVersion(tenantId, normalizedWorkerId, versionId);
       onNotify('ok', `已删除历史版本 ${versionId}`);
       await loadWorkerDetail();
       onMutated();
@@ -277,12 +278,12 @@ export function WorkerDrawer({
   };
 
   const handleRemoveWorker = async () => {
-    if (removeConfirm.trim() !== workerId) return;
+    if (removeConfirm.trim() !== normalizedWorkerId) return;
     setRemoving(true);
     setUncertainWarning('');
     try {
-      await consoleApi.deleteWorker(tenantId, workerId);
-      onNotify('ok', `已停止并移除 Worker ${workerId}`);
+      await consoleApi.deleteWorker(tenantId, normalizedWorkerId);
+      onNotify('ok', `已停止并移除 Worker ${normalizedWorkerId}`);
       setRemoveConfirm('');
       await loadWorkerDetail();
       onMutated();
@@ -307,7 +308,7 @@ export function WorkerDrawer({
               )}
             </div>
             <div className="mono" style={{ fontSize: 15, fontWeight: 650, wordBreak: 'break-all' }}>
-              {workerId}
+              {normalizedWorkerId}
             </div>
           </div>
 
@@ -520,13 +521,13 @@ export function WorkerDrawer({
                     <input
                       className="input mono"
                       style={{ flex: 1, minWidth: 220 }}
-                      placeholder={`输入 ${workerId} 确认移除`}
+                      placeholder={`输入 ${normalizedWorkerId} 确认移除`}
                       value={removeConfirm}
                       onChange={(e) => setRemoveConfirm(e.target.value)}
                     />
                     <button
                       className="btn danger"
-                      disabled={removing || removeConfirm.trim() !== workerId}
+                      disabled={removing || removeConfirm.trim() !== normalizedWorkerId}
                       onClick={() => void handleRemoveWorker()}
                     >
                       <Trash2 size={13} />

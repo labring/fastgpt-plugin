@@ -231,7 +231,12 @@ function resolveCoworkerdTarget(
         }
 
         if (parts.length >= 4) {
-          const workerId = decodeSegment(parts[3]);
+          const rawWorkerId = decodeSegment(parts[3]);
+          const tenantPrefix = `${tenantId}/`;
+          const workerId =
+            rawWorkerId && rawWorkerId.startsWith(tenantPrefix)
+              ? rawWorkerId.slice(tenantPrefix.length)
+              : rawWorkerId;
           if (!workerId || !isSafeSegment(workerId)) {
             return { errorStatus: 400, code: 'INVALID_REQUEST', reason: 'Invalid workerId' };
           }

@@ -211,4 +211,60 @@ describe('runtime-console BFF handler', () => {
     const unknownRes = await fetch(`${baseUrl}/api/plugin-server/metrics`);
     expect(unknownRes.status).toBe(404);
   });
+
+  it('normalizes same-tenant workerId prefix and rejects cross-tenant or traversal workerIds', async () => {
+    const encoder = new TextEncoder();
+    const mockFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/v1/tenants/system/workers/fg-123')) {
+        return new Response(JSON.stringify({ workerId: 'system/fg-123', valid: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        });
+      }
+      if (url.includes('/v1/tenants/system/workers/fg-123/logs?')) {
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode('data: {"level":"log","message":"ok"}\n\n'));
+            controller.close();
+          }
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' }
+        });
+      }
+      return new Response(JSON.stringify({ code: 'NOT_FOUND', url }), {
+        status: 404,
+        headers: { 'content-type': 'application/json' }
+      });
+    });
+
+    const { server, baseUrl } = await startTestServer(
+      {
+        COWORKERD_API_SERVER_URL: 'http://coworkerd:8940',
+        COWORKERD_ADMIN_CREDENTIAL: 'admin-token'
+      },
+      mockFetch
+    );
+    servers.push(server);
+
+    const detailRes = await fetch(`${baseUrl}/api/coworkerd/tenants/system/workers/system%2Ffg-123`);
+    expect(detailRes.status).toBe(200);
+    expect(await detailRes.json()).toEqual({ workerId: 'system/fg-123', valid: true });
+
+    const logsRes = await fetch(
+      `${baseUrl}/api/coworkerd/tenants/system/workers/system%2Ffg-123/logs?follow=1`
+    );
+    expect(logsRes.status).toBe(200);
+    expect(await logsRes.text()).toContain('"message":"ok"');
+
+    const crossTenantRes = await fetch(`${baseUrl}/api/coworkerd/tenants/system/workers/other%2Ffg-123`);
+    expect(crossTenantRes.status).toBe(400);
+    expect(await crossTenantRes.json()).toMatchObject({ code: 'INVALID_REQUEST', reason: 'Invalid workerId' });
+
+    const traversalRes = await fetch(`${baseUrl}/api/coworkerd/tenants/system/workers/..%2Ffg-123`);
+    expect(traversalRes.status).toBe(400);
+    expect(await traversalRes.json()).toMatchObject({ code: 'INVALID_REQUEST', reason: 'Invalid workerId' });
+  });
 });

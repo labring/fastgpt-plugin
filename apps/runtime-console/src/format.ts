@@ -79,3 +79,8 @@ export function shortHash(value: string | null | undefined, len = 12): string {
 export function tenantIdOf(t: { id?: string; name?: string }): string {
   return t.id ?? t.name ?? '';
 }
+
+export function normalizeWorkerId(tenantId: string, workerId: string): string {
+  const prefix = `${tenantId}/`;
+  return tenantId && workerId.startsWith(prefix) ? workerId.slice(prefix.length) : workerId;
+}
