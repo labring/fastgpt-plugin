@@ -1,0 +1,498 @@
+name: Build Coworkerd OSS Images
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Which image target(s) to build and publish'
+        type: choice
+        options:
+          - both
+          - sidecar
+          - coworkerd-oss
+        default: both
+      coworkerd_image:
+        description: 'Base Coworkerd image for the all-in-one coworkerd-oss target'
+        type: string
+        default: 'ghcr.io/labring/coworkerd:v0.7.2'
+      image_tag:
+        description: 'Optional extra release tag (in addition to commit SHA)'
+        type: string
+        default: ''
+      push_aliyun:
+        description: 'Also sync images to Ali Hub (requires FASTGPT_ALI_IMAGE_* secrets)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-coworkerd-oss-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test coworkerd-oss-proxy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa7426fb7a7 # v5
+        with:
+          go-version: '1.24'
+          cache: false
+
+      - name: Vet and test
+        working-directory: sidecars/coworkerd-oss-proxy
+        run: |
+          go vet ./...
+          go test -race -v ./...
+
+      - name: Check entrypoint syntax
+        run: bash -n sidecars/coworkerd-oss-proxy/docker/coworkerd-oss-entrypoint.sh
+
+  build-sidecar:
+    name: Build ${{ matrix.archs.arch }} sidecar image
+    if: ${{ inputs.target == 'both' || inputs.target == 'sidecar' }}
+    needs: [test]
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        archs:
+          - arch: amd64
+          - arch: arm64
+            runs-on: ubuntu-24.04-arm
+    runs-on: ${{ matrix.archs.runs-on || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:
+          driver-opts: |
+            network=host
+
+      - name: Cache Docker layers
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/.buildx-cache-sidecar
+          key: ${{ runner.os }}-${{ matrix.archs.arch }}-coworkerd-oss-sidecar-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.archs.arch }}-coworkerd-oss-sidecar-
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login to Ali Hub
+        if: ${{ inputs.push_aliyun }}
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: registry.cn-hangzhou.aliyuncs.com
+          username: ${{ secrets.FASTGPT_ALI_IMAGE_USER }}
+          password: ${{ secrets.FASTGPT_ALI_IMAGE_PSW }}
+
+      - name: Build and push sidecar to GHCR (${{ matrix.archs.arch }})
+        id: build-ghcr
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: sidecars/coworkerd-oss-proxy/Dockerfile
+          target: sidecar
+          platforms: linux/${{ matrix.archs.arch }}
+          build-args: |
+            VERSION=${{ inputs.image_tag || github.sha }}
+          outputs: type=image,"name=ghcr.io/${{ github.repository_owner }}/fastgpt-plugin-coworkerd-oss-proxy",push-by-digest=true,push=true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Coworkerd 0.7 Alibaba Cloud OSS protocol-adapting sidecar
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=local,src=/tmp/.buildx-cache-sidecar
+          cache-to: type=local,dest=/tmp/.buildx-cache-sidecar
+
+      - name: Build and push sidecar to Ali Hub (${{ matrix.archs.arch }})
+        id: build-aliyun
+        if: ${{ inputs.push_aliyun }}
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: sidecars/coworkerd-oss-proxy/Dockerfile
+          target: sidecar
+          platforms: linux/${{ matrix.archs.arch }}
+          provenance: false
+          sbom: false
+          build-args: |
+            VERSION=${{ inputs.image_tag || github.sha }}
+          outputs: type=image,"name=${{ secrets.FASTGPT_ALI_IMAGE_PREFIX }}/fastgpt-plugin-coworkerd-oss-proxy",push-by-digest=true,push=true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Coworkerd 0.7 Alibaba Cloud OSS protocol-adapting sidecar
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=local,src=/tmp/.buildx-cache-sidecar
+
+      - name: Export digests
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ runner.temp }}/digests/ghcr" "${{ runner.temp }}/digests/aliyun"
+          ghcr_digest="${{ steps.build-ghcr.outputs.digest }}"
+          [[ "$ghcr_digest" == sha256:* ]] || { echo "::error::Missing GHCR image digest"; exit 1; }
+          touch "${{ runner.temp }}/digests/ghcr/${ghcr_digest#sha256:}"
+          if [[ "${{ inputs.push_aliyun }}" == "true" ]]; then
+            aliyun_digest="${{ steps.build-aliyun.outputs.digest }}"
+            [[ "$aliyun_digest" == sha256:* ]] || { echo "::error::Missing Ali Hub image digest"; exit 1; }
+            touch "${{ runner.temp }}/digests/aliyun/${aliyun_digest#sha256:}"
+          fi
+
+      - name: Upload GHCR digest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coworkerd-oss-sidecar-ghcr-digests-${{ matrix.archs.arch }}
+          path: ${{ runner.temp }}/digests/ghcr/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload Ali Hub digest
+        if: ${{ inputs.push_aliyun }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coworkerd-oss-sidecar-aliyun-digests-${{ matrix.archs.arch }}
+          path: ${{ runner.temp }}/digests/aliyun/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge-sidecar:
+    name: Publish multi-arch sidecar image
+    if: ${{ inputs.target == 'both' || inputs.target == 'sidecar' }}
+    needs: [build-sidecar]
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Download GHCR digests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: /tmp/digests/ghcr
+          pattern: coworkerd-oss-sidecar-ghcr-digests-*
+          merge-multiple: true
+
+      - name: Download Ali Hub digests
+        if: ${{ inputs.push_aliyun }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: /tmp/digests/aliyun
+          pattern: coworkerd-oss-sidecar-aliyun-digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login to Ali Hub
+        if: ${{ inputs.push_aliyun }}
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: registry.cn-hangzhou.aliyuncs.com
+          username: ${{ secrets.FASTGPT_ALI_IMAGE_USER }}
+          password: ${{ secrets.FASTGPT_ALI_IMAGE_PSW }}
+
+      - name: Create manifest lists and verify
+        working-directory: /tmp/digests
+        run: |
+          set -euo pipefail
+          GHCR_IMAGE="ghcr.io/${{ github.repository_owner }}/fastgpt-plugin-coworkerd-oss-proxy"
+          TAGS=("${GHCR_IMAGE}:${{ github.sha }}")
+          if [[ -n "${{ inputs.image_tag }}" ]]; then
+            TAGS+=("${GHCR_IMAGE}:${{ inputs.image_tag }}")
+          fi
+
+          GHCR_SOURCES=()
+          for f in ghcr/*; do
+            [[ -f "$f" ]] || continue
+            GHCR_SOURCES+=("${GHCR_IMAGE}@sha256:$(basename "$f")")
+          done
+          if [[ "${#GHCR_SOURCES[@]}" -ne 2 ]]; then
+            echo "::error::Expected exactly two GHCR digests, got ${#GHCR_SOURCES[@]}"
+            exit 1
+          fi
+
+          verify_manifest() {
+            local tag="$1"
+            local manifest
+            manifest="$(docker buildx imagetools inspect --raw "$tag")"
+            jq -e '
+              ([.manifests[]?.platform | select(.os == "linux" and .architecture == "amd64")] | length == 1) and
+              ([.manifests[]?.platform | select(.os == "linux" and .architecture == "arm64")] | length == 1) and
+              ([.manifests[]?.platform | select(.os == "linux" and (.architecture != "amd64" and .architecture != "arm64"))] | length == 0)
+            ' <<<"$manifest" >/dev/null
+          }
+
+          for tag in "${TAGS[@]}"; do
+            docker buildx imagetools create -t "$tag" "${GHCR_SOURCES[@]}"
+            verify_manifest "$tag"
+          done
+
+          if [[ "${{ inputs.push_aliyun }}" == "true" ]]; then
+            ALI_IMAGE="${{ secrets.FASTGPT_ALI_IMAGE_PREFIX }}/fastgpt-plugin-coworkerd-oss-proxy"
+            ALI_SOURCES=()
+            for f in aliyun/*; do
+              [[ -f "$f" ]] || continue
+              ALI_SOURCES+=("${ALI_IMAGE}@sha256:$(basename "$f")")
+            done
+            if [[ "${#ALI_SOURCES[@]}" -ne 2 ]]; then
+              echo "::error::Expected exactly two Ali Hub digests, got ${#ALI_SOURCES[@]}"
+              exit 1
+            fi
+            docker buildx imagetools create -t "${ALI_IMAGE}:${{ github.sha }}" "${ALI_SOURCES[@]}"
+            verify_manifest "${ALI_IMAGE}:${{ github.sha }}"
+            if [[ -n "${{ inputs.image_tag }}" ]]; then
+              docker buildx imagetools create -t "${ALI_IMAGE}:${{ inputs.image_tag }}" "${ALI_SOURCES[@]}"
+              verify_manifest "${ALI_IMAGE}:${{ inputs.image_tag }}"
+            fi
+          fi
+
+  build-coworkerd-oss:
+    name: Build ${{ matrix.archs.arch }} all-in-one coworkerd-oss image
+    if: ${{ inputs.target == 'both' || inputs.target == 'coworkerd-oss' }}
+    needs: [test]
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        archs:
+          - arch: amd64
+          - arch: arm64
+            runs-on: ubuntu-24.04-arm
+    runs-on: ${{ matrix.archs.runs-on || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        with:
+          driver-opts: |
+            network=host
+
+      - name: Cache Docker layers
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/.buildx-cache-coworkerd-oss
+          key: ${{ runner.os }}-${{ matrix.archs.arch }}-coworkerd-oss-all-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.archs.arch }}-coworkerd-oss-all-
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login to Ali Hub
+        if: ${{ inputs.push_aliyun }}
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: registry.cn-hangzhou.aliyuncs.com
+          username: ${{ secrets.FASTGPT_ALI_IMAGE_USER }}
+          password: ${{ secrets.FASTGPT_ALI_IMAGE_PSW }}
+
+      - name: Build and push coworkerd-oss to GHCR (${{ matrix.archs.arch }})
+        id: build-ghcr
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: sidecars/coworkerd-oss-proxy/Dockerfile
+          target: coworkerd-oss
+          platforms: linux/${{ matrix.archs.arch }}
+          build-args: |
+            COWORKERD_IMAGE=${{ inputs.coworkerd_image }}
+            VERSION=${{ inputs.image_tag || github.sha }}
+          outputs: type=image,"name=ghcr.io/${{ github.repository_owner }}/fastgpt-plugin-coworkerd-oss",push-by-digest=true,push=true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Coworkerd 0.7 with built-in Alibaba Cloud OSS protocol-adapting proxy
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=local,src=/tmp/.buildx-cache-coworkerd-oss
+          cache-to: type=local,dest=/tmp/.buildx-cache-coworkerd-oss
+
+      - name: Build and push coworkerd-oss to Ali Hub (${{ matrix.archs.arch }})
+        id: build-aliyun
+        if: ${{ inputs.push_aliyun }}
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: sidecars/coworkerd-oss-proxy/Dockerfile
+          target: coworkerd-oss
+          platforms: linux/${{ matrix.archs.arch }}
+          provenance: false
+          sbom: false
+          build-args: |
+            COWORKERD_IMAGE=${{ inputs.coworkerd_image }}
+            VERSION=${{ inputs.image_tag || github.sha }}
+          outputs: type=image,"name=${{ secrets.FASTGPT_ALI_IMAGE_PREFIX }}/fastgpt-plugin-coworkerd-oss",push-by-digest=true,push=true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Coworkerd 0.7 with built-in Alibaba Cloud OSS protocol-adapting proxy
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=local,src=/tmp/.buildx-cache-coworkerd-oss
+
+      - name: Export digests
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ runner.temp }}/digests/ghcr" "${{ runner.temp }}/digests/aliyun"
+          ghcr_digest="${{ steps.build-ghcr.outputs.digest }}"
+          [[ "$ghcr_digest" == sha256:* ]] || { echo "::error::Missing GHCR image digest"; exit 1; }
+          touch "${{ runner.temp }}/digests/ghcr/${ghcr_digest#sha256:}"
+          if [[ "${{ inputs.push_aliyun }}" == "true" ]]; then
+            aliyun_digest="${{ steps.build-aliyun.outputs.digest }}"
+            [[ "$aliyun_digest" == sha256:* ]] || { echo "::error::Missing Ali Hub image digest"; exit 1; }
+            touch "${{ runner.temp }}/digests/aliyun/${aliyun_digest#sha256:}"
+          fi
+
+      - name: Upload GHCR digest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coworkerd-oss-all-ghcr-digests-${{ matrix.archs.arch }}
+          path: ${{ runner.temp }}/digests/ghcr/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload Ali Hub digest
+        if: ${{ inputs.push_aliyun }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coworkerd-oss-all-aliyun-digests-${{ matrix.archs.arch }}
+          path: ${{ runner.temp }}/digests/aliyun/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge-coworkerd-oss:
+    name: Publish multi-arch coworkerd-oss image
+    if: ${{ inputs.target == 'both' || inputs.target == 'coworkerd-oss' }}
+    needs: [build-coworkerd-oss]
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Download GHCR digests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: /tmp/digests/ghcr
+          pattern: coworkerd-oss-all-ghcr-digests-*
+          merge-multiple: true
+
+      - name: Download Ali Hub digests
+        if: ${{ inputs.push_aliyun }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: /tmp/digests/aliyun
+          pattern: coworkerd-oss-all-aliyun-digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Login to Ali Hub
+        if: ${{ inputs.push_aliyun }}
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: registry.cn-hangzhou.aliyuncs.com
+          username: ${{ secrets.FASTGPT_ALI_IMAGE_USER }}
+          password: ${{ secrets.FASTGPT_ALI_IMAGE_PSW }}
+
+      - name: Create manifest lists and verify
+        working-directory: /tmp/digests
+        run: |
+          set -euo pipefail
+          GHCR_IMAGE="ghcr.io/${{ github.repository_owner }}/fastgpt-plugin-coworkerd-oss"
+          TAGS=("${GHCR_IMAGE}:${{ github.sha }}")
+          if [[ -n "${{ inputs.image_tag }}" ]]; then
+            TAGS+=("${GHCR_IMAGE}:${{ inputs.image_tag }}")
+          fi
+
+          GHCR_SOURCES=()
+          for f in ghcr/*; do
+            [[ -f "$f" ]] || continue
+            GHCR_SOURCES+=("${GHCR_IMAGE}@sha256:$(basename "$f")")
+          done
+          if [[ "${#GHCR_SOURCES[@]}" -ne 2 ]]; then
+            echo "::error::Expected exactly two GHCR digests, got ${#GHCR_SOURCES[@]}"
+            exit 1
+          fi
+
+          verify_manifest() {
+            local tag="$1"
+            local manifest
+            manifest="$(docker buildx imagetools inspect --raw "$tag")"
+            jq -e '
+              ([.manifests[]?.platform | select(.os == "linux" and .architecture == "amd64")] | length == 1) and
+              ([.manifests[]?.platform | select(.os == "linux" and .architecture == "arm64")] | length == 1) and
+              ([.manifests[]?.platform | select(.os == "linux" and (.architecture != "amd64" and .architecture != "arm64"))] | length == 0)
+            ' <<<"$manifest" >/dev/null
+          }
+
+          for tag in "${TAGS[@]}"; do
+            docker buildx imagetools create -t "$tag" "${GHCR_SOURCES[@]}"
+            verify_manifest "$tag"
+          done
+
+          if [[ "${{ inputs.push_aliyun }}" == "true" ]]; then
+            ALI_IMAGE="${{ secrets.FASTGPT_ALI_IMAGE_PREFIX }}/fastgpt-plugin-coworkerd-oss"
+            ALI_SOURCES=()
+            for f in aliyun/*; do
+              [[ -f "$f" ]] || continue
+              ALI_SOURCES+=("${ALI_IMAGE}@sha256:$(basename "$f")")
+            done
+            if [[ "${#ALI_SOURCES[@]}" -ne 2 ]]; then
+              echo "::error::Expected exactly two Ali Hub digests, got ${#ALI_SOURCES[@]}"
+              exit 1
+            fi
+            docker buildx imagetools create -t "${ALI_IMAGE}:${{ github.sha }}" "${ALI_SOURCES[@]}"
+            verify_manifest "${ALI_IMAGE}:${{ github.sha }}"
+            if [[ -n "${{ inputs.image_tag }}" ]]; then
+              docker buildx imagetools create -t "${ALI_IMAGE}:${{ inputs.image_tag }}" "${ALI_SOURCES[@]}"
+              verify_manifest "${ALI_IMAGE}:${{ inputs.image_tag }}"
+            fi
+          fi

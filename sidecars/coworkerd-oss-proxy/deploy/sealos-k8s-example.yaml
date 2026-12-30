@@ -1,0 +1,253 @@
+# Sealos 杭州集群（K8s v1.28.9 linux/amd64, PSA warn: restricted:v1.25）示例清单
+# 注意：下方 Secret 均为占位符，严禁在仓库中提交真实 AK/SK。
+# 两种形态按需二选一：
+#   - 示例 A：单容器一体化镜像（fastgpt-plugin-coworkerd-oss）
+#   - 示例 B：双容器 Pod（官方 coworkerd + 独立 sidecar fastgpt-plugin-coworkerd-oss-proxy）
+
+---
+# =============================================================================
+# 示例 A：单容器一体化镜像（coworkerd-oss）
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coworkerd-oss-config
+data:
+  config.json: |
+    {
+      "nodeId": "node-1",
+      "stackDirectory": "/var/lib/coworkerd",
+      "listenAddress": "0.0.0.0:8930",
+      "peerListenAddress": "0.0.0.0:8934",
+      "sandbox": {
+        "mode": "auto"
+      },
+      "secrets": {
+        "keyFile": "/var/lib/coworkerd-secrets/secrets-key.json"
+      },
+      "storage": {
+        "endpoint": "http://127.0.0.1:8333",
+        "bucket": "your-coworkerd-bucket",
+        "region": "cn-hangzhou",
+        "credentialsFile": "/var/lib/coworkerd-secrets/server.json"
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coworkerd-oss-node
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: coworkerd-oss-node
+  template:
+    metadata:
+      labels:
+        app: coworkerd-oss-node
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: coworkerd-oss
+          image: ghcr.io/labring/fastgpt-plugin-coworkerd-oss:REPLACE_WITH_TAG
+          args: ["node"]
+          env:
+            - name: COWORKERD_CONFIG
+              value: /etc/coworkerd/config.json
+            - name: OSS_UPSTREAM_ENDPOINT
+              value: https://oss-cn-hangzhou-internal.aliyuncs.com
+            - name: OSS_REGION
+              value: cn-hangzhou
+            - name: OSS_PROXY_LISTEN_ADDR
+              value: 127.0.0.1:8333
+            - name: OSS_CREATE_BUCKET_FALLBACK
+              value: head
+            - name: OSS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: coworkerd-oss-credentials
+                  key: accessKeyId
+            - name: OSS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: coworkerd-oss-credentials
+                  key: secretAccessKey
+          ports:
+            - name: http
+              containerPort: 8930
+            - name: peer
+              containerPort: 8934
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+              ephemeral-storage: 2Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+              ephemeral-storage: 8Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/coworkerd
+              readOnly: true
+            - name: secrets
+              mountPath: /var/lib/coworkerd-secrets
+              readOnly: true
+            - name: stack
+              mountPath: /var/lib/coworkerd
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: coworkerd-oss-config
+        - name: secrets
+          secret:
+            secretName: coworkerd-coworkerd-secrets
+        - name: stack
+          emptyDir:
+            sizeLimit: 6Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+
+---
+# =============================================================================
+# 示例 B：双容器 Pod（官方 coworkerd + 独立 Sidecar coworkerd-oss-proxy）
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coworkerd-with-oss-sidecar
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: coworkerd-with-oss-sidecar
+  template:
+    metadata:
+      labels:
+        app: coworkerd-with-oss-sidecar
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: oss-proxy
+          image: ghcr.io/labring/fastgpt-plugin-coworkerd-oss-proxy:REPLACE_WITH_TAG
+          env:
+            - name: OSS_UPSTREAM_ENDPOINT
+              value: https://oss-cn-hangzhou-internal.aliyuncs.com
+            - name: OSS_REGION
+              value: cn-hangzhou
+            - name: OSS_PROXY_LISTEN_ADDR
+              value: 127.0.0.1:8333
+            - name: OSS_CREATE_BUCKET_FALLBACK
+              value: head
+            - name: OSS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: coworkerd-oss-credentials
+                  key: accessKeyId
+            - name: OSS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: coworkerd-oss-credentials
+                  key: secretAccessKey
+          ports:
+            - name: s3-proxy
+              containerPort: 8333
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8333
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8333
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+              ephemeral-storage: 64Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+              ephemeral-storage: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
+        - name: coworkerd
+          image: ghcr.io/labring/coworkerd:v0.7.2
+          args: ["node"]
+          env:
+            - name: COWORKERD_CONFIG
+              value: /etc/coworkerd/config.json
+          ports:
+            - name: http
+              containerPort: 8930
+            - name: peer
+              containerPort: 8934
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+              ephemeral-storage: 2Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+              ephemeral-storage: 8Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/coworkerd
+              readOnly: true
+            - name: secrets
+              mountPath: /var/lib/coworkerd-secrets
+              readOnly: true
+            - name: stack
+              mountPath: /var/lib/coworkerd
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: coworkerd-oss-config
+        - name: secrets
+          secret:
+            secretName: coworkerd-coworkerd-secrets
+        - name: stack
+          emptyDir:
+            sizeLimit: 6Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
