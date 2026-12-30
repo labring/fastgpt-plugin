@@ -324,7 +324,7 @@ describe('PluginRepo.createPlugin', () => {
       { pluginId: 'plugin-a', version: '1.0.0', etag: 'etag-a' },
       expect.objectContaining({
         $set: expect.objectContaining({ status: PluginStatusEnum.active }),
-        $unset: { expiredAt: 1 }
+        $unset: { expiredAt: 1, uploadExpiresAt: 1 }
       }),
       { session }
     );

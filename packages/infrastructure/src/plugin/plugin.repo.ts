@@ -47,6 +47,7 @@ import type { MongoPluginSchemaType } from '@infrastructure/storage/mongo/models
 
 import { MongoClient } from '../storage/mongo';
 
+import { isGatewayConfigRefresh } from './plugin-runtime/drivers/coworkerd/worker-artifact';
 import {
   deserializePluginDataJsonSchemaFields,
   deserializePluginRecordJsonSchemaFields,
@@ -211,11 +212,19 @@ export class PluginRepo implements PluginRepoPort {
   }
 
   private async reserveWorkerUpload(uniqueId: PluginUniqueIdType, expiresAt: Date): Promise<void> {
-    const reserved = await this.deps.mongoClient.getModel('plugin').findOneAndUpdate(
-      { ...uniqueId, uploadCleanupPending: { $ne: true } },
+    const pluginModel = this.deps.mongoClient.getModel('plugin');
+    const reserved = await pluginModel.findOneAndUpdate(
+      { ...uniqueId, uploadCleanupPending: { $ne: true }, status: { $ne: PluginStatusEnum.active } },
       { $set: { uploadExpiresAt: expiresAt } }, { new: true }
     ).lean();
-    if (!reserved) throw new Error('Plugin upload is being cleaned; retry uploading after cleanup');
+    if (reserved) return;
+    const active = await pluginModel.findOne({
+      ...uniqueId,
+      uploadCleanupPending: { $ne: true },
+      status: PluginStatusEnum.active
+    }).lean();
+    if (active && active.status === PluginStatusEnum.active) return;
+    throw new Error('Plugin upload is being cleaned; retry uploading after cleanup');
   }
 
   private async updateInstallation(
@@ -468,12 +477,19 @@ export class PluginRepo implements PluginRepoPort {
                 updateAt: new Date()
               },
               $unset: {
-                expiredAt: 1
+                expiredAt: 1,
+                uploadExpiresAt: 1
               }
             },
             {
               session
             }
+          );
+        } else if (this.deps.artifactBuilder) {
+          await pluginModel.updateOne(
+            uniqueId,
+            { $unset: { uploadExpiresAt: 1 } },
+            { session }
           );
         }
 
@@ -778,10 +794,14 @@ export class PluginRepo implements PluginRepoPort {
             { session }
           );
         }
-        await this.disableUnreferencedPluginIds([uniqueId], session);
-        if (this.deps.artifactBuilder) await this.deps.mongoClient.getModel('plugin').updateOne(
-          uniqueId, { $set: { uploadExpiresAt: addMinutes(Date.now(), PluginRepo.ExpiresMinutes) } }, { session }
-        );
+        const disabledIds = await this.disableUnreferencedPluginIds([uniqueId], session);
+        if (this.deps.artifactBuilder && !rollbackToDisabled && disabledIds.length > 0) {
+          await this.deps.mongoClient.getModel('plugin').updateOne(
+            uniqueId,
+            { $set: { uploadExpiresAt: addMinutes(Date.now(), PluginRepo.ExpiresMinutes) } },
+            { session }
+          );
+        }
       }, {});
       return successResult({});
     } catch (error) {
@@ -1359,28 +1379,45 @@ export class PluginRepo implements PluginRepoPort {
     const persistArtifact = async (): Promise<Result> => {
       if (!artifact) return successResult({});
       const artifactHash = createHash('sha256').update(artifact).digest('hex');
+      const artifactKey = this.getFileKey(uniqueId, ['worker', 'artifact.json']);
+      const [exists, existsError] = await this.deps.privateRemoteFileStorageRepo.exists(artifactKey);
+      if (existsError) return failureResult(existsError);
+      let gatewayRefresh = false;
+      if (exists) {
+        const [stored, readError] = await this.deps.privateRemoteFileStorageRepo.getBuffer(artifactKey);
+        if (readError) return failureResult(readError);
+        if (stored.equals(artifact)) {
+          const reserved = await this.deps.mongoClient.getModel('plugin').findOneAndUpdate(
+            { ...uniqueId, uploadCleanupPending: { $ne: true }, $or: [
+              { workerArtifactHash: { $exists: false } }, { workerArtifactHash: artifactHash }
+            ] },
+            { $set: { workerArtifactHash: artifactHash } }, { new: true }
+          ).lean();
+          if (!reserved) return failureResult({
+            en: 'Worker artifact changed or cleanup has started; publish a new plugin version',
+            'zh-CN': 'Worker 产物已变化或已开始清理，请发布新的插件版本'
+          });
+          return successResult({});
+        }
+        gatewayRefresh = isGatewayConfigRefresh(stored, artifact);
+        if (!gatewayRefresh) return failureResult({
+          en: 'Worker artifact changed for this plugin identity; publish a new plugin version',
+          'zh-CN': '该插件身份的 Worker 产物已变化，请发布新的插件版本'
+        });
+      }
+      const filter = gatewayRefresh
+        ? { ...uniqueId, uploadCleanupPending: { $ne: true } }
+        : { ...uniqueId, uploadCleanupPending: { $ne: true }, $or: [
+            { workerArtifactHash: { $exists: false } }, { workerArtifactHash: artifactHash }
+          ] };
       const reserved = await this.deps.mongoClient.getModel('plugin').findOneAndUpdate(
-        { ...uniqueId, uploadCleanupPending: { $ne: true }, $or: [
-          { workerArtifactHash: { $exists: false } }, { workerArtifactHash: artifactHash }
-        ] },
+        filter,
         { $set: { workerArtifactHash: artifactHash } }, { new: true }
       ).lean();
       if (!reserved) return failureResult({
         en: 'Worker artifact changed or cleanup has started; publish a new plugin version',
         'zh-CN': 'Worker 产物已变化或已开始清理，请发布新的插件版本'
       });
-      const artifactKey = this.getFileKey(uniqueId, ['worker', 'artifact.json']);
-      const [exists, existsError] = await this.deps.privateRemoteFileStorageRepo.exists(artifactKey);
-      if (existsError) return failureResult(existsError);
-      if (exists) {
-        const [stored, readError] = await this.deps.privateRemoteFileStorageRepo.getBuffer(artifactKey);
-        if (readError) return failureResult(readError);
-        if (!stored.equals(artifact)) return failureResult({
-          en: 'Worker artifact changed for this plugin identity; publish a new plugin version',
-          'zh-CN': '该插件身份的 Worker 产物已变化，请发布新的插件版本'
-        });
-        return successResult({});
-      }
       const [, error] = await this.deps.privateRemoteFileStorageRepo.save({
         fileKey: artifactKey,
         fileName: 'artifact.json', contentType: 'application/json', file: artifact
@@ -1404,6 +1441,22 @@ export class PluginRepo implements PluginRepoPort {
         .lean();
       if (existingInstallation?.etag === uniqueId.etag && existingInstallation.status !== 'disabled') {
         if (existingInstallation.status === 'active' || existingInstallation.status === undefined) {
+          if (artifact) {
+            const artifactKey = this.getFileKey(uniqueId, ['worker', 'artifact.json']);
+            const [exists, existsError] = await this.deps.privateRemoteFileStorageRepo.exists(artifactKey);
+            if (existsError) return failureResult(existsError);
+            let needsRefresh = !exists;
+            if (exists) {
+              const [stored, readError] = await this.deps.privateRemoteFileStorageRepo.getBuffer(artifactKey);
+              if (readError) return failureResult(readError);
+              needsRefresh = isGatewayConfigRefresh(stored, artifact);
+            }
+            if (needsRefresh) {
+              const [, artifactError] = await persistArtifact();
+              if (artifactError) return failureResult(artifactError);
+              return successResult({ runtimeRegistrationRequired: true });
+            }
+          }
           return successResult({ runtimeRegistrationRequired: false });
         }
         if (!pending) {
@@ -1600,21 +1653,32 @@ export class PluginRepo implements PluginRepoPort {
     );
   }
 
-  async getWorkerArtifact(uniqueId: PluginUniqueIdType): Promise<Result<Buffer>> {
+  async getWorkerArtifact(
+    uniqueId: PluginUniqueIdType,
+    options?: { forceRebuild?: boolean }
+  ): Promise<Result<Buffer>> {
     const artifactKey = this.getFileKey(uniqueId, ['worker', 'artifact.json']);
-    const [file, error] = await this.deps.privateRemoteFileStorageRepo.getFileObject(artifactKey);
-    if (!error) {
-      return file.fileBuffer;
-    }
+    if (!options?.forceRebuild) {
+      const [file, error] = await this.deps.privateRemoteFileStorageRepo.getFileObject(artifactKey);
+      if (!error) {
+        return file.fileBuffer;
+      }
 
-    if (!this.deps.artifactBuilder) {
+      if (!this.deps.artifactBuilder) {
+        return failureResult({
+          en: 'Worker artifact is missing; upload the plugin in Coworkerd mode first',
+          'zh-CN': '缺少 Worker 产物，请先在 Coworkerd 模式下上传插件'
+        }, error);
+      }
+    } else if (!this.deps.artifactBuilder) {
       return failureResult({
-        en: 'Worker artifact is missing; upload the plugin in Coworkerd mode first',
-        'zh-CN': '缺少 Worker 产物，请先在 Coworkerd 模式下上传插件'
-      }, error);
+        en: 'Worker artifact builder is unavailable; upload the plugin in Coworkerd mode first',
+        'zh-CN': 'Worker 产物构建器不可用，请先在 Coworkerd 模式下上传插件'
+      });
     }
 
-    const jitKey = `${uniqueId.pluginId}/${uniqueId.version}/${uniqueId.etag}`;
+    const baseKey = `${uniqueId.pluginId}/${uniqueId.version}/${uniqueId.etag}`;
+    const jitKey = options?.forceRebuild ? `${baseKey}:force` : baseKey;
     const inFlight = this.jitArtifactBuilds.get(jitKey);
     if (inFlight) return inFlight;
 

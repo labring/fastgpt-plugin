@@ -1,4 +1,4 @@
-import { createError } from '@domain/value-objects/error.vo';
+import { createError, RegisteredError } from '@domain/value-objects/error.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import { StreamData } from '@domain/value-objects/stream.vo';
 import {
@@ -132,6 +132,9 @@ export class CoworkerdIngressInvoker {
     if (timeoutSignal.aborted) {
       return createError(ErrorCode.pluginInvokeTimeout, { cause: error });
     }
+    if (error instanceof RegisteredError) {
+      return error;
+    }
     if (isClusterTransportFailure(error)) {
       return createError(ErrorCode.pluginRuntimeClusterUnavailable, {
         message: error instanceof Error ? error.message : 'Coworkerd cluster transport error',
@@ -173,12 +176,19 @@ async function pipeNdjsonFrames<R>(
       return false;
     }
     if (frame.event === 'error') {
-      throw new Error(frame.message);
+      throw createError(ErrorCode.pluginInvokeFailed, {
+        message: frame.message || 'Worker execution failed',
+        ...(frame.code ? { data: { code: frame.code } } : {})
+      });
     }
     return frame.event === 'end';
   };
 
   try {
+    if (signal.aborted) {
+      void reader.cancel().catch(() => {});
+      throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+    }
     while (true) {
       const { done, value } = await reader.read();
       buffer += decoder.decode(value, { stream: !done });

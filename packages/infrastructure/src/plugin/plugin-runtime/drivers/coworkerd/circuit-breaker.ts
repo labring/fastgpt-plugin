@@ -44,6 +44,31 @@ export class CircuitBreaker {
     return this.state !== 'open';
   }
 
+  tryAcquire(): { acquired: boolean; release: () => void } {
+    this.evaluateState();
+    if (this.state === 'open') {
+      return { acquired: false, release: () => {} };
+    }
+    if (this.state === 'half_open') {
+      if (this.halfOpenCalls >= this.halfOpenMaxCalls) {
+        return { acquired: false, release: () => {} };
+      }
+      this.halfOpenCalls++;
+      let released = false;
+      return {
+        acquired: true,
+        release: () => {
+          if (released) return;
+          released = true;
+          if (this.state === 'half_open') {
+            this.halfOpenCalls = Math.max(0, this.halfOpenCalls - 1);
+          }
+        }
+      };
+    }
+    return { acquired: true, release: () => {} };
+  }
+
   getStats() {
     this.evaluateState();
     return {
@@ -88,7 +113,8 @@ export class CircuitBreaker {
   }
 
   recordSuccess(): void {
-    if (this.state === 'half_open') {
+    this.evaluateState();
+    if (this.state === 'half_open' || this.state === 'open') {
       this.transitionTo('closed');
     }
     this.consecutiveFailures = 0;

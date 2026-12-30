@@ -1,7 +1,7 @@
 import { AlertTriangle, BarChart3, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-import { ConsoleApiError, consoleApi } from '../api';
+import { consoleApi,ConsoleApiError } from '../api';
 import { formatBytes, formatCount, formatCpuMs, tenantIdOf, toNumber } from '../format';
 import type { CoworkerdTenantRecord, CoworkerdUsageResponse, CoworkerdUsageRow } from '../types';
 

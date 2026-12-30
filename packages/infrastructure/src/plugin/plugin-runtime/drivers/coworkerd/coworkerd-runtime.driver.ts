@@ -497,6 +497,15 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
             }
           }
           if (!workerNotFound || anyVersionDeleted) {
+            // Deleting a worker while versions exist leaves an empty shell in Coworkerd.
+            // Issue a second delete after all versions are removed to reclaim tenant worker quota.
+            const [cleanupResult, cleanupError] = await this.api.deleteWorker(target.tenantId, target.workerId);
+            if (cleanupError && !isCoworkerdNotFoundError(cleanupError)) {
+              return failureResult(cleanupError);
+            }
+            if (cleanupResult?.change !== undefined && cleanupResult.change !== null) {
+              latestChange = cleanupResult.change;
+            }
             const [, propagationError] = await this.waitForPropagation(target.tenantId, latestChange);
             if (propagationError) return failureResult(propagationError);
           }
@@ -616,7 +625,8 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
       );
     }
 
-    if (!this.circuitBreaker.isAvailable()) {
+    const breakerLease = this.circuitBreaker.tryAcquire();
+    if (!breakerLease.acquired) {
       this.metrics.recordInvocationFailed({ ...metricAttributes, failureKind: 'circuit_breaker_open' });
       return failureResult(createError(ErrorCode.pluginRuntimeClusterUnavailable, {
         message: 'Coworkerd cluster circuit breaker is open; failing fast without calling network',
@@ -624,6 +634,7 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
       }));
     }
 
+    let breakerSettled = false;
     try {
       const reverseContext = arg.options?.internalInvoke;
       if (!reverseContext || !arg.options?.invocationId || reverseContext.gatewayUrl.replace(/\/+$/, '') !== this.config.internalInvokeGatewayUrl!.replace(/\/+$/, '')) {
@@ -632,6 +643,7 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
       const tenantIdOverride = isTenantIsolated ? resolveCoworkerdTeamTenantId(teamId!) : undefined;
       const [, registrationError] = await this.registerForTenant(arg.uniqueId, tenantIdOverride);
       if (registrationError) {
+        breakerSettled = true;
         this.metrics.recordInvocationFailed({ ...metricAttributes, failureKind: mapErrorToFailureKind(registrationError) });
         return failureResult(registrationError);
       }
@@ -672,10 +684,12 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
         });
         if (result[1]) {
           this.circuitBreaker.recordFailure(result[1]);
+          breakerSettled = true;
           this.metrics.recordInvocationFailed({ ...metricAttributes, failureKind: mapErrorToFailureKind(result[1]) });
           return result;
         }
         this.circuitBreaker.recordSuccess();
+        breakerSettled = true;
         if (arg.returnStream) {
           const stream = result[0] as StreamData<R>;
           stream.onEnd(() => {
@@ -697,8 +711,13 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
       }
     } catch (error) {
       this.circuitBreaker.recordFailure(error);
+      breakerSettled = true;
       this.metrics.recordInvocationFailed({ ...metricAttributes, failureKind: mapErrorToFailureKind(error) });
       return this.failed(error);
+    } finally {
+      if (!breakerSettled) {
+        breakerLease.release();
+      }
     }
   }
 

@@ -267,4 +267,72 @@ describe('runtime-console BFF handler', () => {
     expect(traversalRes.status).toBe(400);
     expect(await traversalRes.json()).toMatchObject({ code: 'INVALID_REQUEST', reason: 'Invalid workerId' });
   });
+
+  it('blocks cross-site and simple-request CSRF POST mutations when CONSOLE_AUTH_TOKEN is unset', async () => {
+    const mockFetch = vi.fn<typeof fetch>(async () =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    );
+    const { server, baseUrl } = await startTestServer(
+      {
+        COWORKERD_API_SERVER_URL: 'http://coworkerd:8940',
+        COWORKERD_ADMIN_CREDENTIAL: 'admin-token'
+      },
+      mockFetch
+    );
+    servers.push(server);
+
+    const crossSite = await fetch(`${baseUrl}/api/coworkerd/tenants`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'sec-fetch-site': 'cross-site'
+      },
+      body: JSON.stringify({ tenantId: 'evil' })
+    });
+    expect(crossSite.status).toBe(403);
+    expect(await crossSite.json()).toMatchObject({ code: 'CSRF_REJECTED' });
+
+    const badOrigin = await fetch(`${baseUrl}/api/coworkerd/tenants`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'https://evil.example'
+      },
+      body: JSON.stringify({ tenantId: 'evil' })
+    });
+    expect(badOrigin.status).toBe(403);
+    expect(await badOrigin.json()).toMatchObject({ code: 'CSRF_REJECTED' });
+
+    const simplePost = await fetch(`${baseUrl}/api/coworkerd/tenants`, {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: JSON.stringify({ tenantId: 'evil' })
+    });
+    expect(simplePost.status).toBe(403);
+    expect(await simplePost.json()).toMatchObject({ code: 'CSRF_REJECTED' });
+
+    const nonJsonWithHeader = await fetch(`${baseUrl}/api/coworkerd/tenants`, {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain', 'x-console-request': '1' },
+      body: JSON.stringify({ tenantId: 'evil' })
+    });
+    expect(nonJsonWithHeader.status).toBe(415);
+    expect(await nonJsonWithHeader.json()).toMatchObject({ code: 'UNSUPPORTED_MEDIA_TYPE' });
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    const sameOriginOk = await fetch(`${baseUrl}/api/coworkerd/tenants`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: baseUrl,
+        'x-console-request': '1'
+      },
+      body: JSON.stringify({ tenantId: 'team-ok' })
+    });
+    expect(sameOriginOk.status).toBe(200);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
 });

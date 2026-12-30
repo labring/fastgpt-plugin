@@ -183,6 +183,12 @@ describe('env AUTH_TOKEN', () => {
     expect(serverEnv.COWORKERD_API_SERVER_URL).toBeUndefined();
   });
 
+  it.each(['coworker', 'serverless', 'unknown'])('rejects unsupported PLUGIN_RUNTIME_MODE=%s instead of falling back to localPool', async (mode) => {
+    process.env.PLUGIN_RUNTIME_MODE = mode;
+    const { serverEnv } = await import('./index');
+    expect(() => serverEnv.PLUGIN_RUNTIME_MODE).toThrow('PLUGIN_RUNTIME_MODE');
+  });
+
   it('requires the complete Coworkerd runtime configuration when explicitly selected', async () => {
     process.env.PLUGIN_RUNTIME_MODE = 'coworkerd';
     const { serverEnv } = await import('./index');

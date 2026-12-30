@@ -216,5 +216,41 @@ describe('Worker artifact upload lifecycle', () => {
       expect(error?.reason.en).toContain('Worker artifact is missing');
       expect(f.artifactBuilder.build).not.toHaveBeenCalled();
     });
+
+    it('force-rebuilds artifact when gateway URL changed even if stale artifact.json exists', async () => {
+      const f = fixture({ existing: true, artifact: Buffer.from('stale-artifact') });
+      f.objects.set(`${id.pluginId}/${id.version}/${id.etag}/index.js`, Buffer.from('index-code'));
+
+      const [result, error] = await f.repo.getWorkerArtifact(id, { forceRebuild: true });
+      expect(error).toBeNull();
+      expect(result).toEqual(Buffer.from('compiled-artifact'));
+      expect(f.artifactBuilder.build).toHaveBeenCalledTimes(1);
+      expect(f.objects.get(f.key)?.toString()).toBe('compiled-artifact');
+    });
+  });
+
+  it('refreshes artifact and requests runtime registration when re-uploading an active plugin after gateway change', async () => {
+    const { createHash } = await import('node:crypto');
+    const makeArtifact = (gatewayUrl: string, code: string) =>
+      Buffer.from(
+        JSON.stringify({
+          format: 'fastgpt-worker-v1',
+          invokeGatewayUrl: gatewayUrl,
+          code,
+          sha256: createHash('sha256').update(code).digest('hex')
+        })
+      );
+    const oldArtifact = makeArtifact('https://old.invalid/invoke', 'worker-code');
+    const newArtifact = makeArtifact('https://new.invalid/internal/plugin-invoke/v1', 'worker-code');
+    const f = fixture({ existing: true, artifact: oldArtifact });
+    f.installation.findOne.mockReturnValue({
+      lean: async () => ({ _id: 'inst-1', etag: id.etag, status: 'active' })
+    } as never);
+    f.artifactBuilder.build.mockResolvedValue(successResult(newArtifact));
+
+    const [result, err] = await create(f);
+    expect(err).toBeNull();
+    expect(result).toEqual({ runtimeRegistrationRequired: true });
+    expect(f.objects.get(f.key)?.toString()).toBe(newArtifact.toString());
   });
 });

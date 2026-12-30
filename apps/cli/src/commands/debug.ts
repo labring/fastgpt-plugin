@@ -176,7 +176,8 @@ export class DebugCommand extends BaseCommand {
 
       if (result.error) {
         logger.error(result.error);
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
     } finally {
       await Promise.allSettled(
@@ -256,7 +257,8 @@ export class DebugCommand extends BaseCommand {
 
       if (result.error) {
         logger.error(result.error);
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
     } finally {
       await runner?.close();

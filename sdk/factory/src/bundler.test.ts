@@ -214,6 +214,14 @@ export default defineToolSet({
     await expect(
       buildWorkerBundle({ ...await fixture(), activate: false, limits: { cpuMs: 5000, memoryMiB: 256 } })
     ).rejects.toThrow('Worker limits can only be set on an activating upload');
+
+    const withPartialLimits = await buildWorkerBundle({
+      ...baseOptions,
+      limits: { cpuMs: 5000, memoryMiB: undefined }
+    });
+    const partialManifestText = (await unpack(withPartialLimits.bundle)).get('manifest.json')!.toString();
+    expect(partialManifestText).not.toContain('undefined');
+    expect(JSON.parse(partialManifestText).workers[0].limits).toEqual({ cpuMs: 5000 });
   }, 20000);
 
   it('resolves zod via its ESM entry so minimal SDK bundles stay tree-shaken', async () => {

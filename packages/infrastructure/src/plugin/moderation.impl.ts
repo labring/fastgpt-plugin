@@ -206,7 +206,8 @@ export class ModerationManager implements ModerationManagerPort {
     });
 
     if (invokeErr) {
-      const { content: _content, ...redactedInput } = checkInput;
+      const redactedInput: Record<string, unknown> = { ...checkInput };
+      delete redactedInput.content;
       return failureResult(
         toPluginInvokeError(invokeErr.error, {
           input: {

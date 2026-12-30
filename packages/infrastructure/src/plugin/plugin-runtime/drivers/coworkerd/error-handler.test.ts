@@ -77,6 +77,21 @@ describe('Coworkerd error handler', () => {
     expect(isClusterTransportFailure(error, 405)).toBe(false);
   });
 
+  it('maps HTTP 404 EVENT_NOT_SUPPORTED to pluginRuntimeEventNotSupported instead of pluginNotFound', async () => {
+    const response = new Response(JSON.stringify({ code: 'EVENT_NOT_SUPPORTED', reason: 'Unsupported event' }), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' }
+    });
+    const error = await mapCoworkerdHttpError(response);
+    expect(error.code).toBe(ErrorCode.pluginRuntimeEventNotSupported);
+    expect(isClusterTransportFailure(error, 404)).toBe(false);
+  });
+
+  it('does not treat plain Errors containing unreachable or draining as cluster transport failures', () => {
+    expect(isClusterTransportFailure(new Error('downstream target is unreachable'))).toBe(false);
+    expect(isClusterTransportFailure(new Error('upstream queue is draining'))).toBe(false);
+  });
+
   it('maps HTTP 500 EXECUTION_FAILED to pluginInvokeFailed and does not trip circuit breaker', async () => {
     const response = new Response(JSON.stringify({ code: 'EXECUTION_FAILED', reason: 'Plugin handler threw an exception' }), {
       status: 500

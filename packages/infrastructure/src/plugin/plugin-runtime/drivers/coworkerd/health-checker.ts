@@ -1,4 +1,6 @@
+import { createError } from '@domain/value-objects/error.vo';
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
+import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { CircuitBreaker } from './circuit-breaker';
 import type { CoworkerdApiClient } from './coworkerd-api.client';
@@ -83,7 +85,11 @@ export class HealthChecker {
       if (healthy) {
         this.circuitBreaker.recordSuccess();
       } else {
-        this.circuitBreaker.recordFailure(new Error('All nodes in cluster are unreachable or draining'));
+        this.circuitBreaker.recordFailure(
+          createError(ErrorCode.pluginRuntimeClusterUnavailable, {
+            message: 'All nodes in cluster are unreachable or draining'
+          })
+        );
       }
 
       const result: HealthCheckResult = {

@@ -103,4 +103,41 @@ describe('Coworkerd CircuitBreaker', () => {
     await expect(cb.execute(async () => { throw appError; })).rejects.toThrow('Handler threw');
     expect(cb.getState()).toBe('closed');
   });
+
+  it('limits concurrent half_open probes via tryAcquire and allows releasing unused leases', async () => {
+    const cb = new CircuitBreaker({
+      failureThreshold: 1,
+      resetTimeoutMs: 20,
+      halfOpenMaxCalls: 1
+    });
+
+    cb.recordFailure(new TypeError('fetch failed'));
+    expect(cb.getState()).toBe('open');
+    expect(cb.tryAcquire().acquired).toBe(false);
+
+    await new Promise((r) => setTimeout(r, 30));
+    const first = cb.tryAcquire();
+    expect(first.acquired).toBe(true);
+    expect(cb.tryAcquire().acquired).toBe(false);
+
+    first.release();
+    const second = cb.tryAcquire();
+    expect(second.acquired).toBe(true);
+    cb.recordSuccess();
+    expect(cb.getState()).toBe('closed');
+  });
+
+  it('closes directly from open state when recordSuccess is called by a health probe', () => {
+    const cb = new CircuitBreaker({
+      failureThreshold: 1,
+      resetTimeoutMs: 60_000
+    });
+
+    cb.recordFailure(new TypeError('fetch failed'));
+    expect(cb.getState()).toBe('open');
+
+    cb.recordSuccess();
+    expect(cb.getState()).toBe('closed');
+    expect(cb.getStats().consecutiveFailures).toBe(0);
+  });
 });

@@ -17,7 +17,11 @@ import { PluginRepo } from '@infrastructure/plugin/plugin.repo';
 import { CompositePluginRuntimeManager } from '@infrastructure/plugin/plugin-runtime/composite-runtime.manager';
 import { ConnectionGatewayDebugRuntimeManager } from '@infrastructure/plugin/plugin-runtime/drivers/connection-gateway/debug-runtime.driver';
 import { CoworkerdPluginRuntimeDriver, type CoworkerdTenantDeploymentStore } from '@infrastructure/plugin/plugin-runtime/drivers/coworkerd/coworkerd-runtime.driver';
-import { createWorkerArtifactBuilder, readWorkerArtifact } from '@infrastructure/plugin/plugin-runtime/drivers/coworkerd/worker-artifact';
+import {
+  createWorkerArtifactBuilder,
+  readWorkerArtifact,
+  WorkerArtifactGatewayChangedError
+} from '@infrastructure/plugin/plugin-runtime/drivers/coworkerd/worker-artifact';
 import { LocalPoolPluginRuntimeManager } from '@infrastructure/plugin/plugin-runtime/drivers/local-pool/local-pool-runtime.driver';
 import { resolveSdkFactoryPackageRoot } from '@infrastructure/plugin/plugin-runtime/drivers/local-pool/sdk-factory-runtime';
 import { PluginRuntimeConfigRepo } from '@infrastructure/plugin/plugin-runtime/plugin-runtime-config.repo';
@@ -85,7 +89,7 @@ export const urlFileFetcher = new URLFileFetcher();
 export const redisClient = RedisClient.getInstance();
 
 const localPoolPluginRuntimeManager =
-  serverEnv.PLUGIN_RUNTIME_MODE !== 'coworkerd'
+  serverEnv.PLUGIN_RUNTIME_MODE === 'localPool'
     ? LocalPoolPluginRuntimeManager.getInstance({ pluginRepo, mongoClient, redisClient })
     : undefined;
 const connectionGatewayDebugRuntimeManager = new ConnectionGatewayDebugRuntimeManager({
@@ -180,12 +184,22 @@ const coworkerdRuntimeManager = serverEnv.PLUGIN_RUNTIME_MODE === 'coworkerd'
       }),
       compatibilityDate: serverEnv.COWORKERD_COMPATIBILITY_DATE,
       resolveWorkerCode: async (uniqueId) => {
+        const gatewayUrl = serverEnv.INTERNAL_PLUGIN_INVOKE_GATEWAY_URL!;
         const [bytes, error] = await mongoPluginRepo.getWorkerArtifact(uniqueId);
         if (error) return failureResult(error);
         try {
-          return successResult(readWorkerArtifact(bytes, serverEnv.INTERNAL_PLUGIN_INVOKE_GATEWAY_URL!).code);
-        } catch (error) {
-          return failureResult({ en: 'Invalid Worker artifact; upload the plugin again', 'zh-CN': 'Worker 产物无效，请重新上传插件' }, error);
+          return successResult(readWorkerArtifact(bytes, gatewayUrl).code);
+        } catch (readErr) {
+          if (readErr instanceof WorkerArtifactGatewayChangedError) {
+            const [rebuiltBytes, rebuildError] = await mongoPluginRepo.getWorkerArtifact(uniqueId, { forceRebuild: true });
+            if (rebuildError) return failureResult(rebuildError);
+            try {
+              return successResult(readWorkerArtifact(rebuiltBytes, gatewayUrl).code);
+            } catch (rebuiltReadErr) {
+              return failureResult({ en: 'Invalid Worker artifact; upload the plugin again', 'zh-CN': 'Worker 产物无效，请重新上传插件' }, rebuiltReadErr);
+            }
+          }
+          return failureResult({ en: 'Invalid Worker artifact; upload the plugin again', 'zh-CN': 'Worker 产物无效，请重新上传插件' }, readErr);
         }
       },
       package: async (options) => (await loadWorkerBundler()).packageWorkerBundle(options),
@@ -193,10 +207,16 @@ const coworkerdRuntimeManager = serverEnv.PLUGIN_RUNTIME_MODE === 'coworkerd'
     })
   : undefined;
 
+const runtimeMode = (() => {
+  if (serverEnv.PLUGIN_RUNTIME_MODE === 'coworkerd') return 'coworkerd' as const;
+  if (serverEnv.PLUGIN_RUNTIME_MODE === 'localPool') return 'primary' as const;
+  throw new Error(`Unsupported PLUGIN_RUNTIME_MODE: ${String(serverEnv.PLUGIN_RUNTIME_MODE)}`);
+})();
+
 export const pluginRuntimeManager = new CompositePluginRuntimeManager({
   primary: localPoolPluginRuntimeManager,
   coworkerd: coworkerdRuntimeManager,
-  mode: serverEnv.PLUGIN_RUNTIME_MODE === 'coworkerd' ? 'coworkerd' : 'primary',
+  mode: runtimeMode,
   debug: connectionGatewayDebugRuntimeManager
 });
 

@@ -362,10 +362,12 @@ describe('CoworkerdPluginRuntimeDriver', () => {
   it('unregisters a stable address after a host restart, preserving other versions and tenant data', async () => {
     const f = fixture();
     await f.driver.unregister(id);
-    expect(f.calls.filter((c) => c.method === 'DELETE')).toHaveLength(2);
-    expect(f.calls.find((c) => c.method === 'DELETE')?.path).toMatch(/\/workers\/fg-/);
-    expect(f.calls.find((c) => c.method === 'DELETE' && c.path.includes('/versions/'))?.path).toMatch(/\/versions\/v-/);
-    expect(f.calls.at(-1)).toMatchObject({ method: 'GET', path: '/v1/tenants/system/deployment', search: `?writer=${WRITER_ID}&sequence=2` });
+    const deleteCalls = f.calls.filter((c) => c.method === 'DELETE');
+    expect(deleteCalls).toHaveLength(3);
+    expect(deleteCalls[0]?.path).toMatch(/\/workers\/fg-[^/]+$/);
+    expect(deleteCalls[1]?.path).toMatch(/\/versions\/v-/);
+    expect(deleteCalls[2]?.path).toMatch(/\/workers\/fg-[^/]+$/);
+    expect(f.calls.at(-1)).toMatchObject({ method: 'GET', path: '/v1/tenants/system/deployment', search: `?writer=${WRITER_ID}&sequence=3` });
     expect(f.build).not.toHaveBeenCalled();
 
     // When both worker and version are already 404 (WORKER_NOT_FOUND / VERSION_NOT_FOUND), unregister succeeds without polling /deployment
@@ -715,13 +717,39 @@ describe('CoworkerdPluginRuntimeDriver', () => {
       'v-discovered-1',
       'v-discovered-old'
     ]);
-    expect(restarted.calls.filter((c) => c.method === 'DELETE' && !c.path.includes('/versions/')).map((c) => c.path.split('/')[3])).toEqual(['team-beta']);
+    expect(restarted.calls.filter((c) => c.method === 'DELETE' && !c.path.includes('/versions/')).map((c) => c.path.split('/')[3])).toEqual(['team-beta', 'team-beta']);
 
     // Full delete clears remaining system worker and store
     restarted.calls.length = 0;
     const [, fullErr] = await restarted.driver.unregister(id, { fullyDisabled: true });
     expect(fullErr).toBeNull();
-    expect(restarted.calls.filter((c) => c.method === 'DELETE' && !c.path.includes('/versions/')).map((c) => c.path.split('/')[3])).toEqual(['system']);
+    expect(restarted.calls.filter((c) => c.method === 'DELETE' && !c.path.includes('/versions/')).map((c) => c.path.split('/')[3])).toEqual(['system', 'system']);
     expect(deploymentStore.clear).toHaveBeenCalledWith(id);
+  });
+
+  it('limits concurrent half_open recovery probes in invoke()', async () => {
+    const f = fixture({ circuitBreakerOptions: { failureThreshold: 1, resetTimeoutMs: 20, halfOpenMaxCalls: 1 } });
+    await f.driver.register(id);
+    f.ingressFetch.mockRejectedValueOnce(new TypeError('fetch failed'));
+    const [, firstErr] = await f.invoke();
+    expect(firstErr).not.toBeNull();
+
+    await new Promise((r) => setTimeout(r, 30));
+
+    let resolveProbe!: (res: Response) => void;
+    f.ingressFetch.mockImplementationOnce(
+      () => new Promise<Response>((resolve) => { resolveProbe = resolve; })
+    );
+    const probePromise = f.invoke();
+    // Wait until the first probe enters ingressFetch
+    await new Promise((r) => setTimeout(r, 10));
+
+    const [, blockedErr] = await f.invoke();
+    expect(blockedErr?.code).toBe(ErrorCode.pluginRuntimeClusterUnavailable);
+
+    resolveProbe(Response.json({ ok: true }));
+    const [probeRes, probeErr] = await probePromise;
+    expect(probeErr).toBeNull();
+    expect(probeRes).toEqual({ ok: true });
   });
 });

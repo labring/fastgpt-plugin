@@ -5,9 +5,7 @@ import { z } from 'zod';
 
 import { BoolStringSchema, PositiveIntSchema } from '@domain/value-objects/baisc.vo';
 import {
-  PluginRuntimeModeEnum,
-  PluginRuntimeModeSchema,
-  type PluginRuntimeModeType
+  PluginRuntimeModeEnum
 } from '@domain/value-objects/plugin.vo';
 
 const DEV_AUTH_TOKEN = 'token';
@@ -174,7 +172,9 @@ const ServerEnvShape = {
   DISABLE_SSRF_CHECK: BoolStringSchema.default(false),
 
   // 插件运行配置
-  PLUGIN_RUNTIME_MODE: PluginRuntimeModeSchema.default(PluginRuntimeModeEnum['localPool']),
+  PLUGIN_RUNTIME_MODE: z
+    .enum([PluginRuntimeModeEnum.localPool, PluginRuntimeModeEnum.coworkerd])
+    .default(PluginRuntimeModeEnum.localPool),
   PLUGIN_REGISTER_CONCURRENCY: PositiveIntSchema.default(4),
 
   // 进程池配置（插件级配置可被 MongoDB 中的 pluginConfig 覆盖）
@@ -346,7 +346,7 @@ export type ServerEnv = {
   DEPLOYMENT_ENVIRONMENT?: string;
   ALLOWED_INSTALL_HOSTS?: string;
   DISABLE_SSRF_CHECK: boolean;
-  PLUGIN_RUNTIME_MODE: PluginRuntimeModeType;
+  PLUGIN_RUNTIME_MODE: 'localPool' | 'coworkerd';
   PLUGIN_REGISTER_CONCURRENCY: number;
   POOL_HEALTH_CHECK_INTERVAL: number;
   POOL_MAX_TOTAL_PODS: number;

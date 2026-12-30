@@ -34,6 +34,7 @@ type TenantsViewProps = {
   tenants: CoworkerdTenantRecord[];
   readOnly: boolean;
   initialTenantId?: string;
+  onConsumeInitialTenant?: () => void;
   onRefreshTenants: () => void;
   onNotify: (kind: 'ok' | 'err', text: string) => void;
 };
@@ -44,6 +45,7 @@ export function TenantsView({
   tenants,
   readOnly,
   initialTenantId,
+  onConsumeInitialTenant,
   onRefreshTenants,
   onNotify
 }: TenantsViewProps) {
@@ -91,14 +93,19 @@ export function TenantsView({
   useEffect(() => {
     if (initialTenantId) {
       setSelectedTenantId(initialTenantId);
-    } else if (!selectedTenantId && tenants.length > 0) {
+      onConsumeInitialTenant?.();
+    }
+  }, [initialTenantId, onConsumeInitialTenant]);
+
+  useEffect(() => {
+    if (!selectedTenantId && tenants.length > 0) {
       const preferred =
         tenants.find((t) => tenantIdOf(t) === 'system') ??
         tenants.find((t) => tenantIdOf(t) !== 'default') ??
         tenants[0];
       if (preferred) setSelectedTenantId(tenantIdOf(preferred));
     }
-  }, [initialTenantId, selectedTenantId, tenants]);
+  }, [selectedTenantId, tenants]);
 
   const loadSelectedTenant = useCallback(async () => {
     if (!selectedTenantId) return;

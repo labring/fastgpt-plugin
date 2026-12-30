@@ -552,6 +552,51 @@ export function createConsoleApiHandler(
         return true;
       }
 
+      if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+        const secFetchSite = req.headers['sec-fetch-site'];
+        if (typeof secFetchSite === 'string' && secFetchSite.toLowerCase() === 'cross-site') {
+          sendJson(res, 403, {
+            code: 'CSRF_REJECTED',
+            reason: 'Cross-site mutation requests are not allowed'
+          });
+          return true;
+        }
+
+        const originHeader = req.headers.origin;
+        if (typeof originHeader === 'string' && originHeader.trim().length > 0) {
+          const requestHost = (
+            req.headers['x-forwarded-host']?.toString().split(',')[0]?.trim() ||
+            req.headers.host ||
+            ''
+          ).toLowerCase();
+          let originHost = '';
+          try {
+            originHost = new URL(originHeader).host.toLowerCase();
+          } catch {
+            originHost = '';
+          }
+          if (!originHost || !requestHost || originHost !== requestHost) {
+            sendJson(res, 403, {
+              code: 'CSRF_REJECTED',
+              reason: 'Cross-origin mutation requests are not allowed'
+            });
+            return true;
+          }
+        }
+
+        if (!config.consoleAuthToken && method === 'POST') {
+          const contentTypeHeader = String(req.headers['content-type'] ?? '').toLowerCase();
+          const hasConsoleHeader = req.headers['x-console-request'] === '1';
+          if (!hasConsoleHeader && !contentTypeHeader.includes('application/json')) {
+            sendJson(res, 403, {
+              code: 'CSRF_REJECTED',
+              reason: 'POST mutations require application/json or X-Console-Request header'
+            });
+            return true;
+          }
+        }
+      }
+
       // Convenience multi-page tenant listing
       if (pathname === '/api/coworkerd/tenants' && method === 'GET' && url.searchParams.get('all') === '1') {
         await fetchAllTenants(config, fetchImpl, res);
@@ -595,6 +640,16 @@ export function createConsoleApiHandler(
           }
           sendJson(res, 400, { code: 'INVALID_BODY', reason: 'Failed to read request body' });
           return true;
+        }
+        if (rawBody !== undefined && rawBody.length > 0) {
+          const reqContentType = String(req.headers['content-type'] ?? '').toLowerCase();
+          if (!reqContentType.includes('application/json')) {
+            sendJson(res, 415, {
+              code: 'UNSUPPORTED_MEDIA_TYPE',
+              reason: 'Request body must use Content-Type: application/json'
+            });
+            return true;
+          }
         }
       }
 

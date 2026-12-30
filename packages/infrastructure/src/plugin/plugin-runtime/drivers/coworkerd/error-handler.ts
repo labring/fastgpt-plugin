@@ -134,18 +134,18 @@ export async function mapCoworkerdHttpError(response: Response): Promise<Registe
     });
   }
 
-  // 4. 404 Route / Tenant / Worker / Version Not Found
-  if (status === 404 || isCoworkerdNotFoundCode(normalizedCode)) {
-    return createError(ErrorCode.pluginRuntimePluginNotFound, {
-      message: `Coworkerd worker route not found: ${reason}`,
+  // 4. 405 Method Not Allowed / Event Not Supported (must precede 404 because runtime-shim sends 404 EVENT_NOT_SUPPORTED)
+  if (status === 405 || normalizedCode === 'METHOD_NOT_ALLOWED' || normalizedCode === 'EVENT_NOT_SUPPORTED') {
+    return createError(ErrorCode.pluginRuntimeEventNotSupported, {
+      message: `Coworkerd method not allowed or event not supported: ${reason}`,
       data: { status, code, reason }
     });
   }
 
-  // 5. 405 Method Not Allowed / Event Not Supported
-  if (status === 405 || normalizedCode === 'METHOD_NOT_ALLOWED' || normalizedCode === 'EVENT_NOT_SUPPORTED') {
-    return createError(ErrorCode.pluginRuntimeEventNotSupported, {
-      message: `Coworkerd method not allowed or event not supported: ${reason}`,
+  // 5. 404 Route / Tenant / Worker / Version Not Found
+  if (status === 404 || isCoworkerdNotFoundCode(normalizedCode)) {
+    return createError(ErrorCode.pluginRuntimePluginNotFound, {
+      message: `Coworkerd worker route not found: ${reason}`,
       data: { status, code, reason }
     });
   }
@@ -357,7 +357,7 @@ function isNetworkError(error: unknown): boolean {
     const msg = error.message.toLowerCase();
     const code = (error as { code?: string }).code?.toUpperCase() ?? '';
     if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'ETIMEDOUT' || code === 'ECONNRESET') return true;
-    if (msg.includes('connection refused') || msg.includes('econnrefused') || msg.includes('socket hang up') || msg.includes('network error') || msg.includes('unreachable') || msg.includes('draining')) {
+    if (msg.includes('connection refused') || msg.includes('econnrefused') || msg.includes('socket hang up') || msg.includes('network error')) {
       return true;
     }
   }

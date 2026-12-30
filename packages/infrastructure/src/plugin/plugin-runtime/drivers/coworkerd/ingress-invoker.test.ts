@@ -229,4 +229,55 @@ describe('CoworkerdIngressInvoker', () => {
 
     expect(err?.code).toBe('plugin.runtime.cluster_unavailable');
   });
+
+  it('maps worker stream error frames mentioning unreachable/draining to pluginInvokeFailed instead of clusterUnavailable', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      ndjsonResponse([{ event: 'error', message: 'target host unreachable while draining', code: 'UPSTREAM_ERROR' }])
+    );
+
+    const [stream] = await make(mockFetch).invoke<number, true>({
+      tenantId: 't',
+      workerId: 'w',
+      eventName: 'run',
+      payload: {},
+      returnStream: true
+    });
+
+    let caught: { code?: string; message?: string; data?: Record<string, unknown> } | undefined;
+    try {
+      await collect(stream!);
+    } catch (error) {
+      caught = error as { code?: string; message?: string; data?: Record<string, unknown> };
+    }
+    expect(caught?.code).toBe('plugin.invoke.failed');
+    expect(caught?.message).toContain('unreachable');
+    expect(caught?.data).toEqual({ code: 'UPSTREAM_ERROR' });
+  });
+
+  it('fails immediately without hanging when the caller signal aborts before streaming starts', async () => {
+    const controller = new AbortController();
+    const cancel = vi.fn(async () => {});
+    const body = new ReadableStream<Uint8Array>({
+      pull() {
+        return new Promise(() => {});
+      },
+      cancel
+    });
+    const mockFetch = vi.fn().mockImplementation(async () => {
+      controller.abort(new Error('pre-aborted'));
+      return new Response(body, { status: 200, headers: { 'content-type': 'application/x-ndjson' } });
+    });
+
+    const [stream] = await make(mockFetch).invoke<number, true>({
+      tenantId: 't',
+      workerId: 'w',
+      eventName: 'run',
+      payload: {},
+      returnStream: true,
+      signal: controller.signal
+    });
+
+    await expect(collect(stream!)).rejects.toThrow();
+    expect(cancel).toHaveBeenCalled();
+  });
 });

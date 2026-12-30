@@ -57,6 +57,7 @@ export function saveConsoleToken(token: string): void {
 function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
+    'X-Console-Request': '1',
     ...extra
   };
   const token = getSavedConsoleToken();

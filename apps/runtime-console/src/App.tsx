@@ -12,11 +12,11 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { ConsoleApiError, consoleApi, getSavedConsoleToken, saveConsoleToken } from './api';
 import { NodesView } from './components/NodesView';
 import { OverviewView } from './components/OverviewView';
 import { TenantsView } from './components/TenantsView';
 import { UsageView } from './components/UsageView';
+import { consoleApi, ConsoleApiError, getSavedConsoleToken, saveConsoleToken } from './api';
 import type {
   CoworkerdNodeSummary,
   CoworkerdStatusResponse,
@@ -176,6 +176,10 @@ export function App() {
     }
     setTab(nextTab);
   };
+
+  const handleConsumeInitialTenant = useCallback(() => {
+    setTargetTenantId(undefined);
+  }, []);
 
   if (authNeeded) {
     return (
@@ -373,6 +377,7 @@ export function App() {
               tenants={tenants}
               readOnly={Boolean(info?.readOnly)}
               initialTenantId={targetTenantId}
+              onConsumeInitialTenant={handleConsumeInitialTenant}
               onRefreshTenants={() => info && void refreshCore(info)}
               onNotify={notify}
             />

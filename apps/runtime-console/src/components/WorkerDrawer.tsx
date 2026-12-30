@@ -68,6 +68,7 @@ export function WorkerDrawer({
   const [logLimit, setLogLimit] = useState<number>(200);
   const [levelFilter, setLevelFilter] = useState<string>('all');
   const [logKeyword, setLogKeyword] = useState('');
+  const hasLoadedLogsRef = useRef(false);
   const [logLines, setLogLines] = useState<CoworkerdLogLine[]>([]);
   const [logNodes, setLogNodes] = useState<CoworkerdLogNodeStatus[]>([]);
   const [logsLoading, setLogsLoading] = useState(false);
@@ -169,13 +170,21 @@ export function WorkerDrawer({
   }, [logLimit, sinceMinutes, stopFollow, tenantId, normalizedWorkerId]);
 
   useEffect(() => {
-    if (tab === 'logs' && logLines.length === 0 && !following && !logsLoading) {
+    hasLoadedLogsRef.current = false;
+  }, [tenantId, normalizedWorkerId]);
+
+  useEffect(() => {
+    if (tab === 'logs' && !hasLoadedLogsRef.current && !following) {
+      hasLoadedLogsRef.current = true;
       void fetchSnapshotLogs();
     }
+  }, [tab, following, fetchSnapshotLogs]);
+
+  useEffect(() => {
     if (tab !== 'logs' && following) {
       stopFollow();
     }
-  }, [tab, following, logLines.length, logsLoading, fetchSnapshotLogs, stopFollow]);
+  }, [tab, following, stopFollow]);
 
   useEffect(() => {
     if (autoScroll && terminalRef.current) {

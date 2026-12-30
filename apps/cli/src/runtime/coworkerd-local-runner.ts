@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import { createRequire } from 'node:module';
@@ -155,7 +156,24 @@ export async function startLocalCoworkerdRunner(
   let tempDir: string | undefined;
   let child: ChildProcess | undefined;
 
+  const onProcessExit = () => {
+    try {
+      child?.kill('SIGKILL');
+    } catch {
+      // ignore during process exit
+    }
+    if (tempDir) {
+      try {
+        rmSync(tempDir, { recursive: true, force: true });
+      } catch {
+        // ignore during process exit
+      }
+    }
+  };
+  process.once('exit', onProcessExit);
+
   const cleanup = async () => {
+    process.off('exit', onProcessExit);
     await stopChildProcess(child);
     child = undefined;
     await gateway?.close();
@@ -216,7 +234,7 @@ export async function startLocalCoworkerdRunner(
     const stderrChunks: string[] = [];
     const startTime = performance.now();
     child = spawn(workerdBin, ['serve', configPath], {
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'ignore', 'pipe']
     });
 
     let exitCode: number | null = null;
