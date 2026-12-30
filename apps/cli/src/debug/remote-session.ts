@@ -202,6 +202,7 @@ async function runWatchRemoteDebugSession({
           attachRemoteInvokeBridges(nextTargets, () => currentGatewayOptions.fastgptBaseUrl);
           const previousTargets = activeTargets;
           activeTargets = nextTargets;
+          reporter.updateTargets?.(nextTargets.map((target) => target.snapshot));
           gateway?.updateTargets(nextTargets);
           await Promise.allSettled(
             previousTargets.map((target) => target.runtime.shutdown({ reason: 'hot_reload' }))
@@ -222,8 +223,9 @@ async function runWatchRemoteDebugSession({
   reporter.start();
 
   try {
+    const connectedTargets = activeTargets;
     const connectedGateway = await connectDebugGateway({
-      targets: initialTargets,
+      targets: connectedTargets,
       options: gatewayOptions,
       onLog: (message) => reporter.log(`[gateway] ${message}`),
       onReconnect: (session) => {
@@ -231,6 +233,9 @@ async function runWatchRemoteDebugSession({
       }
     });
     gateway = connectedGateway;
+    if (activeTargets !== connectedTargets) {
+      connectedGateway.updateTargets(activeTargets);
+    }
     reporter.attachClose(({ force }) => {
       closed = true;
       watcher.close();
@@ -291,30 +296,37 @@ async function loadTargets(
   options: RemoteDebugCommandOptions
 ): Promise<DebugGatewayTarget[]> {
   const targets: DebugGatewayTarget[] = [];
-  for (const [index, entryDir] of entries.entries()) {
-    const session = await loadDebugSession({
-      entryDir,
-      uploadDir: resolveUploadDir({
+  try {
+    for (const [index, entryDir] of entries.entries()) {
+      const session = await loadDebugSession({
         entryDir,
-        index,
-        total: entries.length,
-        uploadDir: options.uploadDir
-      })
-    });
-    targets.push({
-      runtime: session.runtime,
-      snapshot: session.snapshot
-    });
-  }
+        uploadDir: resolveUploadDir({
+          entryDir,
+          index,
+          total: entries.length,
+          uploadDir: options.uploadDir
+        })
+      });
+      targets.push({
+        runtime: session.runtime,
+        snapshot: session.snapshot
+      });
+    }
 
-  const duplicatePluginIds = findDuplicateValues(
-    targets.map((target) => target.snapshot.pluginId)
-  );
-  if (duplicatePluginIds.length > 0) {
-    throw new Error(`gateway pluginId 重复: ${duplicatePluginIds.join(', ')}`);
-  }
+    const duplicatePluginIds = findDuplicateValues(
+      targets.map((target) => target.snapshot.pluginId)
+    );
+    if (duplicatePluginIds.length > 0) {
+      throw new Error(`gateway pluginId 重复: ${duplicatePluginIds.join(', ')}`);
+    }
 
-  return targets;
+    return targets;
+  } catch (error) {
+    await Promise.allSettled(
+      targets.map((target) => target.runtime.shutdown({ reason: 'load_failed' }))
+    );
+    throw error;
+  }
 }
 
 function attachRemoteInvokeBridges(
@@ -343,6 +355,16 @@ function watchDebugEntries(entries: string[], onChange: () => void): { close(): 
   };
 }
 
+const IGNORED_WATCH_SEGMENTS = new Set(['.fastgpt-plugin-debug', 'node_modules', '.git']);
+
+function shouldIgnoreWatchFilename(filename: string | Buffer | null): boolean {
+  if (!filename) {
+    return false;
+  }
+  const normalized = String(filename).replaceAll('\\', '/');
+  return normalized.split('/').some((segment) => IGNORED_WATCH_SEGMENTS.has(segment));
+}
+
 function fsWatch(
   dir: string,
   {
@@ -354,7 +376,10 @@ function fsWatch(
   }
 ) {
   let timer: NodeJS.Timeout | undefined;
-  const watcher = fs.watch(dir, { recursive }, () => {
+  const watcher = fs.watch(dir, { recursive }, (_eventType, filename) => {
+    if (shouldIgnoreWatchFilename(filename)) {
+      return;
+    }
     clearTimeout(timer);
     timer = setTimeout(onChange, 150);
   });
@@ -569,6 +594,7 @@ type RemoteDebugReporter = {
   start(): void;
   log(message: string): void;
   ready(source: string): void;
+  updateTargets?(targets: DebugPluginSnapshot[]): void;
   attachClose(close: RemoteDebugCloseHandler): void;
   attachConfigureConnectionKey(handler: RemoteDebugConfigureConnectionKeyHandler): void;
   end(): Promise<void> | void;
@@ -654,6 +680,10 @@ class PlainRemoteDebugReporter implements RemoteDebugReporter {
     );
   }
 
+  updateTargets(targets: DebugPluginSnapshot[]): void {
+    this.summary.targets = targets;
+  }
+
   attachClose(close: RemoteDebugCloseHandler): void {
     this.closeSession = close;
   }
@@ -729,6 +759,11 @@ class TuiRemoteDebugReporter implements RemoteDebugReporter {
     this.status = 'connected';
     this.source = source;
     this.log(`远程调试已就绪，挂载 ${this.summary.targets.length} 个插件。`);
+  }
+
+  updateTargets(targets: DebugPluginSnapshot[]): void {
+    this.summary.targets = targets;
+    this.rerender();
   }
 
   attachClose(close: RemoteDebugCloseHandler): void {

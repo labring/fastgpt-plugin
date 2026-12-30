@@ -5,6 +5,7 @@ const originalEnv = process.env;
 const resetEnv = () => {
   process.env = { ...originalEnv };
   delete process.env.AUTH_TOKEN;
+  delete process.env.JWT_SECRET;
   delete process.env.CONNECTION_GATEWAY_BASE_URL;
   delete process.env.CONNECTION_GATEWAY_AUTH_TOKEN;
   delete process.env.NODE_ENV;
@@ -20,6 +21,10 @@ const resetEnv = () => {
   delete process.env.POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD;
   delete process.env.POOL_SERVICE_POD_STARTUP_TIMEOUT;
   delete process.env.PLUGIN_REGISTER_CONCURRENCY;
+  delete process.env.CONNECTION_GATEWAY_ROLES;
+  delete process.env.CONNECTION_GATEWAY_REDIS_PREFIX;
+  delete process.env.CONNECTION_GATEWAY_UPSTREAM_SINKS;
+  delete process.env.CONNECTION_GATEWAY_STATE_DRIVER;
 };
 
 describe('env AUTH_TOKEN', () => {
@@ -139,6 +144,7 @@ describe('env AUTH_TOKEN', () => {
   it('accepts different strong server and gateway auth tokens in production', async () => {
     process.env.NODE_ENV = 'production';
     process.env.AUTH_TOKEN = 's'.repeat(32);
+    process.env.JWT_SECRET = 'j'.repeat(32);
     process.env.CONNECTION_GATEWAY_BASE_URL = 'http://localhost:3010';
     process.env.CONNECTION_GATEWAY_AUTH_TOKEN = 'g'.repeat(32);
 
@@ -146,6 +152,7 @@ describe('env AUTH_TOKEN', () => {
 
     expect(serverEnv.AUTH_TOKEN).toBe('s'.repeat(32));
     expect(serverEnv.CONNECTION_GATEWAY_AUTH_TOKEN).toBe('g'.repeat(32));
+    expect(serverEnv.JWT_SECRET).toBe('j'.repeat(32));
   });
 
   it('keeps metrics disabled by default', async () => {
@@ -176,6 +183,7 @@ describe('env AUTH_TOKEN', () => {
   it('does not require server gateway client token when only gateway env is read', async () => {
     process.env.NODE_ENV = 'production';
     process.env.AUTH_TOKEN = 'g'.repeat(32);
+    process.env.JWT_SECRET = 'j'.repeat(32);
 
     const { gatewayEnv } = await import('./index');
 
@@ -285,5 +293,85 @@ describe('env AUTH_TOKEN', () => {
     const { env } = await import('./index');
 
     expect(env.PLUGIN_REGISTER_CONCURRENCY).toBe(7);
+  });
+
+  it('decouples GatewayEnv from MongoDB and parses roles, redis prefix, and upstream sinks', async () => {
+    process.env.CONNECTION_GATEWAY_ROLES = 'inbound, outbound, inbound';
+    process.env.CONNECTION_GATEWAY_REDIS_PREFIX = 'custom-gw:';
+    process.env.CONNECTION_GATEWAY_STATE_DRIVER = 'memory';
+    process.env.CONNECTION_GATEWAY_UPSTREAM_SINKS = JSON.stringify({
+      'plugin-debug': {
+        type: 'http',
+        url: 'http://plugin-server:3000/api/internal/connection-gateway/events',
+        authToken: 'secret-token'
+      }
+    });
+
+    const { gatewayEnv } = await import('./index');
+
+    expect('MONGODB_URI' in gatewayEnv).toBe(false);
+    expect(gatewayEnv.CONNECTION_GATEWAY_ROLES).toEqual(['inbound', 'outbound']);
+    expect(gatewayEnv.CONNECTION_GATEWAY_REDIS_PREFIX).toBe('custom-gw:');
+    expect(gatewayEnv.CONNECTION_GATEWAY_STATE_DRIVER).toBe('memory');
+    expect(gatewayEnv.CONNECTION_GATEWAY_UPSTREAM_SINKS['plugin-debug']).toEqual({
+      type: 'http',
+      url: 'http://plugin-server:3000/api/internal/connection-gateway/events',
+      authToken: 'secret-token',
+      timeoutMs: 5_000,
+      maxRetries: 2
+    });
+  });
+
+  it('rejects unknown CONNECTION_GATEWAY_ROLES values', async () => {
+    process.env.CONNECTION_GATEWAY_ROLES = 'inbound,invalid-role';
+
+    const { gatewayEnv } = await import('./index');
+
+    expect(() => gatewayEnv.CONNECTION_GATEWAY_ROLES).toThrow('CONNECTION_GATEWAY_ROLES');
+  });
+
+  it('rejects missing, blank, default, or short JWT_SECRET in production for gateway and remote-debug server', async () => {
+    // 1. Gateway omits JWT_SECRET in production
+    process.env.NODE_ENV = 'production';
+    process.env.AUTH_TOKEN = 'g'.repeat(32);
+    let mod = await import('./index');
+    expect(() => mod.gatewayEnv.JWT_SECRET).toThrow('JWT_SECRET');
+
+    // 2. Gateway sets blank JWT_SECRET in production
+    vi.resetModules();
+    resetEnv();
+    process.env.NODE_ENV = 'production';
+    process.env.AUTH_TOKEN = 'g'.repeat(32);
+    process.env.JWT_SECRET = '   ';
+    mod = await import('./index');
+    expect(() => mod.gatewayEnv.JWT_SECRET).toThrow('JWT_SECRET');
+
+    // 3. Gateway sets default DEV_JWT_SECRET in production
+    vi.resetModules();
+    resetEnv();
+    process.env.NODE_ENV = 'production';
+    process.env.AUTH_TOKEN = 'g'.repeat(32);
+    process.env.JWT_SECRET = 'fastgpt-plugin-secret';
+    mod = await import('./index');
+    expect(() => mod.gatewayEnv.JWT_SECRET).toThrow('JWT_SECRET');
+
+    // 4. Gateway sets short JWT_SECRET in production
+    vi.resetModules();
+    resetEnv();
+    process.env.NODE_ENV = 'production';
+    process.env.AUTH_TOKEN = 'g'.repeat(32);
+    process.env.JWT_SECRET = 'short';
+    mod = await import('./index');
+    expect(() => mod.gatewayEnv.JWT_SECRET).toThrow('JWT_SECRET');
+
+    // 5. Server with CONNECTION_GATEWAY_BASE_URL omits JWT_SECRET in production
+    vi.resetModules();
+    resetEnv();
+    process.env.NODE_ENV = 'production';
+    process.env.AUTH_TOKEN = 's'.repeat(32);
+    process.env.CONNECTION_GATEWAY_BASE_URL = 'http://localhost:3010';
+    process.env.CONNECTION_GATEWAY_AUTH_TOKEN = 'g'.repeat(32);
+    mod = await import('./index');
+    expect(() => mod.serverEnv.JWT_SECRET).toThrow('JWT_SECRET');
   });
 });

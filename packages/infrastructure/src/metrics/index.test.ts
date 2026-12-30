@@ -96,21 +96,23 @@ describe('metrics facade', () => {
     const source = {
       getConnectionGatewayMetrics: () => ({
         nodeId: 'node-a',
+        roles: ['inbound' as const],
         activeConnections: 1,
-        activeSessions: 2,
-        inFlightRequests: 3,
+        inFlightStreams: 3,
         streamBufferBytes: 4,
         slowConsumers: 5,
-        ownerLeaseExpiries: 6,
-        mailbox: {
-          lag: 7,
-          redisRoundTripMs: 8
+        forwardedRequests: 2,
+        redisRoundTripMs: 8,
+        outbound: {
+          ownedEndpoints: 0,
+          connectedEndpoints: 0,
+          failedDeliveries: 0
         },
         limits: {
           maxConnections: 100,
-          maxSessionsPerSubject: 5,
-          maxInFlightPerSession: 50,
-          maxEnvelopeBytes: 1024
+          maxInFlightPerConnection: 50,
+          maxFrameBytes: 1024,
+          slowConsumerBufferBytes: 8192
         }
       })
     };
@@ -130,21 +132,23 @@ describe('metrics facade', () => {
     metrics.registerConnectionGatewayGaugeSource({
       getConnectionGatewayMetrics: () => ({
         nodeId: 'node-a',
+        roles: ['inbound' as const],
         activeConnections: 0,
-        activeSessions: 0,
-        inFlightRequests: 0,
+        inFlightStreams: 0,
         streamBufferBytes: 0,
         slowConsumers: 0,
-        ownerLeaseExpiries: 0,
-        mailbox: {
-          lag: 0,
-          redisRoundTripMs: 0
+        forwardedRequests: 0,
+        redisRoundTripMs: 0,
+        outbound: {
+          ownedEndpoints: 0,
+          connectedEndpoints: 0,
+          failedDeliveries: 0
         },
         limits: {
           maxConnections: 1,
-          maxSessionsPerSubject: 1,
-          maxInFlightPerSession: 1,
-          maxEnvelopeBytes: 1
+          maxInFlightPerConnection: 1,
+          maxFrameBytes: 1,
+          slowConsumerBufferBytes: 1
         }
       })
     });

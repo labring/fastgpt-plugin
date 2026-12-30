@@ -1,92 +1,133 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
-import type { Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
 
 import {
-  type ConnectionGatewayWsClientMessage,
-  ConnectionGatewayWsClientMessageSchema,
-  type ConnectionGatewayWsServerMessage} from '@domain/value-objects/connection-gateway.vo';
+  GatewayProtocolErrorCode,
+  GatewayWsCloseCode,
+  type GatewayWsServerMessage
+} from '@fastgpt-plugin/connection-gateway-protocol';
+import { type RawData, WebSocket, WebSocketServer } from 'ws';
 
+import { GatewayError, normalizeError } from '../gateway-error';
 import { ConnectionGatewayResourceLimiter } from '../resource-limiter';
 
-import type { ConnectionGatewayTransportConnection } from './transport';
-
-const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+import type { GatewayTransportConnection, GatewayTransportHandlers } from './transport';
 
 export type WebSocketConnectionGatewayTransportOptions = {
   path: string;
   maxFrameBytes: number;
+  slowConsumerBufferBytes: number;
+  maxInboundQueueMessages?: number;
+  maxInboundQueueBytes?: number;
   limiter: ConnectionGatewayResourceLimiter;
-  handlers: {
-    onConnection?(connection: ConnectionGatewayTransportConnection): void;
-    onMessage(
-      connection: ConnectionGatewayTransportConnection,
-      message: ConnectionGatewayWsClientMessage
-    ): Promise<void> | void;
-    onClose?(connection: ConnectionGatewayTransportConnection, reason?: Error): void;
-    onError?(connection: ConnectionGatewayTransportConnection | null, error: Error): void;
-  };
+  handlers: GatewayTransportHandlers;
 };
 
+const DEFAULT_MAX_INBOUND_QUEUE_MESSAGES = 256;
+
+/**
+ * 基于 ws 库的 WebSocket 传输层：
+ * - 原生支持 RFC 6455 分片帧与文本/二进制帧，并限制 maxPayload；
+ * - 真正落实 slowConsumerBufferBytes 背压保护（超限时记录指标并主动断开慢消费者）。
+ */
 export class WebSocketConnectionGatewayTransport {
-  readonly transport = 'websocket';
-  private readonly connections = new Set<WebSocketGatewayConnection>();
+  readonly transport = 'websocket' as const;
+  private readonly wss: WebSocketServer;
+  private readonly connections = new Set<WsGatewayConnection>();
+  private accepting = true;
 
-  constructor(readonly options: WebSocketConnectionGatewayTransportOptions) {}
+  constructor(private readonly options: WebSocketConnectionGatewayTransportOptions) {
+    this.wss = new WebSocketServer({
+      noServer: true,
+      maxPayload: options.maxFrameBytes
+    });
+  }
 
-  handleUpgrade(request: IncomingMessage, socket: Socket, head: Buffer): void {
-    let connection: WebSocketGatewayConnection | null = null;
+  handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+    if (!this.accepting) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    if (!this.matchesPath(request.url)) {
+      socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    // 先做无副作用容量预检；真正占用配额推迟到 handleUpgrade 回调内，
+    // 防止 ws 库对非法升级请求直接写 400 并销毁 socket（不抛异常也不调回调）导致配额永久泄漏。
+    if (!this.options.limiter.hasConnectionCapacity()) {
+      this.options.handlers.onError?.(
+        null,
+        new GatewayError(
+          GatewayProtocolErrorCode.resourceLimitExceeded,
+          429,
+          `Max connections limit exceeded (${this.options.limiter.limits.maxConnections})`,
+          { limit: 'maxConnections', max: this.options.limiter.limits.maxConnections }
+        )
+      );
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
 
     try {
-      if (!this.matchesPath(request.url)) {
-        socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
-        socket.destroy();
-        return;
-      }
-
-      const key = request.headers['sec-websocket-key'];
-      if (
-        request.headers.upgrade?.toLowerCase() !== 'websocket' ||
-        request.headers['sec-websocket-version'] !== '13' ||
-        typeof key !== 'string' ||
-        key.length === 0
-      ) {
-        socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
-        socket.destroy();
-        return;
-      }
-
-      this.options.limiter.acquireConnection();
-      socket.write(makeUpgradeResponse(key));
-      connection = new WebSocketGatewayConnection({
-        socket,
-        maxFrameBytes: this.options.maxFrameBytes,
-        onMessage: (message) => this.options.handlers.onMessage(connection!, message),
-        onError: (error) => this.options.handlers.onError?.(connection, error),
-        onClose: (reason) => {
-          this.connections.delete(connection!);
-          this.options.limiter.releaseConnection();
-          this.options.handlers.onClose?.(connection!, reason);
+      this.wss.handleUpgrade(request, socket, head, (ws) => {
+        try {
+          this.options.limiter.acquireConnection();
+        } catch (error) {
+          this.options.handlers.onError?.(null, normalizeError(error));
+          ws.close(GatewayWsCloseCode.goingAway, 'max connections exceeded');
+          return;
         }
-      });
-      this.connections.add(connection);
-      this.options.handlers.onConnection?.(connection);
 
-      if (head.byteLength > 0) {
-        connection.receive(head);
-      }
+        const connection: WsGatewayConnection = new WsGatewayConnection({
+          ws,
+          remoteAddress: request.socket.remoteAddress,
+          limiter: this.options.limiter,
+          slowConsumerBufferBytes: this.options.slowConsumerBufferBytes,
+          maxInboundQueueMessages:
+            this.options.maxInboundQueueMessages ?? DEFAULT_MAX_INBOUND_QUEUE_MESSAGES,
+          maxInboundQueueBytes:
+            this.options.maxInboundQueueBytes ??
+            Math.max(this.options.maxFrameBytes * 4, this.options.slowConsumerBufferBytes),
+          onMessage: (raw): Promise<void> | void => this.options.handlers.onMessage(connection, raw),
+          onError: (error) => this.options.handlers.onError?.(connection, error),
+          onSlowConsumer: (bufferedBytes) =>
+            this.options.handlers.onSlowConsumer?.(connection, bufferedBytes),
+          onBufferBytes: (bufferedBytes) => this.options.handlers.onBufferBytes?.(bufferedBytes),
+          onClose: (code, reason) => {
+            this.connections.delete(connection);
+            this.options.limiter.releaseConnection();
+            this.options.handlers.onClose?.(connection, code, reason);
+          }
+        });
+        this.connections.add(connection);
+        this.options.handlers.onConnection?.(connection);
+      });
     } catch (error) {
       const normalized = normalizeError(error);
-      this.options.handlers.onError?.(connection, normalized);
+      this.options.handlers.onError?.(null, normalized);
       socket.destroy(normalized);
     }
   }
 
+  stopAccepting(): void {
+    this.accepting = false;
+  }
+
   async stop(): Promise<void> {
-    for (const connection of this.connections) {
-      connection.close();
+    this.accepting = false;
+    for (const connection of [...this.connections]) {
+      connection.close(GatewayWsCloseCode.goingAway, 'gateway shutting down');
     }
     this.connections.clear();
+    await new Promise<void>((resolve) => {
+      this.wss.close(() => resolve());
+    });
   }
 
   private matchesPath(url: string | undefined): boolean {
@@ -94,50 +135,182 @@ export class WebSocketConnectionGatewayTransport {
       return false;
     }
 
-    const parsed = new URL(url, 'http://localhost');
-    return parsed.pathname === this.options.path;
+    try {
+      const parsed = new URL(url, 'http://localhost');
+      return parsed.pathname === this.options.path;
+    } catch {
+      return false;
+    }
   }
 }
 
-class WebSocketGatewayConnection implements ConnectionGatewayTransportConnection {
+class WsGatewayConnection implements GatewayTransportConnection {
   readonly id = randomUUID();
-  readonly transport = 'websocket';
   readonly remoteAddress?: string;
-  private buffer = Buffer.alloc(0);
   private closed = false;
-  private closing = false;
+  private forcedClose: { code: number; reason: string } | null = null;
+  // 有界串行入向消息队列 + socket pause/resume 背压，防慢处理或恶意洪泛打爆 Pod 内存。
+  private readonly pendingMessages: Array<{ data: Buffer; isBinary: boolean }> = [];
+  private pendingMessageBytes = 0;
+  private draining = false;
+  private paused = false;
+  private readonly pauseHighWaterMessages: number;
+  private readonly resumeLowWaterMessages: number;
+  private readonly pauseHighWaterBytes: number;
+  private readonly resumeLowWaterBytes: number;
 
   constructor(
     private readonly options: {
-      socket: Socket;
-      maxFrameBytes: number;
-      onMessage(message: ConnectionGatewayWsClientMessage): Promise<void> | void;
+      ws: WebSocket;
+      remoteAddress?: string;
+      limiter: ConnectionGatewayResourceLimiter;
+      slowConsumerBufferBytes: number;
+      maxInboundQueueMessages: number;
+      maxInboundQueueBytes: number;
+      onMessage(message: { data: Buffer; isBinary: boolean }): Promise<void> | void;
       onError(error: Error): void;
-      onClose(reason?: Error): void;
+      onSlowConsumer(bufferedBytes: number): void;
+      onBufferBytes(bufferedBytes: number): void;
+      onClose(code: number, reason: string): void;
     }
   ) {
-    this.remoteAddress = options.socket.remoteAddress;
-    options.socket.on('data', (chunk) => this.receive(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
-    options.socket.once('end', () => {
-      this.handleClose();
-      if (!options.socket.destroyed) {
-        options.socket.destroy();
+    this.remoteAddress = options.remoteAddress;
+    this.pauseHighWaterMessages = Math.max(1, Math.floor(options.maxInboundQueueMessages / 2));
+    this.resumeLowWaterMessages = Math.max(0, Math.floor(this.pauseHighWaterMessages / 2));
+    this.pauseHighWaterBytes = Math.max(1, Math.floor(options.maxInboundQueueBytes / 2));
+    this.resumeLowWaterBytes = Math.max(0, Math.floor(this.pauseHighWaterBytes / 2));
+
+    options.ws.on('message', (data: RawData, isBinary: boolean) => {
+      if (this.closed) {
+        return;
+      }
+      const buffer = rawDataToBuffer(data);
+      const nextMessages = this.pendingMessages.length + 1;
+      const nextBytes = this.pendingMessageBytes + buffer.byteLength;
+      if (
+        nextMessages > this.options.maxInboundQueueMessages ||
+        nextBytes > this.options.maxInboundQueueBytes
+      ) {
+        this.pendingMessages.length = 0;
+        this.pendingMessageBytes = 0;
+        this.options.onError(
+          new GatewayError(
+            GatewayProtocolErrorCode.slowConsumer,
+            429,
+            `Inbound message queue limit exceeded (messages=${nextMessages}, bytes=${nextBytes})`
+          )
+        );
+        this.forceTerminate(GatewayWsCloseCode.slowConsumer, 'inbound queue limit exceeded');
+        return;
+      }
+
+      this.pendingMessages.push({ data: buffer, isBinary });
+      this.pendingMessageBytes = nextBytes;
+
+      if (
+        !this.paused &&
+        (this.pendingMessages.length >= this.pauseHighWaterMessages ||
+          this.pendingMessageBytes >= this.pauseHighWaterBytes)
+      ) {
+        this.paused = true;
+        this.options.ws.pause();
+      }
+
+      if (!this.draining) {
+        void this.drainInboundQueue();
       }
     });
-    options.socket.once('close', () => this.handleClose());
-    options.socket.once('error', (error) => {
-      options.onError(error);
+
+    options.ws.on('error', (error: Error) => {
+      this.options.onError(normalizeError(error));
+    });
+
+    options.ws.once('close', (code: number, reasonBuffer: Buffer) => {
+      if (this.closed) {
+        return;
+      }
+      this.closed = true;
+      this.pendingMessages.length = 0;
+      this.pendingMessageBytes = 0;
+      const effectiveCode = this.forcedClose?.code ?? code;
+      const effectiveReason = this.forcedClose?.reason ?? reasonBuffer.toString('utf8');
+      this.options.onClose(effectiveCode, effectiveReason);
     });
   }
 
-  async send(message: ConnectionGatewayWsServerMessage): Promise<void> {
-    if (this.closed || this.closing || this.options.socket.writableEnded || this.options.socket.destroyed) {
-      return;
+  private async drainInboundQueue(): Promise<void> {
+    this.draining = true;
+    try {
+      while (!this.closed && this.pendingMessages.length > 0) {
+        const next = this.pendingMessages.shift()!;
+        this.pendingMessageBytes = Math.max(0, this.pendingMessageBytes - next.data.byteLength);
+
+        if (
+          this.paused &&
+          this.pendingMessages.length <= this.resumeLowWaterMessages &&
+          this.pendingMessageBytes <= this.resumeLowWaterBytes
+        ) {
+          this.paused = false;
+          if (this.options.ws.readyState === WebSocket.OPEN) {
+            this.options.ws.resume();
+          }
+        }
+
+        try {
+          await this.options.onMessage(next);
+        } catch (error) {
+          this.options.onError(normalizeError(error));
+        }
+      }
+    } finally {
+      this.draining = false;
+      if (this.closed) {
+        this.pendingMessages.length = 0;
+        this.pendingMessageBytes = 0;
+      }
+    }
+  }
+
+  get bufferedAmount(): number {
+    return this.options.ws.bufferedAmount;
+  }
+
+  async sendMessage(message: GatewayWsServerMessage): Promise<void> {
+    const serialized = JSON.stringify(message);
+    await this.sendRaw(serialized, { binary: false });
+  }
+
+  async sendRaw(data: string | Buffer, options?: { binary?: boolean }): Promise<void> {
+    if (this.closed || this.options.ws.readyState !== WebSocket.OPEN) {
+      throw new GatewayError(
+        GatewayProtocolErrorCode.connectionClosed,
+        409,
+        'WebSocket connection is not open'
+      );
     }
 
-    const frame = encodeWebSocketTextFrame(JSON.stringify(message));
+    const payloadBytes = this.options.limiter.assertFrameBytes(data);
+    const projectedBuffered = this.options.ws.bufferedAmount + payloadBytes;
+    this.options.onBufferBytes(projectedBuffered);
+
+    // 慢消费者保护：超限时立即 terminate() 释放底层 TCP 与待发缓冲，不再排队等待 ws.close() 握手。
+    if (projectedBuffered > this.options.slowConsumerBufferBytes) {
+      this.options.onSlowConsumer(projectedBuffered);
+      this.forceTerminate(GatewayWsCloseCode.slowConsumer, 'slow consumer buffer exceeded');
+      throw new GatewayError(
+        GatewayProtocolErrorCode.slowConsumer,
+        429,
+        `Slow consumer buffer exceeded (${projectedBuffered} > ${this.options.slowConsumerBufferBytes})`,
+        {
+          bufferedBytes: projectedBuffered,
+          limit: this.options.slowConsumerBufferBytes
+        }
+      );
+    }
+
     await new Promise<void>((resolve, reject) => {
-      this.options.socket.write(frame, (error) => {
+      this.options.ws.send(data, { binary: options?.binary ?? false }, (error) => {
+        this.options.onBufferBytes(this.options.ws.bufferedAmount);
         if (error) {
           reject(error);
           return;
@@ -147,190 +320,41 @@ class WebSocketGatewayConnection implements ConnectionGatewayTransportConnection
     });
   }
 
-  close(reason?: Error): void {
-    if (this.closed || this.closing) {
-      return;
-    }
-    this.closing = true;
-
-    if (reason) {
-      this.options.onError(reason);
-    }
-    if (!this.options.socket.writableEnded && !this.options.socket.destroyed) {
-      this.options.socket.end(encodeCloseFrame());
-    }
-  }
-
-  receive(chunk: Buffer): void {
+  close(code: number = GatewayWsCloseCode.normal, reason = ''): void {
     if (this.closed) {
       return;
     }
-
-    this.buffer = Buffer.concat([this.buffer, chunk]);
 
     try {
-      while (true) {
-        const frame = decodeClientFrame(this.buffer, this.options.maxFrameBytes);
-        if (!frame) {
-          return;
-        }
-
-        this.buffer = this.buffer.subarray(frame.bytesRead);
-
-        if (frame.opcode === 0x8) {
-          if (!this.closing && !this.options.socket.writableEnded && !this.options.socket.destroyed) {
-            this.closing = true;
-            this.options.socket.end(encodeCloseFrame());
-          } else if (!this.options.socket.destroyed) {
-            this.options.socket.destroy();
-          }
-          return;
-        }
-
-        if (frame.opcode === 0x9) {
-          this.options.socket.write(encodeControlFrame(0xA, frame.payload));
-          continue;
-        }
-
-        if (frame.opcode === 0xA) {
-          continue;
-        }
-
-        if (frame.opcode !== 0x1) {
-          throw new Error(`Unsupported WebSocket opcode: ${frame.opcode}`);
-        }
-
-        const payload = JSON.parse(frame.payload.toString('utf8')) as unknown;
-        const message = ConnectionGatewayWsClientMessageSchema.parse(payload);
-        void Promise.resolve(this.options.onMessage(message)).catch((error) => {
-          this.options.onError(normalizeError(error));
-        });
+      if (
+        this.options.ws.readyState === WebSocket.OPEN ||
+        this.options.ws.readyState === WebSocket.CONNECTING
+      ) {
+        this.options.ws.close(code, reason.slice(0, 120));
+      } else {
+        this.options.ws.terminate();
       }
-    } catch (error) {
-      const normalized = normalizeError(error);
-      this.options.onError(normalized);
-      this.options.socket.destroy(normalized);
+    } catch {
+      this.options.ws.terminate();
     }
   }
 
-  private handleClose(): void {
+  private forceTerminate(code: number, reason: string): void {
     if (this.closed) {
       return;
     }
-
-    this.closed = true;
-    this.options.onClose();
+    this.forcedClose = { code, reason };
+    this.options.ws.terminate();
   }
 }
 
-function makeUpgradeResponse(key: string): string {
-  const accept = createHash('sha1').update(`${key}${WS_GUID}`).digest('base64');
-
-  return [
-    'HTTP/1.1 101 Switching Protocols',
-    'Upgrade: websocket',
-    'Connection: Upgrade',
-    `Sec-WebSocket-Accept: ${accept}`,
-    '\r\n'
-  ].join('\r\n');
+function rawDataToBuffer(data: RawData): Buffer {
+  if (Buffer.isBuffer(data)) {
+    return data;
+  }
+  if (Array.isArray(data)) {
+    return Buffer.concat(data);
+  }
+  return Buffer.from(data);
 }
 
-function decodeClientFrame(
-  buffer: Buffer,
-  maxFrameBytes: number
-): { opcode: number; payload: Buffer; bytesRead: number } | null {
-  if (buffer.byteLength < 2) {
-    return null;
-  }
-
-  const first = buffer[0]!;
-  const second = buffer[1]!;
-  const fin = (first & 0x80) !== 0;
-  const opcode = first & 0x0f;
-  const masked = (second & 0x80) !== 0;
-  let payloadLength = second & 0x7f;
-  let offset = 2;
-
-  if (!fin) {
-    throw new Error('Fragmented WebSocket frames are not supported');
-  }
-
-  if (!masked) {
-    throw new Error('Client WebSocket frames must be masked');
-  }
-
-  if (payloadLength === 126) {
-    if (buffer.byteLength < offset + 2) {
-      return null;
-    }
-    payloadLength = buffer.readUInt16BE(offset);
-    offset += 2;
-  } else if (payloadLength === 127) {
-    if (buffer.byteLength < offset + 8) {
-      return null;
-    }
-    const length = buffer.readBigUInt64BE(offset);
-    if (length > BigInt(Number.MAX_SAFE_INTEGER)) {
-      throw new Error('WebSocket frame is too large');
-    }
-    payloadLength = Number(length);
-    offset += 8;
-  }
-
-  if (payloadLength > maxFrameBytes) {
-    throw new Error(`WebSocket frame is too large: ${payloadLength}`);
-  }
-
-  if (buffer.byteLength < offset + 4 + payloadLength) {
-    return null;
-  }
-
-  const mask = buffer.subarray(offset, offset + 4);
-  offset += 4;
-  const payload = Buffer.alloc(payloadLength);
-  for (let index = 0; index < payloadLength; index += 1) {
-    payload[index] = buffer[offset + index]! ^ mask[index % 4]!;
-  }
-
-  return {
-    opcode,
-    payload,
-    bytesRead: offset + payloadLength
-  };
-}
-
-function encodeWebSocketTextFrame(value: string): Buffer {
-  return encodeFrame(0x1, Buffer.from(value, 'utf8'));
-}
-
-function encodeCloseFrame(): Buffer {
-  return encodeControlFrame(0x8, Buffer.alloc(0));
-}
-
-function encodeControlFrame(opcode: number, payload: Buffer): Buffer {
-  return encodeFrame(opcode, payload);
-}
-
-function encodeFrame(opcode: number, payload: Buffer): Buffer {
-  const length = payload.byteLength;
-  const headerLength = length < 126 ? 2 : length <= 0xffff ? 4 : 10;
-  const frame = Buffer.alloc(headerLength + length);
-
-  frame[0] = 0x80 | opcode;
-  if (length < 126) {
-    frame[1] = length;
-  } else if (length <= 0xffff) {
-    frame[1] = 126;
-    frame.writeUInt16BE(length, 2);
-  } else {
-    frame[1] = 127;
-    frame.writeBigUInt64BE(BigInt(length), 2);
-  }
-  payload.copy(frame, headerLength);
-
-  return frame;
-}
-
-function normalizeError(error: unknown): Error {
-  return error instanceof Error ? error : new Error(String(error));
-}

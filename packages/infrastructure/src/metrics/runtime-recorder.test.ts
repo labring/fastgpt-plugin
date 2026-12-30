@@ -183,21 +183,23 @@ describe('runtime metrics recorder', () => {
         {
           getConnectionGatewayMetrics: () => ({
             nodeId: 'gateway-node-a',
+            roles: ['inbound', 'outbound'],
             activeConnections: 3,
-            activeSessions: 2,
-            inFlightRequests: 1,
+            inFlightStreams: 1,
             streamBufferBytes: 4096,
             slowConsumers: 1,
-            ownerLeaseExpiries: 4,
-            mailbox: {
-              lag: 7,
-              redisRoundTripMs: 12.3
+            forwardedRequests: 5,
+            redisRoundTripMs: 12.3,
+            outbound: {
+              ownedEndpoints: 4,
+              connectedEndpoints: 3,
+              failedDeliveries: 1
             },
             limits: {
               maxConnections: 100,
-              maxSessionsPerSubject: 5,
-              maxInFlightPerSession: 50,
-              maxEnvelopeBytes: 1024 * 1024
+              maxInFlightPerConnection: 50,
+              maxFrameBytes: 1024 * 1024,
+              slowConsumerBufferBytes: 8 * 1024 * 1024
             }
           })
         }
@@ -206,14 +208,14 @@ describe('runtime metrics recorder', () => {
 
     const observe = vi.fn();
     meterMock.gauges['fastgpt.plugin.connection_gateway.connections.active']({ observe });
-    meterMock.gauges['fastgpt.plugin.connection_gateway.mailbox.lag']({ observe });
-    meterMock.gauges['fastgpt.plugin.connection_gateway.mailbox.redis_round_trip']({ observe });
-    meterMock.gauges['fastgpt.plugin.connection_gateway.limit.envelope.bytes']({ observe });
+    meterMock.gauges['fastgpt.plugin.connection_gateway.peer.forwarded']({ observe });
+    meterMock.gauges['fastgpt.plugin.connection_gateway.redis.round_trip']({ observe });
+    meterMock.gauges['fastgpt.plugin.connection_gateway.limit.frame.bytes']({ observe });
 
     expect(observe).toHaveBeenCalledWith(3, {
       'gateway.node_id': 'gateway-node-a'
     });
-    expect(observe).toHaveBeenCalledWith(7, {
+    expect(observe).toHaveBeenCalledWith(5, {
       'gateway.node_id': 'gateway-node-a'
     });
     expect(observe).toHaveBeenCalledWith(12.3, {

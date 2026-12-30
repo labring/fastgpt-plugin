@@ -72,4 +72,12 @@ describe('LocalDebugRuntime lifecycle handling', () => {
     expect(shutdownSpy).toHaveBeenCalledTimes(1);
     expect(shutdownSpy).toHaveBeenCalledWith({ ready: true });
   });
+
+  it('rejects waitUntilReady with a timeout error when plugin never reports ready', async () => {
+    const runtime = createLocalDebugRuntime();
+
+    await expect(runtime.waitUntilReady(30)).rejects.toThrow(
+      'Local debug plugin did not become ready within 30ms'
+    );
+  });
 });

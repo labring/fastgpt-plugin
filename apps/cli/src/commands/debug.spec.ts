@@ -1050,6 +1050,10 @@ function makeConnectedSession(options: {
 }) {
   return {
     id: 'session-debug',
+    connId: 'session-debug',
+    namespace: 'plugin-debug',
+    nodeId: 'node-a',
+    source: options.source,
     consumerType: 'plugin-debug',
     subject: `user:${options.userId}`,
     sessionScope: {

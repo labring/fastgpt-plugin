@@ -22,12 +22,17 @@ export default defineConfig({
     alias: {
       '@': resolve(__dirname, 'src'),
       '@tool': resolve(__dirname, 'modules/tool'),
+      '@fastgpt-plugin/connection-gateway-protocol': resolve(
+        __dirname,
+        'packages/connection-gateway-protocol/src/index.ts'
+      ),
       '@domain': resolve(__dirname, 'packages/domain/src'),
       '@usecase': resolve(__dirname, 'packages/usecase/src'),
       '@shared': resolve(__dirname, 'packages/shared/src'),
       '@interface-adapter': resolve(__dirname, 'packages/interface-adapter/src'),
       '@infrastructure': resolve(__dirname, 'packages/infrastructure/src'),
-      '@fastgpt-plugin/cli': resolve(__dirname, 'apps/cli/src')
+      '@fastgpt-plugin/cli': resolve(__dirname, 'apps/cli/src'),
+      '@fastgpt-plugin/connection-gateway': resolve(__dirname, 'apps/connection-gateway/src')
     }
   }
 });
