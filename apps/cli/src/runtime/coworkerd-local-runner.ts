@@ -420,7 +420,7 @@ async function startLocalInvokeGateway(uploadDir: string): Promise<LocalInvokeGa
   };
 }
 
-function buildWorkerdCapnpConfig(options: {
+export function buildWorkerdCapnpConfig(options: {
   port: number;
   compatibilityDate: string;
   compatibilityFlags: readonly string[];
@@ -432,7 +432,7 @@ function buildWorkerdCapnpConfig(options: {
     'const config :Workerd.Config = (',
     '  services = [',
     '    (name = "main", worker = .pluginWorker),',
-    '    (name = "internet", network = (allow = ["public", "private"])),',
+    '    (name = "internet", network = (allow = ["public", "private"], tlsOptions = (trustBrowserCas = true))),',
     '  ],',
     '  sockets = [',
     `    (name = "http", address = "127.0.0.1:${options.port}", http = (), service = "main"),`,

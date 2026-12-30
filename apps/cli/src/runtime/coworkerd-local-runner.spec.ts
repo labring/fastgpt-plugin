@@ -9,6 +9,7 @@ import { checkBuildOutput } from '../check';
 import { createDebugSystemVar } from '../debug/session';
 
 import {
+  buildWorkerdCapnpConfig,
   resolveLocalCompatibilityFlags,
   startLocalCoworkerdRunner,
   verifyCoworkerdCompatibility
@@ -282,5 +283,16 @@ describe('coworkerd-local-runner', () => {
     expect(resolveLocalCompatibilityFlags('2026-08-03', '2026-12-16')).toEqual(['nodejs_compat']);
     expect(resolveLocalCompatibilityFlags('2026-11-29', '2026-07-01')).toEqual(['nodejs_compat']);
     expect(resolveLocalCompatibilityFlags('2026-11-29', undefined)).toEqual(['nodejs_compat']);
+  });
+
+  it('enables trustBrowserCas TLS options for outbound internet access in local workerd capnp config', () => {
+    const config = buildWorkerdCapnpConfig({
+      port: 8787,
+      compatibilityDate: '2026-11-29',
+      compatibilityFlags: []
+    });
+    expect(config).toContain(
+      '(name = "internet", network = (allow = ["public", "private"], tlsOptions = (trustBrowserCas = true)))'
+    );
   });
 });
