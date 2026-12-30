@@ -372,6 +372,7 @@ export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
       security: [{ bearerAuth: [] }],
       responses: {
         200: jsonResponse(z.object({ closed: z.boolean() })),
+        400: errorResponse(),
         404: errorResponse()
       }
     }),
@@ -380,13 +381,25 @@ export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
         const connId = requiredParam(c.req.param('connId'));
         const rawBody = await c.req.json().catch(() => undefined);
         const parsedBody = GatewayCloseConnectionRequestSchema.safeParse(rawBody);
+        if (rawBody !== undefined && !parsedBody.success) {
+          return R.fail(
+            c,
+            400,
+            parsedBody.error.issues[0]?.message ?? 'Invalid close connection request'
+          );
+        }
         const reason = parsedBody.success ? parsedBody.data?.reason : undefined;
+        const closeCode = parsedBody.success ? parsedBody.data?.closeCode : undefined;
 
         return await executeConnectionRoute(deps, connId, extractForwardHeaders(c), {
           onMiss: async (miss) => {
             if (miss.reason === 'authenticating') {
               // 鉴权握手期间收到撤销请求时立即登记撤销标记，阻止 handleAuth 发送 authed。
-              const closed = await deps.inboundPool!.closeLocalConnection(connId, reason);
+              const closed = await deps.inboundPool!.closeLocalConnection(
+                connId,
+                reason,
+                closeCode
+              );
               return R.success(c, { closed });
             }
             return miss.reason === 'target_mismatch' || miss.reason === 'forwarded_miss'
@@ -394,12 +407,12 @@ export function createConnectionGatewayApp(deps: ConnectionGatewayAppDeps) {
               : R.success(c, { closed: false });
           },
           onLocal: async () => {
-            const closed = await deps.inboundPool!.closeLocalConnection(connId, reason);
+            const closed = await deps.inboundPool!.closeLocalConnection(connId, reason, closeCode);
             return R.success(c, { closed });
           },
           onPeer: async (route) => {
             const remote = await deps.peerTransport
-              .close(route, reason, c.req.raw.signal)
+              .close(route, reason, c.req.raw.signal, closeCode)
               .catch((error) => {
                 if (isConnectionNotFoundError(error)) {
                   return { closed: false };

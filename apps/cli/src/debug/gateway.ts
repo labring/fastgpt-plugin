@@ -265,14 +265,13 @@ async function connectSingleDebugGateway({
         typeof event === 'object' && event && 'reason' in event && typeof event.reason === 'string'
           ? event.reason
           : '';
+      const closeDetail = `code=${closeCode}${closeReason ? `, reason=${closeReason}` : ''}`;
       const closeError = NON_RETRYABLE_CLOSE_CODES.has(closeCode)
         ? createGatewayError(
             GatewayProtocolErrorCode.connectionAlreadyExists,
-            `Connection closed by server (code=${closeCode})`
+            `Connection closed by server (${closeDetail})`
           )
-        : new Error(
-            `Connection closed before initialization completed (code=${closeCode}${closeReason ? `, reason=${closeReason}` : ''})`
-          );
+        : new Error(`Connection closed before initialization completed (${closeDetail})`);
 
       rejectAllPendingAcks(closeError);
 

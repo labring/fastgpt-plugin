@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { ensureDebugImportHooks } from '@fastgpt-plugin/cli/debug/import-hooks';
+import { createDebugModuleUrl, ensureDebugImportHooks } from '@fastgpt-plugin/cli/debug/import-hooks';
 import z from 'zod';
 
 import type { PluginTypeType } from '@domain/entities/plugin-base.entity';
@@ -100,10 +100,12 @@ export type DebugPluginRunResult = {
 
 export async function loadDebugSession({
   entryDir,
-  uploadDir
+  uploadDir,
+  readyTimeoutMs
 }: {
   entryDir: string;
   uploadDir: string;
+  readyTimeoutMs?: number;
 }): Promise<LoadDebugSessionResult> {
   const resolvedEntryDir = path.resolve(entryDir);
   const indexPath = path.join(resolvedEntryDir, 'index.ts');
@@ -121,9 +123,7 @@ export async function loadDebugSession({
   setCurrentLocalDebugRuntime(runtime);
 
   try {
-    const moduleUrl = `${pathToFileURL(indexPath).href}#fastgpt-plugin-debug-${Date.now()}-${Math.random()
-      .toString(16)
-      .slice(2)}`;
+    const moduleUrl = createDebugModuleUrl(indexPath);
     const mod = await import(moduleUrl);
     const tool = mod.default;
 
@@ -133,7 +133,7 @@ export async function loadDebugSession({
       );
     }
 
-    await runtime.waitUntilReady();
+    await runtime.waitUntilReady(readyTimeoutMs);
 
     return {
       runtime,
@@ -143,6 +143,9 @@ export async function loadDebugSession({
         indexPath
       })
     };
+  } catch (error) {
+    await runtime.shutdown({ reason: 'load_failed' }).catch(() => {});
+    throw error;
   } finally {
     setCurrentLocalDebugRuntime(undefined);
     if (previousRuntimeMode === undefined) {

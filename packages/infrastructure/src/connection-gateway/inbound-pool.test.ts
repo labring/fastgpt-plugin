@@ -2,6 +2,7 @@ import {
   GATEWAY_WS_PROTOCOL,
   GatewayProtocolErrorCode,
   type GatewayUplinkEvent,
+  GatewayWsCloseCode,
   type GatewayWsServerMessage,
   HmacGatewayConnectToken,
   LEGACY_GATEWAY_WS_PROTOCOL
@@ -29,7 +30,13 @@ function createFakeTransport(id = 't-1') {
       if (closed) throw new Error('closed');
       sent.push(msg);
     }),
-    sendRaw: vi.fn(async () => {}),
+    sendRaw: vi.fn(async (data, options) => {
+      if (closed) throw new Error('closed');
+      if (!options?.binary) {
+        const text = typeof data === 'string' ? data : data.toString('utf8');
+        sent.push(JSON.parse(text) as GatewayWsServerMessage);
+      }
+    }),
     close: vi.fn((code, reason) => {
       closed = true;
       closeCode = code;
@@ -178,7 +185,7 @@ describe('InboundPoolManager', () => {
     ]);
   });
 
-  it('rejects legacy connection-gateway.ws.v1 protocol with a clear upgrade error', async () => {
+  it('rejects legacy connection-gateway.ws.v1 protocol with a v1-compatible upgrade error frame', async () => {
     const { pool } = makePool();
     const fake = createFakeTransport('t-legacy');
 
@@ -195,11 +202,13 @@ describe('InboundPoolManager', () => {
     });
 
     expect(fake.sent[0]).toMatchObject({
+      protocol: LEGACY_GATEWAY_WS_PROTOCOL,
       type: 'error',
       requestId: 'r-old',
       code: GatewayProtocolErrorCode.unsupportedProtocol
     });
     expect(fake.isClosed()).toBe(true);
+    expect(fake.closeCode()).toBe(GatewayWsCloseCode.protocolError);
   });
 
   it('sends stream.cancel on abort and cleans up routes + active streams on disconnect', async () => {
@@ -710,11 +719,33 @@ describe('InboundPoolManager', () => {
     });
     const closed = await pool.closeLocalConnection('conn-close-immediate', 'revoked');
     expect(closed).toBe(true);
+    expect(liveFake.closeCode()).toBe(GatewayWsCloseCode.revoked);
+    expect(liveFake.closeReason()).toBe('revoked');
     expect(pool.hasLocalConnection('conn-close-immediate')).toBe(false);
     expect(await clusterState.getConnectionRoute('conn-close-immediate')).toBeNull();
     expect(
       events.filter((e) => e.kind === 'inbound.disconnected' && e.connectionId === 'conn-close-immediate')
     ).toHaveLength(1);
+
+    // 1b. replaced_by_new_connection defaults closeCode to 4001 (replacedByNewConnection)
+    const replacedFake = createFakeTransport('t-close-replaced');
+    const replacedToken = tokenVerifier.sign({
+      connId: 'conn-close-replaced',
+      namespace: 'plugin-debug',
+      issuedAt: now,
+      expiresAt: now + 60_000
+    });
+    await pool.handleRawMessage(replacedFake.conn, {
+      isBinary: false,
+      data: Buffer.from(
+        JSON.stringify({ protocol: GATEWAY_WS_PROTOCOL, type: 'auth', requestId: 'r1b', token: replacedToken })
+      )
+    });
+    expect(
+      await pool.closeLocalConnection('conn-close-replaced', 'replaced_by_new_connection')
+    ).toBe(true);
+    expect(replacedFake.closeCode()).toBe(GatewayWsCloseCode.replacedByNewConnection);
+    expect(replacedFake.closeReason()).toBe('replaced_by_new_connection');
 
     // 2. Revoke while handleAuth is awaiting inbound.connected prevents authed and emits compensating disconnect
     holdNextConnect = true;

@@ -332,10 +332,11 @@ describe('connectDebugGateway (gw.ws.v2)', () => {
     });
 
     const client = await clientPromise;
-    socket.closeWith(GatewayWsCloseCode.replacedByNewConnection);
+    socket.closeWith(GatewayWsCloseCode.replacedByNewConnection, 'replaced_by_new_connection');
 
     await expect(client.closed).rejects.toMatchObject({
-      code: GatewayProtocolErrorCode.connectionAlreadyExists
+      code: GatewayProtocolErrorCode.connectionAlreadyExists,
+      message: 'Connection closed by server (code=4001, reason=replaced_by_new_connection)'
     });
   });
 
@@ -414,9 +415,10 @@ describe('connectDebugGateway (gw.ws.v2)', () => {
       await vi.waitFor(() => {
         expect(socket4002.sent).toHaveLength(1);
       });
-      socket4002.closeWith(GatewayWsCloseCode.revoked);
+      socket4002.closeWith(GatewayWsCloseCode.revoked, 'session_revoked');
       await expect(p4002).rejects.toMatchObject({
-        code: GatewayProtocolErrorCode.connectionAlreadyExists
+        code: GatewayProtocolErrorCode.connectionAlreadyExists,
+        message: 'Connection closed by server (code=4002, reason=session_revoked)'
       });
 
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -557,11 +559,11 @@ class FakeWebSocket {
     this.closeWith(1000);
   }
 
-  closeWith(code: number) {
+  closeWith(code: number, reason = '') {
     if (this.closed) return;
     this.closed = true;
     this.readyState = 3;
-    this.emit('close', { code });
+    this.emit('close', { code, reason });
   }
 
   private emit(type: string, event: unknown) {

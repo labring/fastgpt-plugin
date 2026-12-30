@@ -156,8 +156,16 @@ export class ConnectionGatewayClient {
   async close(
     connId: string,
     reason?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: { closeCode?: number }
   ): Promise<{ closed: boolean }> {
+    const body: Record<string, unknown> = {};
+    if (reason) {
+      body.reason = reason;
+    }
+    if (options?.closeCode !== undefined) {
+      body.closeCode = options.closeCode;
+    }
     const response = await this.fetchImpl(
       `${this.baseUrl}/internal/connections/${encodeURIComponent(connId)}`,
       {
@@ -166,7 +174,7 @@ export class ConnectionGatewayClient {
           ...this.authHeaders(),
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify(reason ? { reason } : {}),
+        body: JSON.stringify(body),
         ...(signal ? { signal } : {})
       }
     );

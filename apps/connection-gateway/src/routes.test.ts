@@ -6,6 +6,7 @@ import {
   GATEWAY_TARGET_NODE_HEADER,
   GATEWAY_WS_PROTOCOL,
   GatewayProtocolErrorCode,
+  GatewayWsCloseCode,
   HmacGatewayConnectToken
 } from '@fastgpt-plugin/connection-gateway-protocol';
 import { serve } from '@hono/node-server';
@@ -188,15 +189,70 @@ describe('connection-gateway HTTP routes + cross-pod forwarding', () => {
     });
     expect(mismatchRes.status).toBe(404);
 
-    // Cross-pod close via Pod B closes the actual WebSocket on Pod A
-    const wsClosed = new Promise<void>((resolve) => {
-      ws.once('close', () => resolve());
+    // Invalid closeCode is rejected with HTTP 400
+    const badCloseRes = await fetch(`${podB.podAddr}/internal/connections/conn-cross-pod`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${AUTH_TOKEN}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ reason: 'bad_code', closeCode: 1006 })
     });
-    const closeResult = await clientViaPodB.close('conn-cross-pod', 'replaced');
-    expect(closeResult).toEqual({ closed: true });
-    await wsClosed;
+    expect(badCloseRes.status).toBe(400);
 
-    expect(podB.deps.metrics.snapshot().forwardedRequests).toBeGreaterThanOrEqual(4);
+    // Cross-pod close via Pod B closes the actual WebSocket on Pod A with mapped closeCode 4001
+    const wsClosed = new Promise<{ code: number; reason: string }>((resolve) => {
+      ws.once('close', (code, reason) => resolve({ code, reason: reason.toString('utf8') }));
+    });
+    const closeResult = await clientViaPodB.close('conn-cross-pod', 'replaced_by_new_connection');
+    expect(closeResult).toEqual({ closed: true });
+    expect(await wsClosed).toEqual({
+      code: GatewayWsCloseCode.replacedByNewConnection,
+      reason: 'replaced_by_new_connection'
+    });
+
+    // Explicit closeCode also forwards across pods
+    const wsExplicit = new WsClient(podA.wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      wsExplicit.once('open', () => resolve());
+      wsExplicit.once('error', reject);
+    });
+    const explicitToken = tokenSigner.sign({
+      connId: 'conn-cross-pod-explicit-code',
+      namespace: 'plugin-debug',
+      issuedAt: Date.now(),
+      expiresAt: Date.now() + 60_000
+    });
+    const explicitAuthed = new Promise<void>((resolve) => {
+      wsExplicit.on('message', (raw) => {
+        if ((JSON.parse(raw.toString('utf8')) as { type?: string }).type === 'authed') {
+          resolve();
+        }
+      });
+    });
+    wsExplicit.send(
+      JSON.stringify({
+        protocol: GATEWAY_WS_PROTOCOL,
+        type: 'auth',
+        requestId: 'auth-explicit',
+        token: explicitToken
+      })
+    );
+    await explicitAuthed;
+    const wsExplicitClosed = new Promise<{ code: number; reason: string }>((resolve) => {
+      wsExplicit.once('close', (code, reason) => resolve({ code, reason: reason.toString('utf8') }));
+    });
+    expect(
+      await clientViaPodB.close('conn-cross-pod-explicit-code', 'slow_consumer_kick', undefined, {
+        closeCode: GatewayWsCloseCode.slowConsumer
+      })
+    ).toEqual({ closed: true });
+    expect(await wsExplicitClosed).toEqual({
+      code: GatewayWsCloseCode.slowConsumer,
+      reason: 'slow_consumer_kick'
+    });
+
+    expect(podB.deps.metrics.snapshot().forwardedRequests).toBeGreaterThanOrEqual(5);
   });
 
   it('cleans up stale cluster routes when send or stream peer forwarding receives 404', async () => {

@@ -252,7 +252,8 @@ export class InboundPoolManager {
         transport,
         requestId,
         GatewayProtocolErrorCode.unsupportedProtocol,
-        `Legacy protocol '${LEGACY_GATEWAY_WS_PROTOCOL}' is no longer supported; please upgrade client to '${GATEWAY_WS_PROTOCOL}'`
+        `Legacy protocol '${LEGACY_GATEWAY_WS_PROTOCOL}' is no longer supported; please upgrade client to '${GATEWAY_WS_PROTOCOL}'`,
+        LEGACY_GATEWAY_WS_PROTOCOL
       );
       transport.close(GatewayWsCloseCode.protocolError, 'upgrade to gw.ws.v2');
       return;
@@ -580,7 +581,7 @@ export class InboundPoolManager {
   async closeLocalConnection(
     connId: string,
     reason = 'closed by control plane',
-    closeCode: number = GatewayWsCloseCode.revoked
+    closeCode: number = resolveDefaultCloseCode(reason)
   ): Promise<boolean> {
     const live = this.liveByConnId.get(connId);
     if (live && !live.closed) {
@@ -1059,8 +1060,26 @@ export class InboundPoolManager {
     transport: GatewayTransportConnection,
     requestId: string | undefined,
     code: GatewayProtocolErrorCode,
-    message: string
+    message: string,
+    protocol: typeof GATEWAY_WS_PROTOCOL | typeof LEGACY_GATEWAY_WS_PROTOCOL = GATEWAY_WS_PROTOCOL
   ): Promise<void> {
+    if (protocol === LEGACY_GATEWAY_WS_PROTOCOL) {
+      // 仅对已识别出的旧版 v1 握手拒帧兼容回传旧协议号，避免旧 CLI 触发未捕获 ZodError 而看不到升级提示。
+      await transport
+        .sendRaw(
+          JSON.stringify({
+            protocol: LEGACY_GATEWAY_WS_PROTOCOL,
+            type: 'error',
+            ...(requestId ? { requestId } : {}),
+            code,
+            message
+          }),
+          { binary: false }
+        )
+        .catch(() => {});
+      return;
+    }
+
     await transport
       .sendMessage({
         protocol: GATEWAY_WS_PROTOCOL,
@@ -1071,6 +1090,13 @@ export class InboundPoolManager {
       })
       .catch(() => {});
   }
+}
+
+function resolveDefaultCloseCode(reason?: string): number {
+  if (reason === 'replaced_by_new_connection') {
+    return GatewayWsCloseCode.replacedByNewConnection;
+  }
+  return GatewayWsCloseCode.revoked;
 }
 
 function createStreamChannel(options: {

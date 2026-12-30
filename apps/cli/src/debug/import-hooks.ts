@@ -5,6 +5,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import type ts from 'typescript';
 
+export const DEBUG_MODULE_CACHE_BUSTER_PREFIX = '#fastgpt-plugin-debug-';
+
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts'];
 const RESOLVE_EXTENSIONS = ['', ...SOURCE_EXTENSIONS, '.js', '.mjs', '.cjs', '.json'];
 const TRANSFORM_PROBE_SOURCE = 'const __fastgptPluginTransformProbe__: number = 1;';
@@ -13,6 +15,12 @@ let hooksRegistered = false;
 let transformModeSupported: boolean | undefined;
 let cachedTypeScriptCompiler: typeof ts | undefined;
 const localRequire = createRequire(import.meta.url);
+
+export function createDebugModuleUrl(filePath: string): string {
+  const url = pathToFileURL(filePath);
+  url.hash = `${DEBUG_MODULE_CACHE_BUSTER_PREFIX}${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return url.href;
+}
 
 export function ensureDebugImportHooks(): void {
   if (hooksRegistered) {
@@ -24,7 +32,7 @@ export function ensureDebugImportHooks(): void {
 
   registerHooks({
     resolve(specifier, context, nextResolve) {
-      const resolved = resolveSpecifier({
+      const resolved = resolveDebugSpecifier({
         specifier,
         parentURL: context.parentURL,
         workspaceRoot
@@ -191,7 +199,7 @@ function formatDiagnosticMessage(compiler: typeof ts, diagnostic: ts.Diagnostic)
   return `${line + 1}:${character + 1} ${message}`;
 }
 
-function resolveSpecifier({
+export function resolveDebugSpecifier({
   specifier,
   parentURL,
   workspaceRoot
@@ -205,20 +213,48 @@ function resolveSpecifier({
   }
 
   if (specifier.startsWith('file:')) {
-    return toFileURL(resolveExistingPath(fileURLToPath(new URL(specifier))));
+    const parsedSpecifier = new URL(specifier);
+    const resolvedPath = resolveExistingPath(fileURLToPath(parsedSpecifier));
+    const inheritedHash =
+      !parsedSpecifier.hash && resolvedPath && !isInsideNodeModules(resolvedPath)
+        ? extractDebugCacheBusterHash(parentURL)
+        : '';
+    return toFileURL(resolvedPath, {
+      search: parsedSpecifier.search,
+      hash: parsedSpecifier.hash || inheritedHash
+    });
   }
 
-  if (specifier.startsWith('./') || specifier.startsWith('../')) {
+  if (
+    specifier.startsWith('./') ||
+    specifier.startsWith('../') ||
+    specifier === '.' ||
+    specifier === '..'
+  ) {
     if (!parentURL?.startsWith('file:')) {
       return null;
     }
 
-    const parentPath = fileURLToPath(new URL(parentURL));
-    return toFileURL(resolveExistingPath(path.resolve(path.dirname(parentPath), specifier)));
+    const parsedParent = new URL(parentURL);
+    const resolvedUrl = new URL(specifier, parsedParent);
+    const resolvedPath = resolveExistingPath(fileURLToPath(resolvedUrl));
+    const inheritedHash =
+      !resolvedUrl.hash && resolvedPath && !isInsideNodeModules(resolvedPath)
+        ? extractDebugCacheBusterHash(parentURL)
+        : '';
+    return toFileURL(resolvedPath, {
+      search: resolvedUrl.search,
+      hash: resolvedUrl.hash || inheritedHash
+    });
   }
 
   if (path.isAbsolute(specifier)) {
-    return toFileURL(resolveExistingPath(specifier));
+    const resolvedPath = resolveExistingPath(specifier);
+    const inheritedHash =
+      resolvedPath && !isInsideNodeModules(resolvedPath)
+        ? extractDebugCacheBusterHash(parentURL)
+        : '';
+    return toFileURL(resolvedPath, { hash: inheritedHash });
   }
 
   if (!workspaceRoot) {
@@ -296,12 +332,39 @@ function resolveExistingPath(targetPath: string): string | null {
   return null;
 }
 
-function toFileURL(targetPath: string | null): string | null {
+function toFileURL(
+  targetPath: string | null,
+  suffix?: { search?: string; hash?: string }
+): string | null {
   if (!targetPath) {
     return null;
   }
 
-  return pathToFileURL(targetPath).href;
+  const url = pathToFileURL(targetPath);
+  if (suffix?.search) {
+    url.search = suffix.search;
+  }
+  if (suffix?.hash) {
+    url.hash = suffix.hash;
+  }
+  return url.href;
+}
+
+function extractDebugCacheBusterHash(parentURL?: string): string {
+  if (!parentURL?.startsWith('file:')) {
+    return '';
+  }
+
+  try {
+    const parsed = new URL(parentURL);
+    return parsed.hash.startsWith(DEBUG_MODULE_CACHE_BUSTER_PREFIX) ? parsed.hash : '';
+  } catch {
+    return '';
+  }
+}
+
+function isInsideNodeModules(filePath: string): boolean {
+  return filePath.split(path.sep).includes('node_modules');
 }
 
 function findWorkspaceRoot(startDir: string): string | undefined {

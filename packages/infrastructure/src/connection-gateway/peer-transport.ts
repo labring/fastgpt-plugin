@@ -35,7 +35,8 @@ export interface NodePeerTransport {
   close(
     route: GatewayConnectionRoute,
     reason?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    closeCode?: number
   ): Promise<{ closed: boolean }>;
   getOutboundEndpointStatus(
     podAddr: string,
@@ -113,12 +114,19 @@ export class HttpNodePeerTransport implements NodePeerTransport {
   async close(
     route: GatewayConnectionRoute,
     reason?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    closeCode?: number
   ): Promise<{ closed: boolean }> {
     return this.forward(
       route.podAddr,
       route.nodeId,
-      (client, effectiveSignal) => client.close(route.connId, reason, effectiveSignal),
+      (client, effectiveSignal) =>
+        client.close(
+          route.connId,
+          reason,
+          effectiveSignal,
+          closeCode !== undefined ? { closeCode } : undefined
+        ),
       { signal, withTimeout: true }
     );
   }
