@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
+import dns from 'node:dns';
 import { readFileSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 
 process.send?.({
@@ -63,6 +65,10 @@ process.on('message', (message) => {
         home: process.env.HOME,
         tmpdir: process.env.TMPDIR,
         pluginIpcTimeoutMs: process.env.PLUGIN_IPC_TIMEOUT_MS,
+        nodeOptions: process.env.NODE_OPTIONS,
+        autoSelectFamily: net.getDefaultAutoSelectFamily(),
+        autoSelectFamilyAttemptTimeout: net.getDefaultAutoSelectFamilyAttemptTimeout(),
+        dnsResultOrder: dns.getDefaultResultOrder(),
         parentSecret: process.env.LOCAL_POOL_PARENT_SECRET,
         httpProxy: process.env.HTTP_PROXY,
         httpsProxy: process.env.HTTPS_PROXY,

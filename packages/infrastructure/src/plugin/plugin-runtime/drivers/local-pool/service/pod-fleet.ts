@@ -84,6 +84,7 @@ export class PodFleet {
       podTimeout: config.podTimeout,
       maxRequests: config.maxRequestsPerPod,
       maxOldSpaceSizeMb: config.maxOldSpaceSizeMb,
+      nodeOptions: config.nodeOptions,
       terminationGracePeriod: config.terminationGracePeriod,
       startupTimeoutMs: config.startupTimeoutMs,
       maxConcurrentRequests: config.maxConcurrentRequestsPerPod,

@@ -16,22 +16,23 @@
     "typescript": "^5.0.0"
   },
   "dependencies": {
-    "tar-stream": "^3.2.2",
-    "tsdown": "catalog:",
-    "@fastgpt-plugin/sdk-factory": "workspace:*",
+    "@fastgpt-plugin/connection-gateway-protocol": "workspace:*",
     "@fastgpt-plugin/domain": "workspace:*",
     "@fastgpt-plugin/infrastructure": "workspace:*",
     "@fastgpt-plugin/interface-adapter": "workspace:*",
+    "@fastgpt-plugin/sdk-factory": "workspace:*",
     "@fastgpt-plugin/usecase": "workspace:*",
     "@fastgpt-sdk/invoke": "catalog:",
     "@fastgpt-sdk/storage": "catalog:",
     "@hono/node-server": "^2.1.6",
     "@t3-oss/env-core": "^0.13.10",
     "dayjs": "^1.11.19",
-    "es-toolkit": "^1.44.0",
+    "es-toolkit": "^1.53.1",
     "glob": "^14.0.6",
-    "hono": "^4.13.16",
+    "hono": "^4.13.26",
     "openai": "catalog:",
+    "tar-stream": "^3.2.2",
+    "tsdown": "catalog:",
     "zod": "catalog:"
   }
 }

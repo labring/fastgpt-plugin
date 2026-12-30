@@ -60,6 +60,12 @@ afterEach(() => {
 });
 
 describe('workflow route', () => {
+  it('returns an empty list when there are no templates', async () => {
+    const response = await createWorkflowApp().request('/api/workflow/list');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ data: [] });
+  });
+
   it('returns workflow template text unchanged without a locale request parameter', async () => {
     workflows.push(workflowTemplate);
     const app = createWorkflowApp();

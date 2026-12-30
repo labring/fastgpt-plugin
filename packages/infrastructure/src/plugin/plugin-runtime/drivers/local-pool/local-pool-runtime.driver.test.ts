@@ -1029,4 +1029,39 @@ describe('LocalPoolPluginRuntimeManager invoke', () => {
 
     await manager.shutdown();
   });
+
+  it('forwards POOL_SERVICE_POD_NODE_OPTIONS from global service config to PluginService', async () => {
+    const previousNodeOptions = process.env.POOL_SERVICE_POD_NODE_OPTIONS;
+    process.env.POOL_SERVICE_POD_NODE_OPTIONS =
+      '--no-network-family-autoselection --dns-result-order=ipv4first';
+
+    let manager: LocalPoolPluginRuntimeManager | undefined;
+    try {
+      vi.resetModules();
+      const { LocalPoolPluginRuntimeManager: FreshManager } = await import(
+        './local-pool-runtime.driver'
+      );
+      (FreshManager as any).instance = undefined;
+      manager = FreshManager.getInstance({
+        mongoClient: mongoClient as any,
+        redisClient: redisClient as any,
+        pluginRepo: pluginRepo as any
+      });
+
+      const [, err] = await manager.register(weatherUniqueId);
+      expect(err).toBeNull();
+      expect(serviceMockState.instances).toHaveLength(1);
+      expect(serviceMockState.instances[0].config).toMatchObject({
+        nodeOptions: '--no-network-family-autoselection --dns-result-order=ipv4first'
+      });
+    } finally {
+      await manager?.shutdown();
+      if (previousNodeOptions === undefined) {
+        delete process.env.POOL_SERVICE_POD_NODE_OPTIONS;
+      } else {
+        process.env.POOL_SERVICE_POD_NODE_OPTIONS = previousNodeOptions;
+      }
+      vi.resetModules();
+    }
+  });
 });

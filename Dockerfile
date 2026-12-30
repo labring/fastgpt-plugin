@@ -16,6 +16,7 @@ FROM base AS deps
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json ./
 COPY apps/server/package.json apps/server/package.json
+COPY packages/connection-gateway-protocol/package.json packages/connection-gateway-protocol/package.json
 COPY packages/domain/package.json packages/domain/package.json
 COPY packages/shared/package.json packages/shared/package.json
 COPY packages/usecase/package.json packages/usecase/package.json
@@ -42,6 +43,7 @@ FROM base AS prod-deps
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json ./
 COPY apps/server/package.json apps/server/package.json
+COPY packages/connection-gateway-protocol/package.json packages/connection-gateway-protocol/package.json
 COPY packages/domain/package.json packages/domain/package.json
 COPY packages/shared/package.json packages/shared/package.json
 COPY packages/usecase/package.json packages/usecase/package.json

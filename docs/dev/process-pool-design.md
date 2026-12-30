@@ -324,6 +324,7 @@ Constraints:
 | `idleTimeout` | `POOL_SERVICE_IDLE_TIMEOUT` | `60000` | Pod idle recycle time in ms |
 | `maxRequestsPerPod` | `POOL_SERVICE_MAX_REQUESTS_PER_POD` | `100` | Maximum requests one Pod can process; `0` disables count-based recycling |
 | `maxOldSpaceSizeMb` | `POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB` | `512` | V8 old-space limit for one Pod process in MB |
+| `nodeOptions` | `POOL_SERVICE_POD_NODE_OPTIONS` | — | Optional `NODE_OPTIONS` string passed to one Pod process |
 | `terminationGracePeriod` | `POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD` | `5000` | Total grace period from graceful shutdown (`host.shutdown` + `SIGTERM`) to forced `SIGKILL` in ms |
 | `startupTimeoutMs` | `POOL_SERVICE_POD_STARTUP_TIMEOUT` | `10000` | Timeout waiting for a Pod to finish `startup()` and emit `client.ready`, in ms |
 | `maxQueueSize` | `POOL_SERVICE_MAX_QUEUE_SIZE` | `500` | Queue length limit for one service |
@@ -392,7 +393,7 @@ Incoming IPC envelopes are parsed against `PluginChannelMessageSchema`. Invalid 
 
 ## Pod Security And Resource Boundary
 
-Each fork uses the plugin directory as `cwd`, ignores stdin, passes a minimal environment, and assigns a private home/tmp directory under the Pod runtime directory. Explicit `execArgv` enables the Node.js Permission Model, grants read access to the plugin entry and runtime SDK, grants write access only to the Pod runtime directory, disables child-process creation, and applies the configured V8 old-space limit. `--allow-net` is added only when `POOL_SERVICE_POD_ALLOW_NET=true`; the variable defaults to disabled, must remain disabled for the production Node 22 image, and is intended for Node 26+ local development when a plugin needs direct network access.
+Each fork uses the plugin directory as `cwd`, ignores stdin, passes a minimal environment, and assigns a private home/tmp directory under the Pod runtime directory. Explicit `execArgv` enables the Node.js Permission Model, grants read access to the plugin entry and runtime SDK, grants write access only to the Pod runtime directory, disables child-process creation, and applies the configured V8 old-space limit. `--allow-net` is added only when `POOL_SERVICE_POD_ALLOW_NET=true`; the variable defaults to disabled, must remain disabled for the production Node 22 image, and is intended for Node 26+ local development when a plugin needs direct network access. `POOL_SERVICE_POD_NODE_OPTIONS` is an operator-trusted override passed directly to each Pod as `NODE_OPTIONS` without flag validation (unset by default; host `NODE_OPTIONS` is not inherited). Because Node.js honors permission-relaxing flags in `NODE_OPTIONS` alongside `--permission`, only supply trusted runtime flags such as network or DNS options.
 
 The production image keeps `/app`, `dist`, and `node_modules` root-owned. The `fastgpt` process writes plugin packages and Pod scratch data beneath `LOCAL_FILE_BASE_PATH`; the image places this under `/runtime/cache`. The storage repository creates directories with mode `0700` and files with mode `0600`. When mounting a volume, mount the writable parent and configure `LOCAL_FILE_BASE_PATH` as a child so initialization can remove and recreate the cache root.
 

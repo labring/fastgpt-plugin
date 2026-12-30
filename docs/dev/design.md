@@ -139,9 +139,9 @@ Current flow:
 3. Plugin Server creates source `debug:tmbId:{tmbId}` and generates a long-lived `connectionKey`. The server persists only `connectionKeyHash`; plaintext key is returned only on creation or refresh.
 4. Local CLI runs `fastgpt-plugin dev` and calls `POST /plugin/debug-sessions/connection-key:exchange` with the `connectionKey`.
 5. Plugin Server validates the connection key, signs a short-lived WebSocket `connectToken`, and returns `gatewayUrl`, `source`, `connectToken`, and `expiresAt`.
-6. CLI connects to Connection Gateway and sends `bind` plus local plugin metadata.
-7. Plugin Server reads metadata through Gateway status and temporarily merges local plugins into the plugin list under the debug source; tool plugins also appear in the tool list.
-8. When FastGPT invokes a debug plugin, Plugin Server publishes a request envelope through Gateway internal API. CLI executes the local plugin and streams results back.
+6. CLI connects to Connection Gateway over `gw.ws.v2` and sends `auth(connectToken)` (Gateway notifies Plugin Server via `POST /api/internal/connection-gateway/events` with `inbound.connected` so Plugin Server verifies the pending record and evicts any previous connection for the same `tmbId`), then sends a regular `plugin-debug.metadata` uplink frame (and again on hot reload).
+7. Upon receiving the `inbound.frame` event, Plugin Server persists metadata in `PluginDebugConnectionStore` (Redis). When listing plugins, it checks liveness against Gateway and temporarily merges local plugins into the debug source plugin list; tool plugins also appear in the tool list.
+8. When FastGPT invokes a debug plugin, Plugin Server opens a stream via Gateway `POST /internal/connections/:connId/stream` (forwarded directly between Pods via lightweight routing in multi-replica deployments). CLI executes the local plugin and streams results back.
 
 ```mermaid
 sequenceDiagram
@@ -154,11 +154,12 @@ sequenceDiagram
     Plugin-->>FastGPT: source, keyId, connectionKey
     CLI->>Plugin: Exchange connectionKey
     Plugin-->>CLI: gatewayUrl, source, connectToken
-    CLI->>Gateway: WSS bind + metadata
+    CLI->>Gateway: WSS auth (gw.ws.v2)
+    Gateway->>Plugin: inbound.connected / metadata frame
     FastGPT->>Plugin: List / invoke debug plugin
-    Plugin->>Gateway: status / request stream
-    Gateway->>CLI: request envelope
-    CLI-->>Gateway: response stream
+    Plugin->>Gateway: /internal/connections/:connId/stream
+    Gateway->>CLI: stream.open (plugin-debug.run)
+    CLI-->>Gateway: stream.data / stream.end
     Gateway-->>Plugin: NDJSON stream
     Plugin-->>FastGPT: tool stream
 ```
@@ -168,16 +169,16 @@ Debug APIs:
 | API | Description |
 | --- | --- |
 | `POST /plugin/debug-sessions` | Enable a `tmbId`-scoped debug channel. |
-| `POST /plugin/debug-sessions/key:refresh` | Refresh the long-lived connection key and close the old Gateway session. |
+| `POST /plugin/debug-sessions/key:refresh` | Refresh the long-lived connection key and close the old Gateway connection. |
 | `POST /plugin/debug-sessions/connection-key:exchange` | Exchange the long-lived key for short-lived WebSocket connection info. |
 | `GET /plugin/debug-sessions/:tmbId` | Get debug channel status and mounted local plugins. |
-| `POST /plugin/debug-sessions/:tmbId/revoke` | Close the current debug session; key semantics are controlled by server-side state. |
+| `POST /plugin/debug-sessions/:tmbId/revoke` | Close the current debug connection; key semantics are controlled by server-side state. |
 
-Debug source plugin queries are handled by `DebugPluginRepoOverlay`. It splits requested sources into debug sources and regular sources. Debug sources read local plugin metadata from Gateway session metadata; regular sources continue to read from the persistent plugin repository; results are merged afterwards.
+Debug source plugin queries are handled by `DebugPluginRepoOverlay`. It splits requested sources into debug sources and regular sources. Debug sources read local plugin metadata from Plugin Server's `PluginDebugConnectionStore` after checking liveness with Gateway; regular sources continue to read from the persistent plugin repository; results are merged afterwards.
 
-Debug invocation is handled by `ConnectionGatewayDebugRuntimeManager`. It requires a connected Gateway session with `ownerAlive=true`, then sends a `plugin-debug.run` envelope carrying the target `eventName` (`run` for tools, `check` for moderation plugins). CLI receives only a short-lived connect token and does not need `CONNECTION_GATEWAY_AUTH_TOKEN` or `JWT_SECRET`.
+Debug invocation is handled by `ConnectionGatewayDebugRuntimeManager`. It checks that the active connection in `PluginDebugConnectionStore` is connected with `ownerAlive=true` via Gateway, then opens `/internal/connections/:connId/stream` with a `plugin-debug.run` envelope carrying the target `eventName` (`run` for tools, `check` for moderation plugins). CLI receives only a short-lived connect token and does not need `CONNECTION_GATEWAY_AUTH_TOKEN` or `JWT_SECRET`.
 
-For Connection Gateway long-connection protocol, sessions, mailbox, owner leases, and limits, see [Connection Gateway Design](./connection-gateway-design.md).
+For Connection Gateway's dual-role connection pool architecture, `gw.ws.v2` protocol, Pod-to-Pod direct forwarding, uplink sinks, and limits, see [Connection Gateway Design](./connection-gateway-design.md). For upgrading from v1, see [Connection Gateway v2 Upgrade Guide](../upgrade/connection-gateway-v2.md).
 
 ## System-Level Plugin Management
 
@@ -234,6 +235,7 @@ Environment variables provide default runtime parameters and global limits:
 | `POOL_SERVICE_MAX_REQUESTS_PER_POD` | Maximum requests one Pod can process before replacement; this reduces memory leak risk from long-running processes. |
 | `POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB` | V8 old-space limit for one Pod process, in MB. |
 | `POOL_SERVICE_POD_ALLOW_NET` | Whether to add Node `--allow-net` to Pod processes. Defaults to `false`; keep it disabled for the Node 22 production Docker image, and enable it only for Node 26+ local development when a plugin needs direct network access. This is not runtime SSRF protection. |
+| `POOL_SERVICE_POD_NODE_OPTIONS` | Optional `NODE_OPTIONS` string passed to each Pod process (empty by default; host `NODE_OPTIONS` is not inherited). |
 | `POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD` | Time between `SIGTERM` and forced `SIGKILL`, in milliseconds. |
 | `POOL_SERVICE_MAX_QUEUE_SIZE` | Maximum request queue capacity for one plugin service. New requests are rejected after this limit. |
 | `POOL_SERVICE_QUEUE_TIMEOUT` | Maximum time a request can wait in queue for an available Pod, in milliseconds. |
@@ -248,7 +250,7 @@ Pod startup errors are recorded and classified. Consecutive non-timeout startup 
 
 ### Local Runtime Security Boundary
 
-The local-pool runtime starts each Pod with an explicit working directory, a minimal environment, isolated home and temporary directories, bounded V8 old space, and Node.js file-system permissions. IPC messages are schema-validated, and reverse host calls are authorized from plugin manifest permissions. Pod shutdown targets the whole POSIX process group and escalates from `SIGTERM` to `SIGKILL` after the configured grace period.
+The local-pool runtime starts each Pod with an explicit working directory, a minimal environment, isolated home and temporary directories, bounded V8 old space, and Node.js file-system permissions. IPC messages are schema-validated, and reverse host calls are authorized from plugin manifest permissions. Pod shutdown targets the whole POSIX process group and escalates from `SIGTERM` to `SIGKILL` after the configured grace period. `POOL_SERVICE_POD_NODE_OPTIONS` is an operator-trusted override forwarded directly to Pods as `NODE_OPTIONS` without flag validation (unset by default; host `NODE_OPTIONS` is not inherited). Because Node.js honors permission-relaxing flags in `NODE_OPTIONS` alongside `--permission`, only configure trusted runtime flags.
 
 In the production image, `/app` remains root-owned and read-only to the `fastgpt` user. Runtime cache files live under the writable `LOCAL_FILE_BASE_PATH`; the image default is `/runtime/cache/fastgpt-plugin`. Cache directories use mode `0700`, and cache files use mode `0600`.
 

@@ -29,6 +29,7 @@ import {
 
 const LOCAL_DEBUG_RUNTIME_GLOBAL_KEY = '__FASTGPT_PLUGIN_LOCAL_DEBUG_RUNTIME__';
 const LOCAL_DEBUG_REPLY_MARK = '__localDebugReply__';
+export const DEFAULT_LOCAL_DEBUG_READY_TIMEOUT_MS = 30_000;
 
 type LocalDebugReplyDescriptor<TResult = unknown, TOutput = unknown> = {
   [LOCAL_DEBUG_REPLY_MARK]: true;
@@ -225,8 +226,29 @@ export class LocalDebugRuntime {
     this.rejectReady(error);
   }
 
-  async waitUntilReady(): Promise<void> {
-    await this.readyPromise;
+  async waitUntilReady(timeoutMs = DEFAULT_LOCAL_DEBUG_READY_TIMEOUT_MS): Promise<void> {
+    if (this.settled || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      await this.readyPromise;
+      return;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`Local debug plugin did not become ready within ${timeoutMs}ms`));
+      }, timeoutMs);
+      if (typeof timer === 'object' && timer && 'unref' in timer) {
+        timer.unref();
+      }
+    });
+
+    try {
+      await Promise.race([this.readyPromise, timeoutPromise]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
   }
 
   async shutdown(options?: { reason?: string; timeoutMs?: number }): Promise<void> {

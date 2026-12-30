@@ -75,9 +75,9 @@ FastGPT Marketplace 是插件分发渠道，用于集中展示和分发官方及
 使用 Claude Code、Codex 或其他 Agent 工具时，可直接复制下面的提示词：
 
 ```plaintext
-请根据以下 FastGPT 官方插件开发 Skill 开发插件：
+请根据以下 FastGPT 插件开发 Skill 开发插件：
 
-https://raw.githubusercontent.com/labring/fastgpt-official-plugins/refs/heads/main/.agents/skills/develop-fastgpt-plugin/SKILL.md
+https://raw.githubusercontent.com/labring/fastgpt-community-plugins/refs/heads/main/.agents/skills/develop-fastgpt-plugin/SKILL.md
 
 执行要求：
 
@@ -301,7 +301,7 @@ pnpx @fastgpt-plugin/cli debug . --run --input-file input.json --secrets-file se
 本地 debug 的边界：
 
 - `ctx.invoke.uploadFile()` 使用本地虚拟实现，默认输出到 `.fastgpt-plugin-debug/uploads`。
-- `ctx.invoke.createModelClient()` 等依赖 FastGPT 平台鉴权与计费的宿主能力不在本地模拟环境提供虚拟实现；验证模型反向调用时，请使用 `pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev` 远程联调连接支持 `model:invoke` 的 FastGPT 测试环境（无 `usageId` 的纯调试调用不产生账单，验证计费需走带用量记录的工作流/对话路径或安装插件后测试）。
+- `ctx.invoke.createModelClient()` 等依赖 FastGPT 平台鉴权与计费的宿主能力不在本地模拟环境提供虚拟实现；验证模型反向调用时，请使用 `pnpx @fastgpt-plugin/cli dev` 远程联调连接支持 `model:invoke` 的 FastGPT 测试环境（无 `usageId` 的纯调试调用不产生账单，验证计费需走带用量记录的工作流/对话路径或安装插件后测试）。
 - 本地 debug 不模拟生产子进程池、真实 Node.js IPC、网络环境、服务端超时和队列调度。
 - 反向调用宿主能力只适合验证插件侧调用参数和错误处理。
 - 上架官方插件前仍需在测试环境中手动安装插件并完成端到端测试。

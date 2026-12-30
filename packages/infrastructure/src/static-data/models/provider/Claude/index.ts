@@ -44,6 +44,19 @@ const models: ProviderConfigType = {
     },
     {
       type: ModelTypeEnum.llm,
+      model: 'claude-opus-5-6',
+      maxContext: 1000000,
+      maxTokens: 128000,
+      quoteMaxToken: 200000,
+      vision: true,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['low', 'medium', 'high', 'xhigh'],
+      toolChoice: true,
+      showTopP: false
+    },
+    {
+      type: ModelTypeEnum.llm,
       model: 'claude-opus-4-8',
       maxContext: 1000000,
       maxTokens: 128000,
@@ -78,6 +91,19 @@ const models: ProviderConfigType = {
       reasoning: true,
       reasoningEffort: true,
       reasoningEffortList: ['none', 'low', 'medium', 'high', 'xhigh'],
+      toolChoice: true,
+      showTopP: false
+    },
+    {
+      type: ModelTypeEnum.llm,
+      model: 'claude-sonnet-5-6',
+      maxContext: 1000000,
+      maxTokens: 128000,
+      quoteMaxToken: 200000,
+      vision: true,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['low', 'medium', 'high', 'xhigh'],
       toolChoice: true,
       showTopP: false
     },

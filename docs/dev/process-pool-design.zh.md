@@ -324,6 +324,7 @@ Pod 启动失败分为两类：
 | `idleTimeout` | `POOL_SERVICE_IDLE_TIMEOUT` | `60000` | Pod 空闲回收时间，单位 ms |
 | `maxRequestsPerPod` | `POOL_SERVICE_MAX_REQUESTS_PER_POD` | `100` | 单个 Pod 最大处理请求数，`0` 表示不按次数回收 |
 | `maxOldSpaceSizeMb` | `POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB` | `512` | 单个 Pod 进程的 V8 old space 上限，单位 MB |
+| `nodeOptions` | `POOL_SERVICE_POD_NODE_OPTIONS` | — | 可选，透传给单个 Pod 进程的 `NODE_OPTIONS` 字符串 |
 | `terminationGracePeriod` | `POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD` | `5000` | 从优雅关闭（`host.shutdown` + `SIGTERM`）到强制 `SIGKILL` 的总等待时间，单位 ms |
 | `startupTimeoutMs` | `POOL_SERVICE_POD_STARTUP_TIMEOUT` | `10000` | 等待 Pod 完成 `startup()` 并发出 `client.ready` 的超时时间，单位 ms |
 | `maxQueueSize` | `POOL_SERVICE_MAX_QUEUE_SIZE` | `500` | 单个 service 队列长度上限 |
@@ -392,7 +393,7 @@ client.request(method, args)
 
 ## Pod 安全与资源边界
 
-每次 fork 都使用插件目录作为 `cwd`，忽略 stdin，只传入最小环境变量，并在 Pod runtime 目录下分配私有 home/tmp 目录。显式 `execArgv` 启用 Node.js Permission Model，只授予插件入口和 runtime SDK 读取权限，只授予 Pod runtime 目录写入权限，禁止创建子进程，并设置 V8 old space 上限。仅当 `POOL_SERVICE_POD_ALLOW_NET=true` 时才添加 `--allow-net`；该变量默认关闭，生产 Node 22 镜像应保持关闭，Node 26+ 本地开发按需开启。
+每次 fork 都使用插件目录作为 `cwd`，忽略 stdin，只传入最小环境变量，并在 Pod runtime 目录下分配私有 home/tmp 目录。显式 `execArgv` 启用 Node.js Permission Model，只授予插件入口和 runtime SDK 读取权限，只授予 Pod runtime 目录写入权限，禁止创建子进程，并设置 V8 old space 上限。仅当 `POOL_SERVICE_POD_ALLOW_NET=true` 时才添加 `--allow-net`；该变量默认关闭，生产 Node 22 镜像应保持关闭，Node 26+ 本地开发按需开启。`POOL_SERVICE_POD_NODE_OPTIONS` 属于运维信任级覆盖项，会在不做参数校验的情况下直接作为 `NODE_OPTIONS` 传给每个 Pod（默认留空，不继承宿主 `NODE_OPTIONS`）。由于 Node.js 在启用 `--permission` 时同样会生效 `NODE_OPTIONS` 中的权限放宽参数，请仅配置可信的运行时参数（例如网络或 DNS 选项）。
 
 生产镜像中的 `/app`、`dist` 和 `node_modules` 由 root 持有。`fastgpt` 进程在 `LOCAL_FILE_BASE_PATH` 下写入插件包和 Pod scratch 数据，镜像将该路径放在 `/runtime/cache` 下。文件存储仓储使用 `0700` 创建目录，使用 `0600` 创建文件。挂载 volume 时应挂载可写父目录，并将 `LOCAL_FILE_BASE_PATH` 配置为其子目录，使初始化逻辑可以删除并重建 cache 根目录。
 

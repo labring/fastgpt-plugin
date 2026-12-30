@@ -49,7 +49,11 @@ function getWorkflowTemplateDir() {
   const target = workflowTemplateDirs.find((dir) => {
     if (!existsSync(dir)) return false;
 
-    return readdirSync(dir, { withFileTypes: true }).some(
+    const entries = readdirSync(dir, { withFileTypes: true });
+    // 允许只保留占位文件的空模板目录，避免继续读取旧构建中的模板。
+    if (entries.every((entry) => !entry.isDirectory())) return true;
+
+    return entries.some(
       (entry) => entry.isDirectory() && existsSync(path.join(dir, entry.name, 'workflow.json'))
     );
   });

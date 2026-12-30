@@ -1,42 +1,46 @@
-import type { ConnectionGatewayMetricsPort } from '@domain/ports/connection-gateway/metrics.port';
 import type {
-  ConnectionGatewayMetrics,
-  ConnectionGatewayResourceLimits
-} from '@domain/value-objects/connection-gateway.vo';
+  GatewayMetrics,
+  GatewayResourceLimits,
+  GatewayRole
+} from '@fastgpt-plugin/connection-gateway-protocol';
 
-export class InMemoryConnectionGatewayMetrics implements ConnectionGatewayMetricsPort {
+export class InMemoryConnectionGatewayMetrics {
   private activeConnections = 0;
-  private activeSessions = 0;
-  private inFlightRequests = 0;
+  private inFlightStreams = 0;
   private streamBufferBytes = 0;
   private slowConsumers = 0;
-  private ownerLeaseExpiries = 0;
-  private mailboxLag = 0;
+  private forwardedRequests = 0;
   private redisRoundTripMs = 0;
+  private ownedEndpoints = 0;
+  private connectedEndpoints = 0;
+  private failedDeliveries = 0;
 
   constructor(
     private readonly nodeId: string,
-    private readonly limits: ConnectionGatewayResourceLimits
+    private readonly roles: GatewayRole[],
+    private readonly limits: GatewayResourceLimits
   ) {}
 
-  snapshot(): ConnectionGatewayMetrics {
+  snapshot(): GatewayMetrics {
     return {
       nodeId: this.nodeId,
+      roles: [...this.roles],
       activeConnections: this.activeConnections,
-      activeSessions: this.activeSessions,
-      inFlightRequests: this.inFlightRequests,
+      inFlightStreams: this.inFlightStreams,
       streamBufferBytes: this.streamBufferBytes,
       slowConsumers: this.slowConsumers,
-      ownerLeaseExpiries: this.ownerLeaseExpiries,
-      mailbox: {
-        lag: this.mailboxLag,
-        redisRoundTripMs: this.redisRoundTripMs
+      forwardedRequests: this.forwardedRequests,
+      redisRoundTripMs: this.redisRoundTripMs,
+      outbound: {
+        ownedEndpoints: this.ownedEndpoints,
+        connectedEndpoints: this.connectedEndpoints,
+        failedDeliveries: this.failedDeliveries
       },
       limits: {
         maxConnections: this.limits.maxConnections,
-        maxSessionsPerSubject: this.limits.maxSessionsPerSubject,
-        maxInFlightPerSession: this.limits.maxInFlightPerSession,
-        maxEnvelopeBytes: this.limits.maxEnvelopeBytes
+        maxInFlightPerConnection: this.limits.maxInFlightPerConnection,
+        maxFrameBytes: this.limits.maxFrameBytes,
+        slowConsumerBufferBytes: this.limits.slowConsumerBufferBytes
       }
     };
   }
@@ -49,20 +53,12 @@ export class InMemoryConnectionGatewayMetrics implements ConnectionGatewayMetric
     this.activeConnections = Math.max(0, this.activeConnections - 1);
   }
 
-  recordSessionOpened(): void {
-    this.activeSessions += 1;
+  recordStreamStarted(): void {
+    this.inFlightStreams += 1;
   }
 
-  recordSessionClosed(): void {
-    this.activeSessions = Math.max(0, this.activeSessions - 1);
-  }
-
-  recordRequestStarted(): void {
-    this.inFlightRequests += 1;
-  }
-
-  recordRequestCompleted(): void {
-    this.inFlightRequests = Math.max(0, this.inFlightRequests - 1);
+  recordStreamCompleted(): void {
+    this.inFlightStreams = Math.max(0, this.inFlightStreams - 1);
   }
 
   recordStreamBufferBytes(bytes: number): void {
@@ -73,15 +69,21 @@ export class InMemoryConnectionGatewayMetrics implements ConnectionGatewayMetric
     this.slowConsumers += 1;
   }
 
-  recordOwnerLeaseExpiry(): void {
-    this.ownerLeaseExpiries += 1;
-  }
-
-  recordMailboxLag(lag: number): void {
-    this.mailboxLag = Math.max(0, lag);
+  recordForwardedRequest(): void {
+    this.forwardedRequests += 1;
   }
 
   recordRedisRoundTrip(durationMs: number): void {
     this.redisRoundTripMs = Math.max(0, durationMs);
   }
+
+  setOutboundCounts(counts: { ownedEndpoints: number; connectedEndpoints: number }): void {
+    this.ownedEndpoints = Math.max(0, counts.ownedEndpoints);
+    this.connectedEndpoints = Math.max(0, counts.connectedEndpoints);
+  }
+
+  recordOutboundDeliveryFailure(): void {
+    this.failedDeliveries += 1;
+  }
 }
+

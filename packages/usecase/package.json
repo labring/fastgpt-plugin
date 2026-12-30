@@ -11,7 +11,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "es-toolkit": "^1.44.0",
+    "es-toolkit": "^1.53.1",
     "zod": "catalog:"
   },
   "devDependencies": {

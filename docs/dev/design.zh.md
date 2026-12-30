@@ -139,9 +139,9 @@ FastGPT-Plugin 支持多种运行时：
 3. Plugin Server 创建 `debug:tmbId:{tmbId}` source，并生成长期 `connectionKey`。服务端只持久化 `connectionKeyHash`；明文 key 只在创建或刷新时返回。
 4. 本地 CLI 运行 `fastgpt-plugin dev`，用 `connectionKey` 调用 `POST /plugin/debug-sessions/connection-key:exchange`。
 5. Plugin Server 校验 connection key，签发短期 WebSocket `connectToken`，返回 `gatewayUrl`、`source`、`connectToken` 和 `expiresAt`。
-6. CLI 连接 Connection Gateway，发送 `bind` 和本地插件 metadata。
-7. Plugin Server 通过 Gateway status 读取 metadata，把本地插件临时合并进 debug source 下的插件列表，其中工具插件同时进入工具列表。
-8. FastGPT 调用 debug 插件时，Plugin Server 通过 Gateway internal API 发布 request envelope，CLI 执行本地插件并流式回传结果。
+6. CLI 使用 `gw.ws.v2` 协议连接 Connection Gateway，发送 `auth(connectToken)` 完成鉴权（Gateway 回调 `POST /api/internal/connection-gateway/events` 发送 `inbound.connected`，由 Plugin Server 校验 pending 记录并顶替同 `tmbId` 旧连接），随后通过普通业务帧 `plugin-debug.metadata` 上报本地插件清单（热更新同理）。
+7. Plugin Server 收到 `inbound.frame` 事件后将元数据落盘到 `PluginDebugConnectionStore`（Redis）；查询插件列表时结合 Gateway 在线态校验，将本地插件临时合并进 debug source 下的插件列表，其中工具插件同时进入工具列表。
+8. FastGPT 调用 debug 插件时，Plugin Server 通过 Gateway `POST /internal/connections/:connId/stream` 打开透明流（多副本时由 Gateway 按轻路由直连目标 Pod 转发），CLI 执行本地插件并流式回传结果。
 
 ```mermaid
 sequenceDiagram
@@ -154,11 +154,12 @@ sequenceDiagram
     Plugin-->>FastGPT: source, keyId, connectionKey
     CLI->>Plugin: Exchange connectionKey
     Plugin-->>CLI: gatewayUrl, source, connectToken
-    CLI->>Gateway: WSS bind + metadata
+    CLI->>Gateway: WSS auth (gw.ws.v2)
+    Gateway->>Plugin: inbound.connected / metadata frame
     FastGPT->>Plugin: List / invoke debug plugin
-    Plugin->>Gateway: status / request stream
-    Gateway->>CLI: request envelope
-    CLI-->>Gateway: response stream
+    Plugin->>Gateway: /internal/connections/:connId/stream
+    Gateway->>CLI: stream.open (plugin-debug.run)
+    CLI-->>Gateway: stream.data / stream.end
     Gateway-->>Plugin: NDJSON stream
     Plugin-->>FastGPT: tool stream
 ```
@@ -168,16 +169,16 @@ sequenceDiagram
 | API | 说明 |
 | --- | --- |
 | `POST /plugin/debug-sessions` | 开启 `tmbId` 维度的调试通道。 |
-| `POST /plugin/debug-sessions/key:refresh` | 刷新长期 connection key，并关闭旧 Gateway session。 |
+| `POST /plugin/debug-sessions/key:refresh` | 刷新长期 connection key，并关闭旧 Gateway 连接。 |
 | `POST /plugin/debug-sessions/connection-key:exchange` | 用长期 key 兑换短期 WebSocket 连接信息。 |
 | `GET /plugin/debug-sessions/:tmbId` | 查询调试通道状态和已挂载的本地插件。 |
-| `POST /plugin/debug-sessions/:tmbId/revoke` | 关闭当前调试 session，保留 key 语义由服务端状态控制。 |
+| `POST /plugin/debug-sessions/:tmbId/revoke` | 关闭当前调试连接，保留 key 语义由服务端状态控制。 |
 
-调试 source 的插件查询由 `DebugPluginRepoOverlay` 处理。它会把请求中的 debug sources 与普通 sources 分桶：debug sources 从 Gateway session metadata 中读取本地插件，普通 sources 继续从持久化插件仓储读取，最后合并结果。
+调试 source 的插件查询由 `DebugPluginRepoOverlay` 处理。它会把请求中的 debug sources 与普通 sources 分桶：debug sources 从 Plugin Server 本地的 `PluginDebugConnectionStore` 读取插件 metadata 并向 Gateway 校验在线态，普通 sources 继续从持久化插件仓储读取，最后合并结果。
 
-调试调用由 `ConnectionGatewayDebugRuntimeManager` 处理。它要求 Gateway session 处于 connected 且 ownerAlive，随后发送 `plugin-debug.run` envelope，其中携带目标 `eventName`（工具为 `run`，内容审查插件为 `check`）。CLI 只拿短期 connect token，不需要 `CONNECTION_GATEWAY_AUTH_TOKEN` 或 `JWT_SECRET`。
+调试调用由 `ConnectionGatewayDebugRuntimeManager` 处理。它先通过 `PluginDebugConnectionStore` 与 Gateway 确认连接处于 connected 且 `ownerAlive=true`，随后通过 `/internal/connections/:connId/stream` 发送 `plugin-debug.run` envelope，其中携带目标 `eventName`（工具为 `run`，内容审查插件为 `check`）。CLI 只拿短期 connect token，不需要 `CONNECTION_GATEWAY_AUTH_TOKEN` 或 `JWT_SECRET`。
 
-Connection Gateway 的长连接协议、session、mailbox、owner lease 和资源限制见 [Connection Gateway 设计文档](./connection-gateway-design.zh.md)。
+Connection Gateway 的双角色连接池架构、`gw.ws.v2` 协议、Pod 间直连转发、上行事件 Sink 和资源限制见 [Connection Gateway 设计文档](./connection-gateway-design.zh.md)；从旧版 v1 升级见 [Connection Gateway v2 升级指南](../upgrade/connection-gateway-v2.zh.md)。
 
 ## 系统级插件管理
 
@@ -234,6 +235,7 @@ Connection Gateway 的长连接协议、session、mailbox、owner lease 和资�
 | `POOL_SERVICE_MAX_REQUESTS_PER_POD` | 单个 Pod 最大处理请求数；超过后自动替换，用于降低长期运行导致的内存泄露风险。 |
 | `POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB` | 单个 Pod 进程的 V8 old space 上限，单位为 MB。 |
 | `POOL_SERVICE_POD_ALLOW_NET` | 是否向 Pod 添加 Node `--allow-net`。默认 `false`；生产 Docker 使用 Node 22 时保持关闭，仅在 Node 26+ 本地开发且插件需要直接联网时设为 `true`。该开关不提供运行时 SSRF 防护。 |
+| `POOL_SERVICE_POD_NODE_OPTIONS` | 可选，透传给每个 Pod 进程的 `NODE_OPTIONS` 字符串（默认留空，不继承宿主的 `NODE_OPTIONS`）。 |
 | `POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD` | 从 `SIGTERM` 到强制 `SIGKILL` 的等待时间，单位为毫秒。 |
 | `POOL_SERVICE_MAX_QUEUE_SIZE` | 单插件 service 请求队列最大容量；超过后拒绝新请求。 |
 | `POOL_SERVICE_QUEUE_TIMEOUT` | 请求在队列中等待可用 Pod 的最长时间，单位为毫秒。 |
@@ -248,7 +250,7 @@ Pod 启动错误会被记录并分类。连续非超时启动失败达到阈值�
 
 ### 本地运行时安全边界
 
-local-pool 为每个 Pod 设置明确的工作目录、最小环境变量、独立 home/tmp 目录、V8 old space 上限和 Node.js 文件系统权限。IPC 消息经过 schema 校验，插件反向调用宿主能力时按 manifest 权限授权。Pod 关闭时会终止整个 POSIX 进程组，并在宽限期结束后从 `SIGTERM` 升级为 `SIGKILL`。
+local-pool 为每个 Pod 设置明确的工作目录、最小环境变量、独立 home/tmp 目录、V8 old space 上限和 Node.js 文件系统权限。IPC 消息经过 schema 校验，插件反向调用宿主能力时按 manifest 权限授权。Pod 关闭时会终止整个 POSIX 进程组，并在宽限期结束后从 `SIGTERM` 升级为 `SIGKILL`。`POOL_SERVICE_POD_NODE_OPTIONS` 属于运维信任级覆盖项，会在不做参数校验的情况下直接作为 `NODE_OPTIONS` 传给 Pod（默认留空，不继承宿主 `NODE_OPTIONS`）。由于 Node.js 在启用 `--permission` 时同样会生效 `NODE_OPTIONS` 中的权限放宽参数，请仅配置可信的运行时参数。
 
 生产镜像中的 `/app` 由 root 持有，`fastgpt` 用户只读访问。运行时 cache 写入独立的 `LOCAL_FILE_BASE_PATH`，镜像默认路径为 `/runtime/cache/fastgpt-plugin`。cache 目录权限为 `0700`，cache 文件权限为 `0600`。
 

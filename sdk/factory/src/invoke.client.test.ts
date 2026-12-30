@@ -659,7 +659,6 @@ describe('InvokeClient.chatCompletion & createModelClient', () => {
           scope: { datasetIds: ['ds-1'] },
           query: { text: 'How does FastGPT work?' },
           retrieval: { mode: 'embedding', embeddingWeight: 0.5 },
-          rerank: { enabled: false },
           queryExtension: { enabled: false },
           result: { topk: 20, similarity: 0 }
         }
@@ -714,7 +713,6 @@ describe('InvokeClient.chatCompletion & createModelClient', () => {
           scope: { datasetIds: ['ds-1'] },
           query: { text: 'rolling upgrade' },
           retrieval: { mode: 'embedding', embeddingWeight: 0.5 },
-          rerank: { enabled: false },
           queryExtension: { enabled: false },
           result: { topk: 20, similarity: 0 }
         }
@@ -796,7 +794,6 @@ describe('InvokeClient.chatCompletion & createModelClient', () => {
         scope: { datasetIds: ['ds-1', 'ds-2'] },
         query: { text: 'FastGPT' },
         retrieval: { mode: 'embedding', embeddingWeight: 0.5 },
-        rerank: { enabled: false },
         queryExtension: { enabled: false },
         result: { topk: 20, similarity: 0 }
       });

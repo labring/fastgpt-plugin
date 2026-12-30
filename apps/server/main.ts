@@ -12,6 +12,7 @@ import { getErrText } from '@shared/utils/err';
 import deps, { internalPluginInvokeTokenService, pruneExpiredPluginUploads } from './src/deps';
 import { init } from './src/init';
 import { makeDebugSessionRoute } from './src/routes/debug-session.route';
+import { makeGatewayEventsRoute } from './src/routes/gateway-events.route';
 import { makeInternalInvokeRoute } from './src/routes/internal-invoke.route';
 import { makeModelRoute } from './src/routes/model.route';
 import { makeModerationRoute } from './src/routes/moderation.route';
@@ -32,6 +33,7 @@ logger.debug({
 
 const modelRoute = makeModelRoute(deps);
 const debugSessionRoute = makeDebugSessionRoute(deps);
+const gatewayEventsRoute = makeGatewayEventsRoute(deps);
 const pluginRoute = makePluginRoute(deps);
 const pluginServiceFeatureRoute = makePluginServiceFeatureRoute();
 const runtimeRoute = makeRuntimeRoute(deps);
@@ -58,6 +60,7 @@ if (internalPluginInvokeTokenService) {
 
 app.route('/api', modelRoute);
 app.route('/api', debugSessionRoute);
+app.route('/api', gatewayEventsRoute);
 app.route('/api', pluginRoute);
 app.route('/api', pluginServiceFeatureRoute);
 app.route('/api', runtimeRoute);

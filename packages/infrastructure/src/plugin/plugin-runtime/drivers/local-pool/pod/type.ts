@@ -38,6 +38,8 @@ export interface PluginPodOptions {
   maxRequests: number;
   /** 单个插件进程的 V8 heap 上限，单位 MB */
   maxOldSpaceSizeMb?: number;
+  /** 透传给单个插件进程的 NODE_OPTIONS */
+  nodeOptions?: string;
   /** SIGTERM 后等待 SIGKILL 的时间，单位毫秒 */
   terminationGracePeriod?: number;
   /** 等待插件发出 ready 信号的超时时间，单位毫秒 */

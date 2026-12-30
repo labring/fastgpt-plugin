@@ -13,6 +13,7 @@ export const LOCAL_POOL_GLOBAL_SERVICE_CONFIG: LocalPoolGlobalServiceConfigType 
   idleTimeout: env.POOL_SERVICE_IDLE_TIMEOUT,
   maxRequestsPerPod: env.POOL_SERVICE_MAX_REQUESTS_PER_POD,
   maxOldSpaceSizeMb: env.POOL_SERVICE_POD_MAX_OLD_SPACE_SIZE_MB,
+  nodeOptions: env.POOL_SERVICE_POD_NODE_OPTIONS,
   terminationGracePeriod: env.POOL_SERVICE_POD_TERMINATION_GRACE_PERIOD,
   startupTimeoutMs: env.POOL_SERVICE_POD_STARTUP_TIMEOUT,
   maxQueueSize: env.POOL_SERVICE_MAX_QUEUE_SIZE,

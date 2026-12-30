@@ -89,6 +89,8 @@ export class PluginPod {
 
     return new Promise((resolve, reject) => {
       try {
+        const podNodeOptions = this.options.nodeOptions?.trim();
+
         this.process = fork(runtime.pluginPath, [], {
           cwd: runtime.pluginDirectory,
           detached: process.platform !== 'win32',
@@ -102,6 +104,7 @@ export class PluginPod {
             TEMP: runtime.tempDirectory,
             TMP: runtime.tempDirectory,
             TMPDIR: runtime.tempDirectory,
+            ...(podNodeOptions ? { NODE_OPTIONS: podNodeOptions } : {}),
             ...collectProxyEnv()
           }
         });

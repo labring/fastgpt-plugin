@@ -2,6 +2,11 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import {
+  ConnectionGatewayClient,
+  HmacGatewayConnectToken
+} from '@fastgpt-plugin/connection-gateway-protocol';
+
 import { CoworkerdConfigSchema, CoworkerdPluginConfigSchema } from '@domain/entities/plugin-coworkerd.entity';
 import { failureResult, successResult } from '@domain/value-objects/result.vo';
 import { serverEnv } from '@infrastructure/env';
@@ -9,6 +14,7 @@ import { LocalFileStorageRepo } from '@infrastructure/file-storage/local-file-st
 import { RemoteFileStorageRepo } from '@infrastructure/file-storage/remote-file-storage.repo';
 import { FileTTLManager } from '@infrastructure/file-ttl/file-ttl.impl';
 import { getRuntimeMetrics } from '@infrastructure/metrics';
+import { RedisPluginDebugConnectionStore } from '@infrastructure/plugin/debug-connection.store';
 import { DebugPluginRepoOverlay } from '@infrastructure/plugin/debug-plugin.repo';
 import { RedisPluginDebugSessionRepo } from '@infrastructure/plugin/debug-session.repo';
 import { InternalPluginInvokeTokenService } from '@infrastructure/plugin/invoke/internal-invoke-token.service';
@@ -58,6 +64,22 @@ export const fileTTLManager = new FileTTLManager({
   publicRemoteFileStorageRepo
 });
 
+export const redisClient = RedisClient.getInstance();
+
+export const pluginDebugConnectionStore = new RedisPluginDebugConnectionStore(
+  redisClient.getClient,
+  serverEnv.CONNECTION_GATEWAY_DEBUG_SESSION_TTL_MS
+);
+
+export const gatewayClient = serverEnv.CONNECTION_GATEWAY_BASE_URL
+  ? new ConnectionGatewayClient({
+      baseUrl: serverEnv.CONNECTION_GATEWAY_BASE_URL,
+      authToken: serverEnv.CONNECTION_GATEWAY_AUTH_TOKEN ?? ''
+    })
+  : undefined;
+
+export const gatewayTokenSigner = new HmacGatewayConnectToken(serverEnv.JWT_SECRET);
+
 const mongoPluginRepo = PluginRepo.getInstance({
   localFileStorageRepo,
   mongoClient,
@@ -76,8 +98,8 @@ export const pruneExpiredPluginUploads = () => mongoPluginRepo.pruneExpiredUploa
 
 export const pluginRepo = new DebugPluginRepoOverlay({
   fallback: mongoPluginRepo,
-  gatewayBaseUrl: serverEnv.CONNECTION_GATEWAY_BASE_URL,
-  authToken: serverEnv.CONNECTION_GATEWAY_AUTH_TOKEN ?? '',
+  debugConnectionStore: pluginDebugConnectionStore,
+  gatewayClient,
   remoteDebugEnabled: serverEnv.REMOTE_DEBUG_ENABLED
 });
 
@@ -86,7 +108,6 @@ export const pluginPKGFileResolver = new PluginPKFFileResolver({
 });
 
 export const urlFileFetcher = new URLFileFetcher();
-export const redisClient = RedisClient.getInstance();
 
 const localPoolPluginRuntimeManager =
   serverEnv.PLUGIN_RUNTIME_MODE === 'localPool'
@@ -94,8 +115,8 @@ const localPoolPluginRuntimeManager =
     : undefined;
 const connectionGatewayDebugRuntimeManager = new ConnectionGatewayDebugRuntimeManager({
   enabled: serverEnv.REMOTE_DEBUG_ENABLED,
-  baseUrl: serverEnv.CONNECTION_GATEWAY_BASE_URL,
-  authToken: serverEnv.CONNECTION_GATEWAY_AUTH_TOKEN ?? '',
+  debugConnectionStore: pluginDebugConnectionStore,
+  gatewayClient,
   requestTimeoutMs: serverEnv.CONNECTION_GATEWAY_DEBUG_REQUEST_TIMEOUT_MS
 });
 
@@ -259,7 +280,10 @@ const deps = {
   toolManager,
   moderationManager,
   pluginRuntimeManager,
-  pluginDebugSessionRepo
+  pluginDebugSessionRepo,
+  pluginDebugConnectionStore,
+  gatewayClient,
+  gatewayTokenSigner
 };
 
 export default deps;

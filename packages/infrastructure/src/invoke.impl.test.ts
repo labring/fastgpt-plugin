@@ -397,9 +397,29 @@ describe('InvokeManager', () => {
       scope: { datasetIds: ['ds-1'] },
       query: { text: 'create dataset' },
       retrieval: { mode: 'embedding', embeddingWeight: 0.5 },
-      rerank: { enabled: false },
       queryExtension: { enabled: false },
       result: { topk: 20, similarity: 0 }
+    });
+
+    // 显式关闭或开启 rerank 时必须原样透传，不与省略态混淆
+    fetchMock.mockClear();
+    await manager.datasetSearch({
+      scope: { datasetIds: ['ds-1'] },
+      query: { text: 'explicit disable' },
+      rerank: { enabled: false }
+    });
+    expect(JSON.parse(fetchMock.mock.calls[0]![1]?.body as string)).toMatchObject({
+      rerank: { enabled: false }
+    });
+
+    fetchMock.mockClear();
+    await manager.datasetSearch({
+      scope: { datasetIds: ['ds-1'] },
+      query: { text: 'explicit enable' },
+      rerank: { enabled: true, modelId: 'rerank-1' }
+    });
+    expect(JSON.parse(fetchMock.mock.calls[0]![1]?.body as string)).toMatchObject({
+      rerank: { enabled: true, modelId: 'rerank-1', weight: 0.5 }
     });
   });
 
