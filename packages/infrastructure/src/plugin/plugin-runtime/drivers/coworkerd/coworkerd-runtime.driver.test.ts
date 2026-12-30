@@ -752,4 +752,40 @@ describe('CoworkerdPluginRuntimeDriver', () => {
     expect(probeErr).toBeNull();
     expect(probeRes).toEqual({ ok: true });
   });
+
+  it('releases the half_open lease when registerForTenant fails locally before reaching Coworkerd, and ignores missing reverseContext', async () => {
+    const f = fixture({ circuitBreakerOptions: { failureThreshold: 1, resetTimeoutMs: 20, halfOpenMaxCalls: 1 } });
+    // Register once and trip breaker on a transport error
+    await f.driver.register(id);
+    f.ingressFetch.mockRejectedValueOnce(new TypeError('fetch failed'));
+    expect((await f.invoke())[1]).not.toBeNull();
+
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Missing/mismatched reverseContext must NOT close half_open or consume the probe lease
+    const [, badCtxErr] = await f.driver.invoke({
+      uniqueId: id,
+      eventName: 'run',
+      payload: {},
+      returnStream: false
+    });
+    expect(badCtxErr).not.toBeNull();
+
+    // Force a brand-new unregistered plugin whose resolveWorkerCode fails before any network call
+    const otherId = { pluginId: 'other-plugin', version: '1.0.0', etag: 'e2' };
+    f.resolveWorkerCode.mockResolvedValueOnce(failureResult(new Error('artifact missing')));
+    const [, regFailErr] = await f.driver.invoke({
+      uniqueId: otherId,
+      eventName: 'run',
+      payload: {},
+      returnStream: false,
+      options: f.options
+    });
+    expect(regFailErr).not.toBeNull();
+
+    // The lease must have been released so the next invoke can probe and close the breaker
+    const [okRes, okErr] = await f.invoke();
+    expect(okErr).toBeNull();
+    expect(okRes).toEqual({ ok: true });
+  });
 });

@@ -625,6 +625,17 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
       );
     }
 
+    const reverseContext = arg.options?.internalInvoke;
+    if (
+      !reverseContext ||
+      !arg.options?.invocationId ||
+      reverseContext.gatewayUrl.replace(/\/+$/, '') !==
+        this.config.internalInvokeGatewayUrl!.replace(/\/+$/, '')
+    ) {
+      this.metrics.recordInvocationFailed({ ...metricAttributes, failureKind: 'unknown' });
+      return this.failed(new Error('Missing or mismatched reverse-invoke context'));
+    }
+
     const breakerLease = this.circuitBreaker.tryAcquire();
     if (!breakerLease.acquired) {
       this.metrics.recordInvocationFailed({ ...metricAttributes, failureKind: 'circuit_breaker_open' });
@@ -635,15 +646,11 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
     }
 
     let breakerSettled = false;
+    let upstreamReached = false;
     try {
-      const reverseContext = arg.options?.internalInvoke;
-      if (!reverseContext || !arg.options?.invocationId || reverseContext.gatewayUrl.replace(/\/+$/, '') !== this.config.internalInvokeGatewayUrl!.replace(/\/+$/, '')) {
-        throw new Error('Missing or mismatched reverse-invoke context');
-      }
       const tenantIdOverride = isTenantIsolated ? resolveCoworkerdTeamTenantId(teamId!) : undefined;
       const [, registrationError] = await this.registerForTenant(arg.uniqueId, tenantIdOverride);
       if (registrationError) {
-        breakerSettled = true;
         this.metrics.recordInvocationFailed({ ...metricAttributes, failureKind: mapErrorToFailureKind(registrationError) });
         return failureResult(registrationError);
       }
@@ -676,6 +683,7 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
         const invokeSignal = arg.options?.signal
           ? AbortSignal.any([arg.options.signal, cancellation.signal])
           : cancellation.signal;
+        upstreamReached = true;
         const result = await this.ingress.invoke<R, S>({
           tenantId: deployment.tenantId, workerId: deployment.workerId, pluginId: arg.uniqueId.pluginId,
           eventName: arg.eventName, payload: arg.payload, returnStream: arg.returnStream,
@@ -710,8 +718,10 @@ export class CoworkerdPluginRuntimeDriver implements PluginRuntimeManagerPort<Co
         if (!streamTransferred) { this.requests.delete(cancellation); cancellation.abort(); }
       }
     } catch (error) {
-      this.circuitBreaker.recordFailure(error);
-      breakerSettled = true;
+      if (upstreamReached) {
+        this.circuitBreaker.recordFailure(error);
+        breakerSettled = true;
+      }
       this.metrics.recordInvocationFailed({ ...metricAttributes, failureKind: mapErrorToFailureKind(error) });
       return this.failed(error);
     } finally {

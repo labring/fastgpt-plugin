@@ -253,4 +253,56 @@ describe('Worker artifact upload lifecycle', () => {
     expect(result).toEqual({ runtimeRegistrationRequired: true });
     expect(f.objects.get(f.key)?.toString()).toBe(newArtifact.toString());
   });
+
+  it('rejects re-uploading an active plugin from the same source when artifact code changed under the same gateway URL', async () => {
+    const { createHash } = await import('node:crypto');
+    const makeArtifact = (gatewayUrl: string, code: string) =>
+      Buffer.from(
+        JSON.stringify({
+          format: 'fastgpt-worker-v1',
+          invokeGatewayUrl: gatewayUrl,
+          code,
+          sha256: createHash('sha256').update(code).digest('hex')
+        })
+      );
+    const gatewayUrl = 'https://same.invalid/internal/plugin-invoke/v1';
+    const storedArtifact = makeArtifact(gatewayUrl, 'tampered-code');
+    const incomingArtifact = makeArtifact(gatewayUrl, 'original-code');
+    const f = fixture({ existing: true, artifact: storedArtifact });
+    f.installation.findOne.mockReturnValue({
+      lean: async () => ({ _id: 'inst-1', etag: id.etag, status: 'active' })
+    } as never);
+    f.artifactBuilder.build.mockResolvedValue(successResult(incomingArtifact));
+
+    const [result, err] = await create(f);
+    expect(result).toBeNull();
+    expect(err?.reason.en).toContain('Worker artifact changed for this plugin identity');
+    expect(f.objects.get(f.key)?.toString()).toBe(storedArtifact.toString());
+    expect(f.storage.save).not.toHaveBeenCalled();
+  });
+
+  it('saves S3 artifact before updating MongoDB workerArtifactHash during JIT rebuild and skips Mongo update on S3 failure', async () => {
+    const order: string[] = [];
+    const f = fixture({ existing: true });
+    f.objects.set(`${id.pluginId}/${id.version}/${id.etag}/index.js`, Buffer.from('index-code'));
+    f.storage.save.mockImplementation(async (input) => {
+      order.push('s3');
+      f.objects.set(input.fileKey, Buffer.isBuffer(input.file) ? input.file : Buffer.from('index'));
+      return successResult(file);
+    });
+    f.model.updateOne.mockImplementation(async () => {
+      order.push('mongo');
+      return {};
+    });
+
+    const [, okErr] = await f.repo.getWorkerArtifact(id, { forceRebuild: true });
+    expect(okErr).toBeNull();
+    expect(order).toEqual(['s3', 'mongo']);
+
+    order.length = 0;
+    f.storage.save.mockResolvedValueOnce(failureResult({ en: 's3 down', 'zh-CN': 's3 不可用' }) as never);
+    const [, failErr] = await f.repo.getWorkerArtifact(id, { forceRebuild: true });
+    expect(failErr).not.toBeNull();
+    expect(order).toEqual([]);
+  });
 });

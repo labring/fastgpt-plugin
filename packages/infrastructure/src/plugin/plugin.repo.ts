@@ -45,6 +45,7 @@ import { ErrorCode } from '@infrastructure/errors/error.registry';
 import { PluginTagsNameMap } from '@infrastructure/static-data/plugin-tag';
 import type { MongoPluginSchemaType } from '@infrastructure/storage/mongo/models/plugin.model';
 
+import { getLogger, mod } from '../logger';
 import { MongoClient } from '../storage/mongo';
 
 import { isGatewayConfigRefresh } from './plugin-runtime/drivers/coworkerd/worker-artifact';
@@ -1449,7 +1450,15 @@ export class PluginRepo implements PluginRepoPort {
             if (exists) {
               const [stored, readError] = await this.deps.privateRemoteFileStorageRepo.getBuffer(artifactKey);
               if (readError) return failureResult(readError);
-              needsRefresh = isGatewayConfigRefresh(stored, artifact);
+              if (!stored.equals(artifact)) {
+                needsRefresh = isGatewayConfigRefresh(stored, artifact);
+                if (!needsRefresh) {
+                  return failureResult({
+                    en: 'Worker artifact changed for this plugin identity; publish a new plugin version',
+                    'zh-CN': '该插件身份的 Worker 产物已变化，请发布新的插件版本'
+                  });
+                }
+              }
             }
             if (needsRefresh) {
               const [, artifactError] = await persistArtifact();
@@ -1709,16 +1718,6 @@ export class PluginRepo implements PluginRepoPort {
       return failureResult(buildErr);
     }
 
-    const artifactHash = createHash('sha256').update(artifact).digest('hex');
-    try {
-      await this.deps.mongoClient.getModel('plugin').updateOne(
-        uniqueId,
-        { $set: { workerArtifactHash: artifactHash } }
-      );
-    } catch {
-      // Non-fatal if mongo metadata update fails
-    }
-
     const [, saveErr] = await this.deps.privateRemoteFileStorageRepo.save({
       fileKey: artifactKey,
       fileName: 'artifact.json',
@@ -1727,6 +1726,21 @@ export class PluginRepo implements PluginRepoPort {
     });
     if (saveErr) {
       return failureResult(saveErr);
+    }
+
+    const artifactHash = createHash('sha256').update(artifact).digest('hex');
+    try {
+      await this.deps.mongoClient.getModel('plugin').updateOne(
+        uniqueId,
+        { $set: { workerArtifactHash: artifactHash } }
+      );
+    } catch (mongoErr) {
+      getLogger(mod.plugin).warn('Failed to update workerArtifactHash after JIT artifact save', {
+        pluginId: uniqueId.pluginId,
+        version: uniqueId.version,
+        etag: uniqueId.etag,
+        error: mongoErr
+      });
     }
 
     return successResult(artifact);
