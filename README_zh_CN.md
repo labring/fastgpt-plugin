@@ -19,7 +19,7 @@ FastGPT 已有系统工具已经迁移到这个仓库，新工具也将在这个
 
 - [x]  系统工具
 - [x]  App 模板
-- [x]  模型预设
+- [x]  模型预设（仅官方维护，暂不接受社区 PR）
 - [ ]  RAG 算法
 - [ ]  Agent 策略
 - [ ]  第三方接入
@@ -69,6 +69,7 @@ npx @fastgpt-plugin/cli create dx-hello --type tool --dependency-mode catalog
 ## 文档
 
 - [版本记录](./CHANGELOG.md)
+- [贡献指南](./CONTRIBUTING.md)
 - [开发规范](./dev_zh_CN.md)
 - [v1.0.0 更新文档](./docs/upgrade/v1.0.0.zh.md)
 - [项目架构](./docs/dev/architecture.zh.md)

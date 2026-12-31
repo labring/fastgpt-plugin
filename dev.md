@@ -136,6 +136,14 @@ Keep variables and helper functions close to where they are used. Extract helper
 
 ## Model Presets
 
+> [!IMPORTANT]
+> Built-in model presets and providers under `packages/infrastructure/src/static-data/models/**` are maintained **exclusively by the FastGPT team** and will transition to officially maintained `.pkg` packages.
+>
+> This section is for **internal maintainer reference only**. Community PRs adding or modifying model presets or providers are not accepted.
+>
+> - To use custom or OpenAI-compatible models, configure them directly in the FastGPT console.
+> - For official third-party model provider partnership or onboarding, please contact `cloud-native-yang@sealos.io`.
+
 Model provider presets now live under `packages/infrastructure/src/static-data/models/provider`.
 
 To add or update a model provider:
