@@ -5,11 +5,13 @@ import { createOpenAPIHono, createRoute, R } from '@infrastructure/hono/utils/re
 
 export type PluginServiceFeatureRouteDeps = {
   remoteDebugEnabled?: boolean;
+  serverVersion: string;
 };
 
-export const makePluginServiceFeatureRoute = (deps: PluginServiceFeatureRouteDeps = {}) => {
+export const makePluginServiceFeatureRoute = (deps: PluginServiceFeatureRouteDeps) => {
   const route = createOpenAPIHono();
   const remoteDebugEnabled = deps.remoteDebugEnabled ?? serverEnv.REMOTE_DEBUG_ENABLED;
+  const { serverVersion } = deps;
 
   route.openapi(
     createRoute({
@@ -35,7 +37,8 @@ export const makePluginServiceFeatureRoute = (deps: PluginServiceFeatureRouteDep
     }),
     (c) =>
       R.success(c, {
-        remoteDebug: remoteDebugEnabled
+        remoteDebug: remoteDebugEnabled,
+        version: serverVersion
       })
   );
 

@@ -21,10 +21,12 @@ import {
 import { failureResult, type Result, successResult } from '@domain/value-objects/result.vo';
 import type { UsecaseLogger } from '@usecase/logger.port';
 
+import { assertPluginEngineCompatibility } from './plugin-engine-compatibility';
 import { forEachPkgFile } from './plugin-pkg-files';
 import {
   disableAndUnregisterReplacedPlugins,
-  listReplacedActivePlugins,
+  listActivePluginsForReplacement,
+  removeIncompatibleActivePluginVersions,
   rollbackFailedPluginActivation
 } from './plugin-replace-active';
 import { nonSystemSourceArgs } from './plugin-source';
@@ -36,6 +38,7 @@ export type PluginInstallUCDeps = {
   pluginRepo: PluginRepoPort;
   pluginRuntimeManager: PluginRuntimeManagerPort;
   logger: UsecaseLogger;
+  serverVersion?: string;
 };
 
 const DEFAULT_BATCH_DOWNLOAD_SIZE = 5;
@@ -83,7 +86,7 @@ const downloadPluginFile = async (
 };
 
 const persistInstallPkg = async (
-  deps: Pick<PluginInstallUCDeps, 'pluginPKGFileResolver' | 'pluginRepo'>,
+  deps: Pick<PluginInstallUCDeps, 'pluginPKGFileResolver' | 'pluginRepo' | 'serverVersion'>,
   pkgFile: FileObject,
   source: PluginSourceType
 ) => {
@@ -96,8 +99,20 @@ const persistInstallPkg = async (
     return failureResult(parseErr);
   }
 
+  const [, compatErr] = assertPluginEngineCompatibility({
+    plugin: parsed.info,
+    serverVersion: deps.serverVersion
+  });
+  if (compatErr) {
+    return failureResult(compatErr);
+  }
+
   const uniqueId = PluginUniqueIdSchema.parse(parsed.info);
-  const [replacedPlugins, replacedErr] = await listReplacedActivePlugins(deps.pluginRepo, uniqueId);
+  const [replacementPlan, replacedErr] = await listActivePluginsForReplacement(
+    deps.pluginRepo,
+    uniqueId,
+    deps.serverVersion
+  );
   if (replacedErr) {
     return failureResult(replacedErr);
   }
@@ -117,7 +132,8 @@ const persistInstallPkg = async (
     pluginType: parsed.info.type,
     runtimeRegistrationRequired: createResult.runtimeRegistrationRequired,
     replacedInstallationIds: createResult.replacedInstallationIds,
-    replacedPlugins
+    replacedPlugins: replacementPlan.replacedPlugins,
+    incompatibleVersions: replacementPlan.incompatibleVersions
   });
 };
 
@@ -163,7 +179,11 @@ const installDownloadedItem = async ({
       }
 
       const [persisted, persistErr] = await persistInstallPkg(
-        { pluginPKGFileResolver: deps.pluginPKGFileResolver, pluginRepo: deps.pluginRepo },
+        {
+          pluginPKGFileResolver: deps.pluginPKGFileResolver,
+          pluginRepo: deps.pluginRepo,
+          serverVersion: deps.serverVersion
+        },
         pkgFile,
         source
       );
@@ -181,7 +201,8 @@ const installDownloadedItem = async ({
         pluginType,
         runtimeRegistrationRequired,
         replacedInstallationIds,
-        replacedPlugins
+        replacedPlugins,
+        incompatibleVersions
       } = persisted;
 
       if (isRunnablePluginType(pluginType)) {
@@ -217,6 +238,24 @@ const installDownloadedItem = async ({
           failedInstalls.push({
             url,
             reason: replaceErr.reason
+          });
+          return;
+        }
+
+        const [, removeIncompatErr] = await removeIncompatibleActivePluginVersions({
+          pluginRepo: deps.pluginRepo,
+          pluginRuntimeManager: deps.pluginRuntimeManager,
+          logger: deps.logger,
+          pluginId: uniqueId.pluginId,
+          source,
+          incompatibleVersions,
+          serverVersion: deps.serverVersion
+        });
+
+        if (removeIncompatErr) {
+          failedInstalls.push({
+            url,
+            reason: removeIncompatErr.reason
           });
           return;
         }

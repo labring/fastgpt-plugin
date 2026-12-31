@@ -480,6 +480,7 @@ function makeFallbackRepo({
     confirmPlugin: vi.fn(),
     rollbackPluginActivation: vi.fn(),
     deletePendingPlugin: vi.fn().mockResolvedValue(successResult({})),
+    getPluginMetaById: vi.fn(),
     getPluginById: vi.fn(),
     getPluginsByPluginId: vi.fn().mockResolvedValue(successResult([])),
     getPluginByUserPluginId: vi.fn(),

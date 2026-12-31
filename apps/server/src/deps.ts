@@ -23,6 +23,8 @@ import { MongoClient } from '@infrastructure/storage/mongo/index';
 import { createS3Clients } from '@infrastructure/storage/s3';
 import { URLFileFetcher } from '@infrastructure/utils/url-file-fetcher';
 
+import { getPluginServerVersion } from './version';
+
 export const mongoClient = MongoClient.getInstance();
 export const { privateClients: s3PrivateClients, publicClients: s3PublicClients } =
   createS3Clients();
@@ -102,19 +104,22 @@ export const pluginRuntimeManager = new CompositePluginRuntimeManager({
 export const toolManager = ToolManager.getInstance({
   pluginRepo,
   pluginRuntimeManager,
-  fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL
+  fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL,
+  getServerVersion: getPluginServerVersion
 });
 
 export const moderationManager = ModerationManager.getInstance({
   pluginRepo,
   pluginRuntimeManager,
-  fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL
+  fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL,
+  getServerVersion: getPluginServerVersion
 });
 
 export const externalDatasetManager = ExternalDatasetManager.getInstance({
   pluginRepo,
   pluginRuntimeManager,
-  fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL
+  fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL,
+  getServerVersion: getPluginServerVersion
 });
 
 export const pluginDebugSessionRepo = new RedisPluginDebugSessionRepo(
@@ -137,7 +142,10 @@ const deps = {
   pluginDebugSessionRepo,
   pluginDebugConnectionStore,
   gatewayClient,
-  gatewayTokenSigner
+  gatewayTokenSigner,
+  get serverVersion() {
+    return getPluginServerVersion();
+  }
 };
 
 export default deps;

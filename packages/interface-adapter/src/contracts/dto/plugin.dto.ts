@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { PluginTagSchema, PluginTypeSchema } from '@domain/entities/plugin-base.entity';
+import { PluginEnginesSchema } from '@domain/value-objects/plugin/plugin-engines.vo';
 
 import { booleanQueryParam, I18nStringDTOSchema } from './common.dto';
 
@@ -32,7 +33,8 @@ export const PluginBaseDTOSchema = z.object({
   permission: z.array(z.string()).optional(),
   description: I18nStringDTOSchema.optional(),
   tags: z.array(z.string()).optional(),
-  versionDescription: I18nStringDTOSchema.describe('Plugin version description').optional()
+  versionDescription: I18nStringDTOSchema.describe('Plugin version description').optional(),
+  engines: PluginEnginesSchema.optional()
 });
 
 export const PluginListItemDTOSchema = PluginBaseDTOSchema.omit({

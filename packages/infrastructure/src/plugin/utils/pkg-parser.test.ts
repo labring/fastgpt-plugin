@@ -167,5 +167,34 @@ describe('parsePkg', () => {
 
     expect(parsed).toBeNull();
     expect(err?.reason.en).toBe('Failed to read plugin package');
+    expect(err?.code).toBe('http.bad_request');
+  });
+
+  it('validates manifest engines.pluginServer and rejects blank or invalid SemVer ranges', async () => {
+    const validPkg = await createPkg({
+      lastModDate: new Date('2026-01-01T00:00:00Z'),
+      manifest: {
+        ...baseManifest,
+        engines: { pluginServer: '>=1.4.0 <2.0.0' }
+      }
+    });
+    const [validParsed, validErr] = await parsePkg({ input: validPkg });
+    expect(validErr).toBeNull();
+    expect(validParsed?.info.engines).toEqual({ pluginServer: '>=1.4.0 <2.0.0' });
+
+    for (const badRange of ['   ', 'not-a-semver']) {
+      const pkg = await createPkg({
+        lastModDate: new Date('2026-01-01T00:00:00Z'),
+        manifest: {
+          ...baseManifest,
+          engines: { pluginServer: badRange }
+        }
+      });
+
+      const [parsed, err] = await parsePkg({ input: pkg });
+
+      expect(parsed).toBeNull();
+      expect(err?.code).toBe('http.validation_failed');
+    }
   });
 });
