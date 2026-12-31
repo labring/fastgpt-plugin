@@ -1,4 +1,7 @@
+import json5 from 'json5';
 import { describe, expect, it } from 'vitest';
+
+import { ModelPresetDataSchema } from '@domain/entities/model-preset.entity';
 
 import { parsePkg } from '../plugin/utils/pkg-parser';
 import {
@@ -38,6 +41,37 @@ describe('buildModelPresetPackages', () => {
     for (let index = 0; index < firstBuild.length; index++) {
       expect(firstBuild[index]!.etag).toBe(secondBuild[index]!.etag);
       expect(firstBuild[index]!.buffer.equals(secondBuild[index]!.buffer)).toBe(true);
+
+      const pkg = firstBuild[index]!;
+      const [parsed, err] = await parsePkg({ input: pkg.buffer });
+      expect(err, `${pkg.fileName} parse error`).toBeNull();
+      expect(parsed?.info.type).toBe('model');
+      expect(parsed?.files.presets).toBeDefined();
+
+      const presets = ModelPresetDataSchema.parse(
+        json5.parse(parsed!.files.presets!.buffer.toString())
+      );
+      const parsedImageNames = new Set(
+        [...(parsed!.files.logos ?? []), ...(parsed!.files.assets ?? [])].map(
+          (file) => file.filename
+        )
+      );
+
+      if (!/^https?:\/\//i.test(presets.provider.avatar)) {
+        expect(
+          parsedImageNames.has(presets.provider.avatar),
+          `${pkg.fileName} missing parsed provider logo ${presets.provider.avatar}`
+        ).toBe(true);
+      }
+
+      for (const channel of presets.aiproxyChannels) {
+        if (channel.avatarFile) {
+          expect(
+            parsedImageNames.has(channel.avatarFile),
+            `${pkg.fileName} missing parsed channel avatar ${channel.avatarFile}`
+          ).toBe(true);
+        }
+      }
     }
   });
 

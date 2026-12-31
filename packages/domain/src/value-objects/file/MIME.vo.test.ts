@@ -85,6 +85,34 @@ describe('detectMimeTypeFromContent', () => {
       )
     ).toBe('image/svg+xml');
   });
+
+  it('detects SVG documents with XML declarations, DOCTYPE, comments, or BOM while keeping plain XML as application/xml', () => {
+    expect(
+      detectMimeTypeFromContent(
+        Buffer.from(
+          '<?xml version="1.0" standalone="no"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg viewBox="0 0 1024 1024"></svg>'
+        )
+      )
+    ).toBe('image/svg+xml');
+
+    expect(
+      detectMimeTypeFromContent(
+        Buffer.from('\uFEFF<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg"></svg>')
+      )
+    ).toBe('image/svg+xml');
+
+    expect(
+      detectMimeTypeFromContent(
+        Buffer.from('<!-- Generator: Figma -->\n<svg viewBox="0 0 24 24"></svg>')
+      )
+    ).toBe('image/svg+xml');
+
+    expect(
+      detectMimeTypeFromContent(
+        Buffer.from('<?xml version="1.0" encoding="UTF-8"?><note><to>FastGPT</to></note>')
+      )
+    ).toBe('application/xml');
+  });
 });
 
 describe('detectFileMimeType', () => {
