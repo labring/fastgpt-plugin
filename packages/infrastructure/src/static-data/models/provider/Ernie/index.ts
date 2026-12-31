@@ -191,6 +191,11 @@ const models: ProviderConfigType = {
       defaultToken: 512,
       maxToken: 8000,
       vision: false
+    },
+    {
+      type: ModelTypeEnum.rerank,
+      model: 'bce-reranker-base',
+      batchSize: 64
     }
   ]
 };

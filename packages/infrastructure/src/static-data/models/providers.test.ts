@@ -3,7 +3,10 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import baai from './provider/BAAI';
+import ernie from './provider/Ernie';
 import { aiproxyChannels } from './providers';
+import { ProviderConfigSchema } from './type';
 
 const MODEL_LOGO_EXTENSIONS = new Set(['svg', 'png', 'jpeg', 'webp', 'jpg']);
 const channelAvatarDir = path.resolve(__dirname, 'channel-avatar');
@@ -43,4 +46,20 @@ describe('static AIProxy channel presets', () => {
       website: 'https://qianfan.cloud.baidu.com'
     });
   });
+});
+
+it('publishes the Qianfan rerank request limit independently of the BAAI preset', () => {
+  const bce = ProviderConfigSchema.parse(ernie).list.find(
+    ({ model }) => model === 'bce-reranker-base'
+  );
+  expect(bce).toEqual({
+    type: 'rerank',
+    model: 'bce-reranker-base',
+    batchSize: 64
+  });
+  const bge = ProviderConfigSchema.parse(baai).list.find(
+    ({ model }) => model === 'bge-reranker-v2-m3'
+  );
+  expect(bge).toMatchObject({ type: 'rerank', maxToken: 8192 });
+  expect(bge).not.toHaveProperty('batchSize');
 });
