@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { EmbeddingModelItemSchema, LLMModelItemSchema, ModelTypeEnum } from './model.entity';
+import {
+  EmbeddingModelItemSchema,
+  LLMModelItemSchema,
+  ModelTypeEnum,
+  RerankModelItemSchema
+} from './model.entity';
 
 const baseLlmModel = {
   provider: 'Test',
@@ -92,4 +97,29 @@ describe('EmbeddingModelItemSchema', () => {
     const omitted = EmbeddingModelItemSchema.parse(baseEmbeddingModel);
     expect(omitted.vision).toBeUndefined();
   });
+});
+
+describe('RerankModelItemSchema', () => {
+  const base = { type: ModelTypeEnum.rerank, provider: 'Test', model: 'rerank', name: 'Rerank' };
+
+  it.each([
+    {},
+    { maxToken: 8192 },
+    { batchSize: 64 },
+    { maxBatchToken: 32768 },
+    { maxToken: 8192, batchSize: 64, maxBatchToken: 32768 }
+  ])('preserves configured limits without filling missing ones: %j', (limits) => {
+    const model = { ...base, ...limits };
+    expect(RerankModelItemSchema.parse(model)).toStrictEqual(model);
+  });
+
+  it.each(['batchSize', 'maxBatchToken', 'maxToken'])(
+    'requires a positive integer for %s when provided',
+    (key) => {
+      expect(RerankModelItemSchema.parse({ ...base, [key]: 1 })).toHaveProperty(key, 1);
+      for (const value of [0, -1, 1.5, '64']) {
+        expect(RerankModelItemSchema.safeParse({ ...base, [key]: value }).success).toBe(false);
+      }
+    }
+  );
 });
