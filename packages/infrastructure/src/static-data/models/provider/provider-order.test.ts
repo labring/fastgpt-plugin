@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { ModelTypeEnum, type ProviderConfigType } from '../type';
+import {
+  ConfigModelItemSchema,
+  ModelTypeEnum,
+  ProviderConfigSchema,
+  type ProviderConfigType
+} from '../type';
 
 declare global {
   interface ImportMeta {
@@ -20,6 +25,37 @@ const typeRank: Record<string, number> = {
   [ModelTypeEnum.tts]: 3,
   [ModelTypeEnum.stt]: 4
 };
+
+describe('static model preset fields', () => {
+  const presets = providerConfigs.flatMap(({ list }) => list);
+
+  it('validates all provider presets without dropping fields', () => {
+    for (const config of providerConfigs) {
+      expect(ProviderConfigSchema.parse(config)).toStrictEqual(config);
+    }
+  });
+
+  it('requires maxToken only for embeddings and keeps the LLM maxTokens field distinct', () => {
+    const embedding = { type: 'embedding', model: 'embed', defaultToken: 512 };
+    expect(ConfigModelItemSchema.safeParse(embedding).success).toBe(false);
+    expect(ConfigModelItemSchema.safeParse({ ...embedding, maxToken: 8192 }).success).toBe(true);
+    expect(ConfigModelItemSchema.safeParse({ type: 'rerank', model: 'rank' }).success).toBe(true);
+    const llm = presets.find(({ type }) => type === 'llm');
+    expect(ConfigModelItemSchema.safeParse({ ...llm, maxTokens: undefined }).success).toBe(false);
+  });
+
+  it.each([
+    ['llm', 'maxToken'],
+    ['embedding', 'maxBatchToken'],
+    ['rerank', 'maxTokens'],
+    ['tts', 'batchSize'],
+    ['stt', 'maxToken']
+  ])('rejects %s presets with a misplaced %s', (type, key) => {
+    const preset = presets.find((item) => item.type === type);
+    expect(preset).toBeDefined();
+    expect(ConfigModelItemSchema.safeParse({ ...preset, [key]: 64 }).success).toBe(false);
+  });
+});
 
 describe('static model provider ordering', () => {
   it.each(providerConfigs)(
