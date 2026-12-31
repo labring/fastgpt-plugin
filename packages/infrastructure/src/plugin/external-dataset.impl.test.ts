@@ -88,7 +88,8 @@ describe('ExternalDatasetManager', () => {
 
   const createManager = (
     plugin: ReturnType<typeof makeExternalDatasetPlugin>,
-    invokeResult: unknown
+    invokeResult: unknown,
+    options?: { getServerVersion?: () => string }
   ) => {
     const pluginRepo = {
       listVersions: vi.fn().mockResolvedValue(successResult([{ version: '1.0.0' }])),
@@ -109,7 +110,8 @@ describe('ExternalDatasetManager', () => {
       manager: new (ExternalDatasetManager as any)({
         pluginRepo,
         pluginRuntimeManager,
-        fastgptBaseUrl: 'http://localhost:3000'
+        fastgptBaseUrl: 'http://localhost:3000',
+        ...(options?.getServerVersion ? { getServerVersion: options.getServerVersion } : {})
       }) as ExternalDatasetManager,
       pluginRepo,
       pluginRuntimeManager
@@ -295,5 +297,30 @@ describe('ExternalDatasetManager', () => {
     const [, detailServerErr] = await manager.detail({ pluginId: 'dify-dataset' });
     expect(detailServerErr?.code).not.toBe(ErrorCode.notFound);
     expect(detailServerErr?.code).not.toBe(ErrorCode.pluginRuntimePluginNotFound);
+  });
+
+  it('rejects incompatible externalDataset plugin before invoking runtime', async () => {
+    const plugin = ExternalDatasetSchema.parse({
+      ...makeExternalDatasetPlugin(['search']),
+      engines: { pluginServer: '>=1.5.0' }
+    });
+    const { manager, pluginRuntimeManager } = createManager(
+      plugin,
+      { chunks: [] },
+      { getServerVersion: () => '1.3.2' }
+    );
+
+    const [, err] = await manager.search({
+      pluginId: 'dify-dataset',
+      input: { query: 'hello', topK: 5 },
+      secrets: { apiKey: 'sk-test' },
+      systemVar
+    });
+
+    expect(err?.code).toBe(ErrorCode.operationFailed);
+    expect(err?.reason.en).toContain('>=1.5.0');
+    expect(err?.reason.en).toContain('1.3.2');
+    expect(err?.reason['zh-CN']).toContain('>=1.5.0');
+    expect(pluginRuntimeManager.invoke).not.toHaveBeenCalled();
   });
 });

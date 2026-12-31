@@ -136,7 +136,7 @@ function parseManifestByType(
 }
 
 function validateManifestEngines(
-  manifest: ToolManifestType | ModerationManifestType,
+  manifest: ToolManifestType | ModerationManifestType | ExternalDatasetManifestType,
   errors: string[]
 ): void {
   const pluginServerRange = manifest.engines?.pluginServer;

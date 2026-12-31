@@ -118,7 +118,8 @@ export const moderationManager = ModerationManager.getInstance({
 export const externalDatasetManager = ExternalDatasetManager.getInstance({
   pluginRepo,
   pluginRuntimeManager,
-  fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL
+  fastgptBaseUrl: serverEnv.FASTGPT_BASE_URL,
+  getServerVersion: getPluginServerVersion
 });
 
 export const pluginDebugSessionRepo = new RedisPluginDebugSessionRepo(

@@ -40,7 +40,11 @@ import { failureResult, type Result, successResult } from '@domain/value-objects
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { consumePluginResult } from './utils/consume-plugin-result';
-import { createPluginInvokeOptions, toPluginInvokeError } from './utils/plugin-invoke';
+import {
+  createPluginInvokeOptions,
+  createPluginRuntimeIncompatibleError,
+  toPluginInvokeError
+} from './utils/plugin-invoke';
 import { wrapPluginDetailError, wrapPluginLookupError } from './utils/plugin-lookup-error';
 import { Semver } from './utils/semver';
 
@@ -48,6 +52,7 @@ export type ExternalDatasetManagerDeps = {
   pluginRepo: PluginRepoPort;
   pluginRuntimeManager: PluginRuntimeManagerPort;
   fastgptBaseUrl: string;
+  getServerVersion?: () => string;
 };
 
 export class ExternalDatasetManager implements ExternalDatasetManagerPort {
@@ -123,6 +128,15 @@ export class ExternalDatasetManager implements ExternalDatasetManagerPort {
           data: { pluginId, source, version: plugin.version, type: plugin.type }
         })
       );
+    }
+
+    const incompatibleError = createPluginRuntimeIncompatibleError({
+      plugin,
+      source,
+      getServerVersion: this.deps.getServerVersion
+    });
+    if (incompatibleError) {
+      return failureResult(incompatibleError);
     }
 
     if (!plugin.supportedEvents.includes(requiredEvent)) {
