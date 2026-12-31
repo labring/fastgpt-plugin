@@ -475,11 +475,10 @@ func TestRule4ListMultipartUploadsXMLPatch(t *testing.T) {
 
 // Rule 5: Optional CreateBucket fallback modes.
 func TestRule5CreateBucketFallback(t *testing.T) {
-	var gotMethod string
-	var gotAuth string
+	var lastReq *http.Request
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotMethod = r.Method
-		gotAuth = r.Header.Get("Authorization")
+		lastReq = r.Clone(context.Background())
+		lastReq.Host = r.Host
 		if r.Header.Get("Authorization") == "" {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -488,18 +487,44 @@ func TestRule5CreateBucketFallback(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	t.Run("head mode converts signed PUT /<bucket> to signed HEAD /", func(t *testing.T) {
+	t.Run("head mode converts signed PUT /<bucket> to signed HEAD / and strips body headers/hash", func(t *testing.T) {
 		cfg := testConfig("http://oss-cn-hangzhou-internal.aliyuncs.com", config.FallbackHead)
 		h := NewHandler(cfg, WithTransport(newDialRedirectTransport(cfg, upstream.Listener.Addr().String())), WithClock(fixedClock))
 
-		req := httptest.NewRequest(http.MethodPut, "/coworkerd-hz", nil)
+		xmlBody := `<CreateBucketConfiguration><LocationConstraint>cn-hangzhou</LocationConstraint></CreateBucketConfiguration>`
+		req := httptest.NewRequest(http.MethodPut, "/coworkerd-hz", strings.NewReader(xmlBody))
 		req.RequestURI = "/coworkerd-hz"
+		req.Header.Set("Content-Type", "application/xml")
+		req.Header.Set("Content-Md5", "1B2M2Y8AsgTpgAmY7PhCfg==")
+		req.Header.Set("Content-Encoding", "aws-chunked")
+		req.Header.Set("Expect", "100-continue")
+		req.Header.Set("X-Amz-Content-Sha256", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef")
 		req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=DEPLOY_AK/20261230/cn-hangzhou/s3/aws4_request, SignedHeaders=host, Signature=old")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 
-		if rec.Code != http.StatusOK || gotMethod != http.MethodHead || gotAuth == "" {
-			t.Fatalf("got code=%d method=%q auth=%q", rec.Code, gotMethod, gotAuth)
+		if rec.Code != http.StatusOK || lastReq.Method != http.MethodHead {
+			t.Fatalf("got code=%d method=%q", rec.Code, lastReq.Method)
+		}
+		for _, hdr := range []string{"Content-Md5", "Content-Type", "Content-Encoding", "Expect"} {
+			if got := lastReq.Header.Get(hdr); got != "" {
+				t.Fatalf("expected %s to be stripped on HEAD rewrite, got %q", hdr, got)
+			}
+		}
+		if got := lastReq.Header.Get("X-Amz-Content-Sha256"); got != sigv4.EmptyPayloadSHA256 {
+			t.Fatalf("got X-Amz-Content-Sha256=%q, want EmptyPayloadSHA256", got)
+		}
+		wantAuth := expectedSigV4Auth(
+			http.MethodHead,
+			"/",
+			"",
+			sigv4.EmptyPayloadSHA256,
+			http.Header{},
+			"coworkerd-hz.oss-cn-hangzhou-internal.aliyuncs.com",
+			"DEPLOY_AK", "DEPLOY_SK_TOP_SECRET", "cn-hangzhou", fixedClock(),
+		)
+		if gotAuth := lastReq.Header.Get("Authorization"); gotAuth != wantAuth {
+			t.Fatalf("HEAD rewrite signature mismatch:\ngot:  %s\nwant: %s", gotAuth, wantAuth)
 		}
 
 		// PUT /<bucket>?lifecycle must NOT be converted to HEAD.
@@ -508,23 +533,35 @@ func TestRule5CreateBucketFallback(t *testing.T) {
 		req2.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=DEPLOY_AK/20261230/cn-hangzhou/s3/aws4_request, SignedHeaders=host, Signature=old")
 		rec2 := httptest.NewRecorder()
 		h.ServeHTTP(rec2, req2)
-		if gotMethod != http.MethodPut {
-			t.Fatalf("PUT ?lifecycle should remain PUT, got %q", gotMethod)
+		if lastReq.Method != http.MethodPut {
+			t.Fatalf("PUT ?lifecycle should remain PUT, got %q", lastReq.Method)
 		}
 	})
 
-	t.Run("ok mode returns 200 for signed PUT /<bucket> and still forwards unsigned", func(t *testing.T) {
-		gotMethod = ""
+	t.Run("ok mode returns 200 for signed PUT /<bucket>, enforces strict credentials, and still forwards unsigned", func(t *testing.T) {
+		lastReq = nil
 		cfg := testConfig("http://oss-cn-hangzhou-internal.aliyuncs.com", config.FallbackOK)
+		cfg.StrictCredentialMatch = true
 		h := NewHandler(cfg, WithTransport(newDialRedirectTransport(cfg, upstream.Listener.Addr().String())), WithClock(fixedClock))
 
+		// Unknown AK in strict mode must return 403 InvalidAccessKeyId without hitting upstream.
+		reqBad := httptest.NewRequest(http.MethodPut, "/coworkerd-hz", nil)
+		reqBad.RequestURI = "/coworkerd-hz"
+		reqBad.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=UNKNOWN_AK/20261230/cn-hangzhou/s3/aws4_request, SignedHeaders=host, Signature=old")
+		recBad := httptest.NewRecorder()
+		h.ServeHTTP(recBad, reqBad)
+		if recBad.Code != http.StatusForbidden || !strings.Contains(recBad.Body.String(), "<Code>InvalidAccessKeyId</Code>") || lastReq != nil {
+			t.Fatalf("unknown AK in strict FallbackOK got code=%d body=%q lastReq=%v", recBad.Code, recBad.Body.String(), lastReq)
+		}
+
+		// Known AK returns 200 without hitting upstream.
 		req := httptest.NewRequest(http.MethodPut, "/coworkerd-hz", nil)
 		req.RequestURI = "/coworkerd-hz"
 		req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=DEPLOY_AK/20261230/cn-hangzhou/s3/aws4_request, SignedHeaders=host, Signature=old")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK || gotMethod != "" {
-			t.Fatalf("expected direct 200 without hitting upstream, got code=%d method=%q", rec.Code, gotMethod)
+		if rec.Code != http.StatusOK || lastReq != nil {
+			t.Fatalf("expected direct 200 without hitting upstream, got code=%d lastReq=%v", rec.Code, lastReq)
 		}
 
 		// Unsigned PUT /<bucket> still hits upstream unsigned and returns 403.
@@ -532,8 +569,8 @@ func TestRule5CreateBucketFallback(t *testing.T) {
 		reqUnsigned.RequestURI = "/coworkerd-hz"
 		recUnsigned := httptest.NewRecorder()
 		h.ServeHTTP(recUnsigned, reqUnsigned)
-		if recUnsigned.Code != http.StatusForbidden || gotMethod != http.MethodPut || gotAuth != "" {
-			t.Fatalf("unsigned PUT /<bucket> got code=%d method=%q auth=%q", recUnsigned.Code, gotMethod, gotAuth)
+		if recUnsigned.Code != http.StatusForbidden || lastReq == nil || lastReq.Method != http.MethodPut || lastReq.Header.Get("Authorization") != "" {
+			t.Fatalf("unsigned PUT /<bucket> got code=%d lastReq=%v", recUnsigned.Code, lastReq)
 		}
 	})
 }

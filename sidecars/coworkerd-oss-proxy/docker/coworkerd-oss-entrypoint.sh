@@ -38,19 +38,30 @@ export COWORKERD_STORAGE_ENDPOINT="${COWORKERD_STORAGE_ENDPOINT:-http://${probe_
 
 PROXY_PID=""
 APP_PID=""
+SHUTDOWN_SIGNAL=""
 
-stop_children() {
-  local sig="${1:-TERM}"
-  if [[ -n "$APP_PID" ]] && kill -0 "$APP_PID" 2>/dev/null; then
-    kill -"$sig" "$APP_PID" 2>/dev/null || true
-  fi
-  if [[ -n "$PROXY_PID" ]] && kill -0 "$PROXY_PID" 2>/dev/null; then
-    kill -"$sig" "$PROXY_PID" 2>/dev/null || true
+stop_and_wait() {
+  local pid="$1"
+  local sig="${2:-TERM}"
+  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+    kill -"$sig" "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
   fi
 }
 
-trap 'stop_children TERM' SIGTERM
-trap 'stop_children INT' SIGINT
+on_signal() {
+  local sig="$1"
+  if [[ -z "$SHUTDOWN_SIGNAL" ]]; then
+    SHUTDOWN_SIGNAL="$sig"
+  fi
+  # Keep PROXY_PID alive until APP_PID finishes its own graceful shutdown.
+  if [[ -n "$APP_PID" ]] && kill -0 "$APP_PID" 2>/dev/null; then
+    kill -"$sig" "$APP_PID" 2>/dev/null || true
+  fi
+}
+
+trap 'on_signal TERM' SIGTERM
+trap 'on_signal INT' SIGINT
 
 /usr/local/bin/coworkerd-oss-proxy &
 PROXY_PID=$!
@@ -59,6 +70,13 @@ timeout_sec="${OSS_PROXY_STARTUP_TIMEOUT_SEC:-15}"
 deadline=$((SECONDS + timeout_sec))
 ready=0
 while (( SECONDS < deadline )); do
+  if [[ -n "$SHUTDOWN_SIGNAL" ]]; then
+    stop_and_wait "$PROXY_PID" TERM
+    if [[ "$SHUTDOWN_SIGNAL" == "INT" ]]; then
+      exit 130
+    fi
+    exit 143
+  fi
   if ! kill -0 "$PROXY_PID" 2>/dev/null; then
     echo "coworkerd-oss-entrypoint: OSS proxy exited before becoming ready" >&2
     wait "$PROXY_PID" || true
@@ -73,31 +91,43 @@ done
 
 if (( ready == 0 )); then
   echo "coworkerd-oss-entrypoint: OSS proxy failed healthcheck within ${timeout_sec}s" >&2
-  stop_children TERM
-  wait "$PROXY_PID" 2>/dev/null || true
+  stop_and_wait "$PROXY_PID" TERM
   exit 1
 fi
 
 coworkerd-entrypoint "$@" &
 APP_PID=$!
 
+# Handle a termination signal that arrived right before APP_PID was recorded.
+if [[ -n "$SHUTDOWN_SIGNAL" ]]; then
+  kill -"$SHUTDOWN_SIGNAL" "$APP_PID" 2>/dev/null || true
+fi
+
 set +e
 wait -n "$APP_PID" "$PROXY_PID"
 first_rc=$?
 set -e
 
+if [[ -n "$SHUTDOWN_SIGNAL" ]]; then
+  # wait -n was interrupted by our trap signal; let APP_PID finish cleanly first, then stop PROXY_PID.
+  app_rc="$first_rc"
+  while kill -0 "$APP_PID" 2>/dev/null; do
+    set +e
+    wait "$APP_PID"
+    app_rc=$?
+    set -e
+  done
+  stop_and_wait "$PROXY_PID" TERM
+  exit "$app_rc"
+fi
+
 if ! kill -0 "$APP_PID" 2>/dev/null; then
   # Coworkerd exited first: shut down proxy and preserve Coworkerd exit code.
-  if kill -0 "$PROXY_PID" 2>/dev/null; then
-    kill -TERM "$PROXY_PID" 2>/dev/null || true
-    wait "$PROXY_PID" 2>/dev/null || true
-  fi
-  wait "$APP_PID" 2>/dev/null || true
+  stop_and_wait "$PROXY_PID" TERM
   exit "$first_rc"
 fi
 
 # Proxy exited unexpectedly while Coworkerd is still running: tear down and fail loudly.
 echo "coworkerd-oss-entrypoint: OSS proxy exited unexpectedly (status ${first_rc}); stopping coworkerd" >&2
-kill -TERM "$APP_PID" 2>/dev/null || true
-wait "$APP_PID" 2>/dev/null || true
+stop_and_wait "$APP_PID" TERM
 exit 1

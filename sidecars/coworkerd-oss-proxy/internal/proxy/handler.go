@@ -151,10 +151,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var signingAK, signingSK string
+	if signed {
+		var ok bool
+		signingAK, signingSK, ok = h.cfg.ResolveCredential(incomingAK)
+		if !ok {
+			writeXMLError(w, http.StatusForbidden, "InvalidAccessKeyId", "no matching credential configured")
+			h.logRequest(r.Method, target.Bucket, http.StatusForbidden, start, true, "")
+			return
+		}
+	}
+
 	rewritten := ""
 	outMethod := r.Method
 	outBody := r.Body
 	outContentLength := r.ContentLength
+	convertedToHead := false
 
 	// Rule 5: optional CreateBucket fallback (only for signed requests).
 	if signed && IsCreateBucketRequest(r.Method, target.RawObjectPath, params) {
@@ -167,6 +179,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			outMethod = http.MethodHead
 			outBody = http.NoBody
 			outContentLength = 0
+			convertedToHead = true
 			rewritten = "create_bucket_head"
 		}
 	}
@@ -185,6 +198,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Copy non-hop-by-hop headers.
 	copyRequestHeaders(outReq.Header, r.Header, signed)
+	if convertedToHead {
+		outReq.Header.Del("Content-Md5")
+		outReq.Header.Del("Content-Type")
+		outReq.Header.Del("Content-Encoding")
+		outReq.Header.Del("Content-Length")
+		outReq.Header.Del("Expect")
+	}
 
 	// Rule 2: map If-None-Match: * -> x-oss-forbid-overwrite: true on PutObject & CompleteMultipartUpload.
 	rewroteForbidOverwrite := false
@@ -198,14 +218,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Re-sign ONLY if the incoming request was signed.
 	// Unsigned requests MUST be forwarded unsigned so OSS returns 403.
 	if signed {
-		ak, sk, ok := h.cfg.ResolveCredential(incomingAK)
-		if !ok {
-			writeXMLError(w, http.StatusForbidden, "InvalidAccessKeyId", "no matching credential configured")
-			h.logRequest(r.Method, target.Bucket, http.StatusForbidden, start, true, rewritten)
-			return
-		}
 		payloadHash := resolvePayloadHash(r.Header, outMethod, outContentLength)
-		sigv4.SignRequest(outReq, target.RawObjectPath, canonicalQuery, payloadHash, ak, sk, h.cfg.Region, h.now())
+		sigv4.SignRequest(outReq, target.RawObjectPath, canonicalQuery, payloadHash, signingAK, signingSK, h.cfg.Region, h.now())
 	}
 
 	// Single attempt only — never retry writes (PUT/POST/DELETE).
@@ -279,10 +293,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func resolvePayloadHash(inHeaders http.Header, method string, contentLength int64) string {
+	if method == http.MethodHead {
+		return sigv4.EmptyPayloadSHA256
+	}
 	if h := strings.TrimSpace(inHeaders.Get("X-Amz-Content-Sha256")); h != "" {
 		return h
 	}
-	if method == http.MethodGet || method == http.MethodHead || contentLength == 0 {
+	if method == http.MethodGet || contentLength == 0 {
 		return sigv4.EmptyPayloadSHA256
 	}
 	return sigv4.UnsignedPayload

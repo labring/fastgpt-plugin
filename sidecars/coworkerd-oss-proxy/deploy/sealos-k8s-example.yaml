@@ -176,15 +176,13 @@ spec:
             - name: s3-proxy
               containerPort: 8333
           readinessProbe:
-            httpGet:
-              path: /healthz
-              port: 8333
+            exec:
+              command: ["/usr/local/bin/coworkerd-oss-proxy", "--healthcheck"]
             initialDelaySeconds: 2
             periodSeconds: 5
           livenessProbe:
-            httpGet:
-              path: /healthz
-              port: 8333
+            exec:
+              command: ["/usr/local/bin/coworkerd-oss-proxy", "--healthcheck"]
             initialDelaySeconds: 5
             periodSeconds: 15
           resources:

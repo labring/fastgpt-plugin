@@ -37,6 +37,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      - name: Validate workflow inputs
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$IMAGE_TAG" && ! "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "::error::Invalid image_tag format: must match ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$"
+            exit 1
+          fi
+
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -75,6 +85,16 @@ jobs:
     timeout-minutes: 60
 
     steps:
+      - name: Validate workflow inputs
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$IMAGE_TAG" && ! "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "::error::Invalid image_tag format: must match ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$"
+            exit 1
+          fi
+
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -148,13 +168,15 @@ jobs:
           cache-from: type=local,src=/tmp/.buildx-cache-sidecar
 
       - name: Export digests
+        env:
+          PUSH_ALIYUN: ${{ inputs.push_aliyun }}
         run: |
           set -euo pipefail
           mkdir -p "${{ runner.temp }}/digests/ghcr" "${{ runner.temp }}/digests/aliyun"
           ghcr_digest="${{ steps.build-ghcr.outputs.digest }}"
           [[ "$ghcr_digest" == sha256:* ]] || { echo "::error::Missing GHCR image digest"; exit 1; }
           touch "${{ runner.temp }}/digests/ghcr/${ghcr_digest#sha256:}"
-          if [[ "${{ inputs.push_aliyun }}" == "true" ]]; then
+          if [[ "$PUSH_ALIYUN" == "true" ]]; then
             aliyun_digest="${{ steps.build-aliyun.outputs.digest }}"
             [[ "$aliyun_digest" == sha256:* ]] || { echo "::error::Missing Ali Hub image digest"; exit 1; }
             touch "${{ runner.temp }}/digests/aliyun/${aliyun_digest#sha256:}"
@@ -223,12 +245,19 @@ jobs:
 
       - name: Create manifest lists and verify
         working-directory: /tmp/digests
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          PUSH_ALIYUN: ${{ inputs.push_aliyun }}
         run: |
           set -euo pipefail
+          if [[ -n "$IMAGE_TAG" && ! "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "::error::Invalid image_tag format: must match ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$"
+            exit 1
+          fi
           GHCR_IMAGE="ghcr.io/${{ github.repository_owner }}/fastgpt-plugin-coworkerd-oss-proxy"
           TAGS=("${GHCR_IMAGE}:${{ github.sha }}")
-          if [[ -n "${{ inputs.image_tag }}" ]]; then
-            TAGS+=("${GHCR_IMAGE}:${{ inputs.image_tag }}")
+          if [[ -n "$IMAGE_TAG" ]]; then
+            TAGS+=("${GHCR_IMAGE}:${IMAGE_TAG}")
           fi
 
           GHCR_SOURCES=()
@@ -257,7 +286,7 @@ jobs:
             verify_manifest "$tag"
           done
 
-          if [[ "${{ inputs.push_aliyun }}" == "true" ]]; then
+          if [[ "$PUSH_ALIYUN" == "true" ]]; then
             ALI_IMAGE="${{ secrets.FASTGPT_ALI_IMAGE_PREFIX }}/fastgpt-plugin-coworkerd-oss-proxy"
             ALI_SOURCES=()
             for f in aliyun/*; do
@@ -270,9 +299,9 @@ jobs:
             fi
             docker buildx imagetools create -t "${ALI_IMAGE}:${{ github.sha }}" "${ALI_SOURCES[@]}"
             verify_manifest "${ALI_IMAGE}:${{ github.sha }}"
-            if [[ -n "${{ inputs.image_tag }}" ]]; then
-              docker buildx imagetools create -t "${ALI_IMAGE}:${{ inputs.image_tag }}" "${ALI_SOURCES[@]}"
-              verify_manifest "${ALI_IMAGE}:${{ inputs.image_tag }}"
+            if [[ -n "$IMAGE_TAG" ]]; then
+              docker buildx imagetools create -t "${ALI_IMAGE}:${IMAGE_TAG}" "${ALI_SOURCES[@]}"
+              verify_manifest "${ALI_IMAGE}:${IMAGE_TAG}"
             fi
           fi
 
@@ -294,6 +323,16 @@ jobs:
     timeout-minutes: 90
 
     steps:
+      - name: Validate workflow inputs
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$IMAGE_TAG" && ! "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "::error::Invalid image_tag format: must match ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$"
+            exit 1
+          fi
+
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -369,13 +408,15 @@ jobs:
           cache-from: type=local,src=/tmp/.buildx-cache-coworkerd-oss
 
       - name: Export digests
+        env:
+          PUSH_ALIYUN: ${{ inputs.push_aliyun }}
         run: |
           set -euo pipefail
           mkdir -p "${{ runner.temp }}/digests/ghcr" "${{ runner.temp }}/digests/aliyun"
           ghcr_digest="${{ steps.build-ghcr.outputs.digest }}"
           [[ "$ghcr_digest" == sha256:* ]] || { echo "::error::Missing GHCR image digest"; exit 1; }
           touch "${{ runner.temp }}/digests/ghcr/${ghcr_digest#sha256:}"
-          if [[ "${{ inputs.push_aliyun }}" == "true" ]]; then
+          if [[ "$PUSH_ALIYUN" == "true" ]]; then
             aliyun_digest="${{ steps.build-aliyun.outputs.digest }}"
             [[ "$aliyun_digest" == sha256:* ]] || { echo "::error::Missing Ali Hub image digest"; exit 1; }
             touch "${{ runner.temp }}/digests/aliyun/${aliyun_digest#sha256:}"
@@ -444,12 +485,19 @@ jobs:
 
       - name: Create manifest lists and verify
         working-directory: /tmp/digests
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          PUSH_ALIYUN: ${{ inputs.push_aliyun }}
         run: |
           set -euo pipefail
+          if [[ -n "$IMAGE_TAG" && ! "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "::error::Invalid image_tag format: must match ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$"
+            exit 1
+          fi
           GHCR_IMAGE="ghcr.io/${{ github.repository_owner }}/fastgpt-plugin-coworkerd-oss"
           TAGS=("${GHCR_IMAGE}:${{ github.sha }}")
-          if [[ -n "${{ inputs.image_tag }}" ]]; then
-            TAGS+=("${GHCR_IMAGE}:${{ inputs.image_tag }}")
+          if [[ -n "$IMAGE_TAG" ]]; then
+            TAGS+=("${GHCR_IMAGE}:${IMAGE_TAG}")
           fi
 
           GHCR_SOURCES=()
@@ -478,7 +526,7 @@ jobs:
             verify_manifest "$tag"
           done
 
-          if [[ "${{ inputs.push_aliyun }}" == "true" ]]; then
+          if [[ "$PUSH_ALIYUN" == "true" ]]; then
             ALI_IMAGE="${{ secrets.FASTGPT_ALI_IMAGE_PREFIX }}/fastgpt-plugin-coworkerd-oss"
             ALI_SOURCES=()
             for f in aliyun/*; do
@@ -491,8 +539,8 @@ jobs:
             fi
             docker buildx imagetools create -t "${ALI_IMAGE}:${{ github.sha }}" "${ALI_SOURCES[@]}"
             verify_manifest "${ALI_IMAGE}:${{ github.sha }}"
-            if [[ -n "${{ inputs.image_tag }}" ]]; then
-              docker buildx imagetools create -t "${ALI_IMAGE}:${{ inputs.image_tag }}" "${ALI_SOURCES[@]}"
-              verify_manifest "${ALI_IMAGE}:${{ inputs.image_tag }}"
+            if [[ -n "$IMAGE_TAG" ]]; then
+              docker buildx imagetools create -t "${ALI_IMAGE}:${IMAGE_TAG}" "${ALI_SOURCES[@]}"
+              verify_manifest "${ALI_IMAGE}:${IMAGE_TAG}"
             fi
           fi

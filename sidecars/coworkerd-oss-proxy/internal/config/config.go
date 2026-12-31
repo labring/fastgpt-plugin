@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -130,9 +131,14 @@ func LoadFromLookup(lookup func(string) (string, bool)) (*Config, error) {
 		if err := json.Unmarshal([]byte(rawJSON), &extra); err != nil {
 			return nil, fmt.Errorf("invalid OSS_CREDENTIALS_JSON: must be a JSON object mapping access key to secret key")
 		}
-		for ak, sk := range extra {
-			ak = strings.TrimSpace(ak)
-			sk = strings.TrimSpace(sk)
+		keys := make([]string, 0, len(extra))
+		for ak := range extra {
+			keys = append(keys, ak)
+		}
+		sort.Strings(keys)
+		for _, rawAK := range keys {
+			ak := strings.TrimSpace(rawAK)
+			sk := strings.TrimSpace(extra[rawAK])
 			if ak == "" || sk == "" {
 				return nil, fmt.Errorf("invalid OSS_CREDENTIALS_JSON: access key and secret key must be non-empty")
 			}

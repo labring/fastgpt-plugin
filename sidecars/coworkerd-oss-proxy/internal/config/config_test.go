@@ -88,6 +88,22 @@ func TestLoadFromLookupCredentialsJSONAndStrictMode(t *testing.T) {
 	}
 }
 
+func TestLoadFromLookupDeterministicDefaultFromCredentialsJSON(t *testing.T) {
+	rawJSON := `{"zk-ak":"sk-z","ak-first":"sk-1","mk-ak":"sk-m","bk-ak":"sk-b"}`
+	for i := 0; i < 20; i++ {
+		cfg, err := LoadFromLookup(lookupFromMap(map[string]string{
+			"OSS_UPSTREAM_ENDPOINT": "https://oss-cn-hangzhou-internal.aliyuncs.com",
+			"OSS_CREDENTIALS_JSON":  rawJSON,
+		}))
+		if err != nil {
+			t.Fatalf("unexpected error on iteration %d: %v", i, err)
+		}
+		if cfg.DefaultAccessKey != "ak-first" || cfg.DefaultSecretKey != "sk-1" {
+			t.Fatalf("iteration %d: got default (%q, %q), want (ak-first, sk-1)", i, cfg.DefaultAccessKey, cfg.DefaultSecretKey)
+		}
+	}
+}
+
 func TestLoadFromLookupValidationErrors(t *testing.T) {
 	cases := []struct {
 		name string
