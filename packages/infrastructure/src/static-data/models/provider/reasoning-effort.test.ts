@@ -184,6 +184,22 @@ describe('static model reasoningEffortList presets', () => {
       'high',
       'xhigh'
     ]);
+    expect(findModel('Doubao', 'kimi-k3-2-flash-261221')?.reasoningEffortList).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh'
+    ]);
+    expect(findModel('Doubao', 'deepseek-v4-1-flash-261214')?.reasoningEffortList).toEqual([
+      'none',
+      'low',
+      'high'
+    ]);
+    expect(findModel('Doubao', 'deepseek-v4-1-flash-economy-261214')?.reasoningEffortList).toEqual([
+      'none',
+      'low',
+      'high'
+    ]);
     expect(findModel('ChatGLM', 'glm-5.3')?.reasoningEffortList).toEqual(['low', 'high', 'xhigh']);
     expect(findModel('ChatGLM', 'glm-5.2')?.reasoningEffortList).toEqual(['none', 'high']);
     expect(findModel('DeepSeek', 'deepseek-v4-pro')?.reasoningEffortList).toEqual(['none', 'high']);
