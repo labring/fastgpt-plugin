@@ -200,7 +200,7 @@ func TestRule2And3ConditionalWriteResignUnsignedAndConflict(t *testing.T) {
 
 	cfg := testConfig("http://oss-cn-hangzhou-internal.aliyuncs.com", config.FallbackOff)
 	var logBuf bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	h := NewHandler(cfg,
 		WithTransport(newDialRedirectTransport(cfg, upstream.Listener.Addr().String())),
 		WithClock(fixedClock),
@@ -372,6 +372,9 @@ func TestRule2And3ConditionalWriteResignUnsignedAndConflict(t *testing.T) {
 
 	// Ensure logs never leak secrets or presigned signatures.
 	logs := logBuf.String()
+	if len(logs) == 0 {
+		t.Fatal("expected debug proxy_request logs to be captured for redaction check")
+	}
 	for _, secret := range []string{"DEPLOY_AK", "DEPLOY_SK_TOP_SECRET", "READER_AK", "READER_SK_TOP_SECRET", "SECRET_QUERY_SIG", "AWS4-HMAC-SHA256"} {
 		if strings.Contains(logs, secret) {
 			t.Fatalf("access log leaked sensitive value %q: %s", secret, logs)
@@ -762,6 +765,96 @@ func TestNoRetryOnWriteFailures(t *testing.T) {
 				t.Fatalf("upstream hit %d times, want strictly 1 (no retries)", got)
 			}
 		})
+	}
+}
+
+func TestEarly409ConflictDrainsLargeBodyForHalfDuplexClient(t *testing.T) {
+	const bodySize = 4 * 1024 * 1024
+	const conflictXML = `<Error><Code>FileAlreadyExists</Code></Error>`
+
+	upstreamLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstreamLn.Close()
+
+	// Mock OSS: read only request headers (never the 4 MiB body), immediately reply 409 and close.
+	go func() {
+		conn, err := upstreamLn.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		br := bufio.NewReader(conn)
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil || line == "\r\n" {
+				break
+			}
+		}
+		_, _ = fmt.Fprintf(conn,
+			"HTTP/1.1 409 Conflict\r\nContent-Type: application/xml\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+			len(conflictXML), conflictXML,
+		)
+	}()
+
+	cfg := testConfig("http://oss-cn-hangzhou-internal.aliyuncs.com", config.FallbackOff)
+	h := NewHandler(cfg,
+		WithTransport(newDialRedirectTransport(cfg, upstreamLn.Addr().String())),
+		WithClock(fixedClock),
+	)
+	proxySrv := httptest.NewServer(h)
+	defer proxySrv.Close()
+
+	conn, err := net.Dial("tcp", proxySrv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+
+	_, err = fmt.Fprintf(conn,
+		"PUT /my-bucket/large/log HTTP/1.1\r\n"+
+			"Host: 127.0.0.1:8333\r\n"+
+			"Content-Length: %d\r\n"+
+			"If-None-Match: *\r\n"+
+			"X-Amz-Content-Sha256: %s\r\n"+
+			"Authorization: AWS4-HMAC-SHA256 Credential=DEPLOY_AK/20261230/cn-hangzhou/s3/aws4_request, SignedHeaders=host, Signature=old\r\n"+
+			"Connection: close\r\n\r\n",
+		bodySize, sigv4.UnsignedPayload,
+	)
+	if err != nil {
+		t.Fatalf("failed writing request headers: %v", err)
+	}
+
+	// Write the entire 4 MiB body BEFORE reading a single byte of response (half-duplex client).
+	chunk := bytes.Repeat([]byte("X"), 64*1024)
+	remaining := bodySize
+	for remaining > 0 {
+		n := len(chunk)
+		if n > remaining {
+			n = remaining
+		}
+		if _, err := conn.Write(chunk[:n]); err != nil {
+			t.Fatalf("half-duplex client write failed with %d bytes remaining: %v", remaining, err)
+		}
+		remaining -= n
+	}
+
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("failed reading response after writing full body: %v", err)
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("failed reading response body: %v", err)
+	}
+	if resp.StatusCode != http.StatusPreconditionFailed {
+		t.Fatalf("got status %d, want 412 (body=%s)", resp.StatusCode, string(respBody))
+	}
+	if !strings.Contains(string(respBody), "<Code>PreconditionFailed</Code>") {
+		t.Fatalf("expected PreconditionFailed XML, got %s", string(respBody))
 	}
 }
 

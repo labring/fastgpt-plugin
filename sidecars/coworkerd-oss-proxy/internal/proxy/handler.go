@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -9,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/labring/fastgpt-plugin/sidecars/coworkerd-oss-proxy/internal/config"
@@ -18,7 +21,85 @@ import (
 const (
 	maxConflictBodyBytes = 1 * 1024 * 1024  // 1 MiB
 	maxListBodyBytes     = 16 * 1024 * 1024 // 16 MiB
+	maxDrainBodyBytes    = 256 << 20        // 256 MiB
+	drainReadTimeout     = 15 * time.Second
 )
+
+var errBodyDetached = errors.New("request body detached")
+
+// detachableBody prevents http.Transport from closing the incoming r.Body when
+// upstream responds early (e.g., OSS 409 FileAlreadyExists on a 68 MiB PUT),
+// allowing the proxy handler to drain unread client bytes before replying.
+type detachableBody struct {
+	mu       sync.Mutex
+	r        io.ReadCloser
+	detached bool
+	sawEOF   bool
+	readAny  bool
+}
+
+func (b *detachableBody) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.detached {
+		return 0, errBodyDetached
+	}
+	n, err := b.r.Read(p)
+	if n > 0 {
+		b.readAny = true
+	}
+	if err == io.EOF {
+		b.sawEOF = true
+	}
+	return n, err
+}
+
+func (b *detachableBody) Close() error {
+	b.mu.Lock()
+	b.detached = true
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *detachableBody) Detach() {
+	b.mu.Lock()
+	b.detached = true
+	b.mu.Unlock()
+}
+
+func (b *detachableBody) SawEOF() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.sawEOF
+}
+
+func (b *detachableBody) ReadAny() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.readAny
+}
+
+func drainUnreadRequestBody(w http.ResponseWriter, r *http.Request, ub *detachableBody) {
+	if ub == nil || ub.SawEOF() {
+		return
+	}
+	rc := http.NewResponseController(w)
+	// Set the read deadline before Detach so a stalled client read in Transport.writeLoop
+	// cannot block holding ub.mu indefinitely.
+	_ = rc.SetReadDeadline(time.Now().Add(drainReadTimeout))
+	defer func() {
+		_ = rc.SetReadDeadline(time.Time{})
+	}()
+
+	ub.Detach()
+	if ub.SawEOF() {
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Expect")), "100-continue") && !ub.ReadAny() {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxDrainBodyBytes))
+}
 
 var hopByHopHeaders = map[string]struct{}{
 	"Connection":          {},
@@ -184,6 +265,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var ub *detachableBody
+	if outBody != nil && outBody != http.NoBody {
+		ub = &detachableBody{r: outBody}
+		outBody = ub
+	}
+
 	upstreamURL := BuildUpstreamURL(h.cfg.UpstreamURL, target.Bucket, target.RawObjectPath, canonicalQuery)
 	outReq, err := http.NewRequestWithContext(r.Context(), outMethod, upstreamURL.String(), outBody)
 	if err != nil {
@@ -224,6 +311,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Single attempt only — never retry writes (PUT/POST/DELETE).
 	resp, err := h.transport.RoundTrip(outReq)
+	// Drain any unread client body before replying so half-duplex clients (e.g., Coworkerd KJ)
+	// finish sending without hitting TCP RST on early upstream responses (e.g., 409/412).
+	drainUnreadRequestBody(w, r, ub)
 	if err != nil {
 		writeXMLError(w, http.StatusBadGateway, "BadGateway", "upstream object store request failed")
 		h.logRequest(r.Method, target.Bucket, http.StatusBadGateway, start, signed, rewritten)
@@ -392,7 +482,11 @@ func appendTag(existing, tag string) string {
 }
 
 func (h *Handler) logRequest(method, bucket string, status int, start time.Time, signed bool, rewritten string) {
-	h.logger.Info("proxy_request",
+	level := slog.LevelDebug
+	if status >= http.StatusInternalServerError {
+		level = slog.LevelWarn
+	}
+	h.logger.Log(context.Background(), level, "proxy_request",
 		slog.String("method", method),
 		slog.String("bucket", bucket),
 		slog.Int("status", status),

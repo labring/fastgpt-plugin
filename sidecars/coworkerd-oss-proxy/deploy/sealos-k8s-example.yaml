@@ -55,6 +55,42 @@ spec:
         fsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        - name: copy-secrets
+          image: ghcr.io/labring/fastgpt-plugin-coworkerd-oss:REPLACE_WITH_TAG
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              umask 077
+              mkdir -p /tmp/control-tmp
+              for f in /etc/coworkerd-secret-src/*; do
+                [ -f "$f" ] || continue
+                cp -L "$f" "/var/lib/coworkerd-secrets/$(basename "$f")"
+              done
+              chmod 0600 /var/lib/coworkerd-secrets/*
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+              ephemeral-storage: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+              ephemeral-storage: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: secrets-src
+              mountPath: /etc/coworkerd-secret-src
+              readOnly: true
+            - name: secrets
+              mountPath: /var/lib/coworkerd-secrets
+            - name: tmp
+              mountPath: /tmp
       containers:
         - name: coworkerd-oss
           image: ghcr.io/labring/fastgpt-plugin-coworkerd-oss:REPLACE_WITH_TAG
@@ -114,9 +150,14 @@ spec:
         - name: config
           configMap:
             name: coworkerd-oss-config
-        - name: secrets
+        - name: secrets-src
           secret:
             secretName: coworkerd-coworkerd-secrets
+            defaultMode: 0440
+        - name: secrets
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
         - name: stack
           emptyDir:
             sizeLimit: 6Gi
@@ -150,6 +191,39 @@ spec:
         fsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        - name: copy-secrets
+          image: ghcr.io/coworkerd/coworkerd:0.7.17
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              umask 077
+              for f in /etc/coworkerd-secret-src/*; do
+                [ -f "$f" ] || continue
+                cp -L "$f" "/var/lib/coworkerd-secrets/$(basename "$f")"
+              done
+              chmod 0600 /var/lib/coworkerd-secrets/*
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+              ephemeral-storage: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+              ephemeral-storage: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: secrets-src
+              mountPath: /etc/coworkerd-secret-src
+              readOnly: true
+            - name: secrets
+              mountPath: /var/lib/coworkerd-secrets
       containers:
         - name: oss-proxy
           image: ghcr.io/labring/fastgpt-plugin-coworkerd-oss-proxy:REPLACE_WITH_TAG
@@ -240,9 +314,14 @@ spec:
         - name: config
           configMap:
             name: coworkerd-oss-config
-        - name: secrets
+        - name: secrets-src
           secret:
             secretName: coworkerd-coworkerd-secrets
+            defaultMode: 0440
+        - name: secrets
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
         - name: stack
           emptyDir:
             sizeLimit: 6Gi
