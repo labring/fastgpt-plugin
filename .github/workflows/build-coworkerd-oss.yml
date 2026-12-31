@@ -14,7 +14,7 @@ on:
       coworkerd_image:
         description: 'Base Coworkerd image for the all-in-one coworkerd-oss target'
         type: string
-        default: 'ghcr.io/labring/coworkerd:v0.7.2'
+        default: 'ghcr.io/coworkerd/coworkerd:0.7.17'
       image_tag:
         description: 'Optional extra release tag (in addition to commit SHA)'
         type: string

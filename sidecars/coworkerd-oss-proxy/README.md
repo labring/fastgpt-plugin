@@ -68,7 +68,7 @@ docker build --target sidecar -f sidecars/coworkerd-oss-proxy/Dockerfile -t cowo
 
 # 在仓库根目录构建一体化镜像（需可拉取目标 COWORKERD_IMAGE）
 docker build --target coworkerd-oss \
-  --build-arg COWORKERD_IMAGE=ghcr.io/labring/coworkerd:v0.7.2 \
+  --build-arg COWORKERD_IMAGE=ghcr.io/coworkerd/coworkerd:0.7.17 \
   -f sidecars/coworkerd-oss-proxy/Dockerfile \
   -t coworkerd-oss:local .
 ```

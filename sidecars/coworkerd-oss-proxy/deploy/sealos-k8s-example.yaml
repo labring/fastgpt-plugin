@@ -201,7 +201,7 @@ spec:
               drop: ["ALL"]
 
         - name: coworkerd
-          image: ghcr.io/labring/coworkerd:v0.7.2
+          image: ghcr.io/coworkerd/coworkerd:0.7.17
           args: ["node"]
           env:
             - name: COWORKERD_CONFIG

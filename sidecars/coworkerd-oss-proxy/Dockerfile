@@ -1,5 +1,5 @@
 ARG GO_VERSION=1.24
-ARG COWORKERD_IMAGE=ghcr.io/labring/coworkerd:v0.7.2
+ARG COWORKERD_IMAGE=ghcr.io/coworkerd/coworkerd:0.7.17
 
 # ---------------------------------------------------------------------------
 # Builder stage: compile static Go binary with zero external dependencies
