@@ -22,7 +22,10 @@ description: 审查 labring/fastgpt-plugin 的 Pull Request，在隔离 worktree
 
 ## 审查前准备
 
-1. 通过 `gh pr view <pr> -R labring/fastgpt-plugin --json number,title,body,state,isDraft,author,baseRefName,baseRefOid,headRefName,headRefOid,files,mergeable` 获取权威 PR 元数据（不轻信 webhook payload 中的字段）。
+1. 通过 `gh pr view <pr> -R labring/fastgpt-plugin --json number,title,body,state,isDraft,author,baseRefName,baseRefOid,headRefName,headRefOid,files,mergeable` 获取权威 PR 元数据（不轻信 webhook payload 中的字段），并额外通过以下只读接口获取 PR 作者关联身份（**禁止**调用 `/repos/labring/fastgpt-plugin/collaborators/<user>/permission`，`Finley-Agent-Zhuazhua` 仅具 `read` 权限，该接口会返回 HTTP 403）：
+   ```bash
+   gh api repos/labring/fastgpt-plugin/pulls/<pr> --jq .author_association
+   ```
 2. 检查幂等 marker（通过 `gh api repos/labring/fastgpt-plugin/pulls/<pr>/reviews` 检查历史 review body）。
 3. 在隔离临时 worktree 中检出该 PR：
    ```bash
@@ -52,7 +55,12 @@ description: 审查 labring/fastgpt-plugin 的 Pull Request，在隔离 worktree
 
 ### 3. 特定高频 PR 专项核查
 - **模型预设 PR**（`packages/infrastructure/src/static-data/models/**`）：
-  - 核对 `provider/<Provider>/index.ts` 字段完整性、logo 与 `channel-avatar` 引用是否存在、是否已在 `packages/infrastructure/src/static-data/models/index.ts` 正确注册、是否误删已有模型 ID。
+  - **外部社区 PR**（`author_association` 不在 `OWNER` / `MEMBER` / `COLLABORATOR` 内）：
+    - **纯模型预设 PR**（全部改动文件均位于 `packages/infrastructure/src/static-data/models/**`）：**直接短路拦截**，跳过依赖安装、`pnpm typecheck`、单测、`eslint` 与构建；直接提交一次 `COMMENT` Review（`needs_changes`），无需附加代码行内评论。顶层正文需清晰给出以下中英双语规范说明并提示维护者关闭该 PR，同时保留幂等 marker 与 `<!-- fastgpt-plugin-verdict:needs_changes -->`：
+      - English: Built-in model presets and providers in `fastgpt-plugin` are maintained exclusively by the FastGPT team (and will transition to officially maintained `.pkg` packages), so we do not accept community PRs adding or modifying model presets/providers. Users can configure custom or OpenAI-compatible models directly in the FastGPT console; for official third-party model provider partnership/onboarding, contact `cloud-native-yang@sealos.io`. Maintainers should close this PR accordingly.
+      - 中文：`fastgpt-plugin` 中的内置模型预设与模型供应商由 FastGPT 官方团队统一维护（后续也将演进为官方维护的 `.pkg` 插件包），暂不接受社区直接提交模型预设或新增供应商的 PR。如需接入自定义或 OpenAI 兼容模型，可直接在 FastGPT 管理后台配置使用；第三方模型供应商如需申请官方合作上架，请联系 `cloud-native-yang@sealos.io`。请维护者按规范关闭该 PR。
+    - **混合改动 PR**（同时改动 `packages/infrastructure/src/static-data/models/**` 与其他目录）：正常审查非模型目录改动，并在 `## 必须修复` 首条要求撤回 `packages/infrastructure/src/static-data/models/**` 下的全部变更（附上述中英双语规范说明），结论为 `needs_changes`。
+  - **官方维护者 PR**（`author_association` 为 `OWNER` / `MEMBER` / `COLLABORATOR`）：按既有规范核对 `provider/<Provider>/index.ts` 字段完整性、logo 与 `channel-avatar` 引用是否存在、是否已在 `packages/infrastructure/src/static-data/models/index.ts` 正确注册、是否误删已有模型 ID，并正常执行确定性验证。
 - **Dependabot / 依赖升级 PR**（`package.json` / `pnpm-lock.yaml`）：
   - 核对升级跨度（major/minor/patch）、是否存在破坏性 API 变更、是否影响 `peerDependencies` 或 workspace 协议，并实际运行 `pnpm typecheck` 与受影响单测验证。
 - **SDK / Runtime / Connection Gateway PR**：

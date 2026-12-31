@@ -19,7 +19,7 @@ Deeply **modularize** FastGPT to achieve maximum **extensibility**.
 
 - [x] System Tools
 - [x] App templates
-- [x] Model presets
+- [x] Model presets (officially maintained; community PRs are not accepted)
 - [ ] RAG Algorithm
 - [ ] Agent Strategy
 - [ ] Third-party Integration
@@ -70,6 +70,7 @@ npx @fastgpt-plugin/cli create dx-hello --type tool --dependency-mode catalog
 ## Documentation & Development Guides
 
 - [Changelog](./CHANGELOG.md)
+- [Contributing Guide](./CONTRIBUTING.md)
 - [Development Specifications](./dev.md)
 - [v1.0.0 Upgrade Guide](./docs/upgrade/v1.0.0.md)
 - [Architecture](./docs/dev/architecture.md)

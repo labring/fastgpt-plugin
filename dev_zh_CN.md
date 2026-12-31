@@ -136,6 +136,14 @@ pnpm run pack
 
 ## 模型预设
 
+> [!IMPORTANT]
+> `packages/infrastructure/src/static-data/models/**` 下的内置模型预设与模型供应商由 **FastGPT 官方团队统一维护**，后续也将演进为官方维护的 `.pkg` 插件包。
+>
+> 本节仅作为**内部维护者参考**，暂不接受社区提交新增或修改模型预设 / 模型供应商的 PR。
+>
+> - 如需接入自定义或 OpenAI 兼容模型，可直接在 FastGPT 管理后台配置使用；
+> - 第三方模型供应商如需申请官方合作上架，请联系 `cloud-native-yang@sealos.io`。
+
 模型供应商预设现在位于 `packages/infrastructure/src/static-data/models/provider`。
 
 新增或更新模型供应商时：
