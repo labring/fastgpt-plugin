@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { ModelItemSchema, type ModelItemType, ModelTypeEnum } from '@domain/entities/model.entity';
@@ -21,7 +22,7 @@ import huggingface from './provider/HuggingFace';
 import hunyuan from './provider/Hunyuan';
 import internlm from './provider/InternLM';
 import jina from './provider/Jina';
-import meta from './provider/Meta';
+import metaProvider from './provider/Meta';
 import minimax from './provider/MiniMax';
 import mistralai from './provider/MistralAI';
 import moka from './provider/Moka';
@@ -41,11 +42,9 @@ import yi from './provider/Yi';
 import { aiproxyChannels, ModelProviderMap, ModelProviders } from './providers';
 import type { ProviderConfigType } from './type';
 
-export const staticModelDataDir = fileURLToPath(new URL('./', import.meta.url));
-export const staticModelProviderDir = fileURLToPath(new URL('./provider/', import.meta.url));
-export const staticModelChannelAvatarDir = fileURLToPath(
-  new URL('./channel-avatar/', import.meta.url)
-);
+export const staticModelDataDir = path.dirname(fileURLToPath(import.meta.url));
+export const staticModelProviderDir = path.join(staticModelDataDir, 'provider');
+export const staticModelChannelAvatarDir = path.join(staticModelDataDir, 'channel-avatar');
 
 export const staticModelProviderConfigs: ProviderConfigType[] = [
   ai360,
@@ -66,7 +65,7 @@ export const staticModelProviderConfigs: ProviderConfigType[] = [
   hunyuan,
   internlm,
   jina,
-  meta,
+  metaProvider,
   minimax,
   mistralai,
   moka,
@@ -85,7 +84,7 @@ export const staticModelProviderConfigs: ProviderConfigType[] = [
   yi
 ];
 
-const fallbackProviderName = (provider: string): I18nStringStrictType => ({
+export const fallbackProviderName = (provider: string): I18nStringStrictType => ({
   en: provider,
   'zh-CN': provider,
   'zh-Hant': provider
@@ -97,7 +96,11 @@ const parsePriority = (priority: string) =>
     .map((item) => item.trim())
     .filter(Boolean);
 
-const sortByPriority = <T>(items: T[], priority: string, getKey: (item: T) => string): T[] => {
+export const sortByPriority = <T>(
+  items: T[],
+  priority: string,
+  getKey: (item: T) => string
+): T[] => {
   const priorityItems = parsePriority(priority);
   if (priorityItems.length === 0) return items.slice();
 

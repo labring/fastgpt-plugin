@@ -10,6 +10,9 @@ import type {
 import type {
   AIProxyChannelItemDTOType,
   ModelListDTOType,
+  ModelPresetInstallResponseDTOType,
+  ModelPresetMetaDTOType,
+  ModelPresetProviderMetaDTOType,
   ModelProviderItemDTOType,
   ModelProviderListDTOType
 } from '@interface-adapter/contracts/dto/model.dto';
@@ -69,6 +72,13 @@ import type {
   STTModelItemType,
   TTSModelItemType
 } from '@domain/entities/model.entity';
+import type {
+  ModelPresetDataType,
+  ModelPresetMetaType,
+  ModelPresetModelSummaryType,
+  ModelPresetPluginType,
+  ModelPresetSourceType
+} from '@domain/entities/model-preset.entity';
 import type { PluginTagType, PluginTypeType } from '@domain/entities/plugin.entity';
 import type { I18nStringStrictType, I18nStringType } from '@domain/value-objects/i18n-string.vo';
 import type {
@@ -89,6 +99,11 @@ export type {
   I18nStringType,
   LLMModelItemType,
   ModelItemType,
+  ModelPresetDataType,
+  ModelPresetMetaType,
+  ModelPresetModelSummaryType,
+  ModelPresetPluginType,
+  ModelPresetSourceType,
   PluginSourceType,
   PluginStreamAnswerType,
   PluginStreamMessageType,
@@ -194,6 +209,9 @@ export type WorkflowListType = WorkflowListDTOType;
 export type ModelProviderItemType = ModelProviderItemDTOType;
 export type AIProxyChannelItemType = AIProxyChannelItemDTOType;
 export type ModelProviderListType = ModelProviderListDTOType;
+export type ModelPresetProviderMetaItemType = ModelPresetProviderMetaDTOType;
+export type ModelPresetRuntimeMetaType = ModelPresetMetaDTOType;
+export type ModelPresetInstallResultType = ModelPresetInstallResponseDTOType;
 
 export type RunToolStreamParams = ToolRunInputType & {
   onMessage?: (message: PluginStreamAnswerType) => void;

@@ -28,11 +28,13 @@ describe('plugin-base.entity enum schemas', () => {
   describe('PluginTypeSchema', () => {
     it('parses valid plugin types correctly', () => {
       expect(PluginTypeSchema.parse('tool')).toBe(PluginTypeEnum.tool);
+      expect(PluginTypeSchema.parse('moderation')).toBe(PluginTypeEnum.moderation);
+      expect(PluginTypeSchema.parse('model')).toBe(PluginTypeEnum.model);
     });
 
     it('falls back to unknown when receiving unrecognized plugin type', () => {
       expect(PluginTypeSchema.parse('agent')).toBe(PluginTypeEnum.unknown);
-      expect(PluginTypeSchema.parse('model')).toBe(PluginTypeEnum.unknown);
+      expect(PluginTypeSchema.parse('workflow')).toBe(PluginTypeEnum.unknown);
       expect(PluginTypeSchema.parse(undefined)).toBe(PluginTypeEnum.unknown);
     });
   });

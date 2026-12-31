@@ -4,6 +4,7 @@ import {
   ExternalDatasetEventNameSchema,
   ExternalDatasetMetaSchema
 } from '../../entities/external-dataset.entity';
+import { ModelPresetMetaSchema } from '../../entities/model-preset.entity';
 import { ModerationMetaSchema } from '../../entities/moderation.entity';
 import { PluginBaseSchema, PluginTypeEnum } from '../../entities/plugin.entity';
 import { I18nStringSchema } from '../i18n-string.vo';
@@ -73,8 +74,17 @@ export const ExternalDatasetManifestSchema = z.object({
 
 export type ExternalDatasetManifestType = z.infer<typeof ExternalDatasetManifestSchema>;
 
+export const ModelPresetManifestSchema = z.object({
+  ...PluginManifestBaseSchema.shape,
+  type: z.literal(PluginTypeEnum.model),
+  meta: ModelPresetMetaSchema
+});
+
+export type ModelPresetManifestType = z.infer<typeof ModelPresetManifestSchema>;
+
 export type PluginManifestType =
   | PluginManifestBaseType
   | ToolManifestType
   | ModerationManifestType
-  | ExternalDatasetManifestType;
+  | ExternalDatasetManifestType
+  | ModelPresetManifestType;

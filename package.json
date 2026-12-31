@@ -11,6 +11,8 @@
     "lint": "eslint --fix",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.templates.json",
     "build:pkg": "pnpm tsc && pnpm --filter modules/tool build",
+    "build:model-presets": "tsx scripts/build-model-preset-pkgs.ts",
+    "publish:model-presets": "tsx scripts/publish-model-presets.ts",
     "build:sdk-client": "pnpm --filter @fastgpt-plugin/sdk-client build",
     "build:sdk-factory": "pnpm --filter @fastgpt-plugin/sdk-factory build",
     "build:server": "pnpm --filter @fastgpt-plugin/server build",

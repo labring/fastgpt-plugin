@@ -61,6 +61,9 @@ import type {
   ExternalDatasetValidateResultType,
   FastGPTPluginClientOptions,
   ModelListType,
+  ModelPresetInstallResultType,
+  ModelPresetRuntimeMetaType,
+  ModelPresetSourceType,
   ModelProviderListType,
   ModerationCheckParamsType,
   ModerationDetailType,
@@ -119,6 +122,45 @@ export class FastGPTPluginClient {
     return this.transport.requestData<ModelProviderListType>({
       path: this.withApiPath(ModelContract.GetProviders.meta.path),
       method: ModelContract.GetProviders.meta.method,
+      signal: requestOptions?.signal
+    });
+  }
+
+  async getModelPresetMeta(
+    requestOptions?: ClientRequestOptions
+  ): Promise<ModelPresetRuntimeMetaType> {
+    return this.transport.requestData<ModelPresetRuntimeMetaType>({
+      path: this.withApiPath(ModelContract.GetPresetMeta.meta.path),
+      method: ModelContract.GetPresetMeta.meta.method,
+      signal: requestOptions?.signal
+    });
+  }
+
+  async installModelPresets(
+    files: (Blob | { file: Blob; filename?: string })[],
+    requestOptions?: ClientRequestOptions & { source?: ModelPresetSourceType }
+  ): Promise<ModelPresetInstallResultType> {
+    const formData = new FormData();
+
+    files.forEach((item, index) => {
+      const file = item instanceof Blob ? item : item.file;
+      const filename = item instanceof Blob ? undefined : item.filename;
+      const defaultName =
+        typeof File !== 'undefined' && file instanceof File
+          ? file.name
+          : `model-preset-${index}.pkg`;
+
+      formData.append('files', file, filename ?? defaultName);
+    });
+
+    if (requestOptions?.source) {
+      formData.append('source', requestOptions.source);
+    }
+
+    return this.transport.requestData<ModelPresetInstallResultType>({
+      path: this.withApiPath(ModelContract.InstallPresets.meta.path),
+      method: ModelContract.InstallPresets.meta.method,
+      body: formData,
       signal: requestOptions?.signal
     });
   }

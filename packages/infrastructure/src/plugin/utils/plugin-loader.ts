@@ -4,6 +4,10 @@ import {
   ExternalDatasetSchema,
   type ExternalDatasetType
 } from '@domain/entities/external-dataset.entity';
+import {
+  ModelPresetPluginSchema,
+  type ModelPresetPluginType
+} from '@domain/entities/model-preset.entity';
 import { ModerationSchema, type ModerationType } from '@domain/entities/moderation.entity';
 import type { PluginType } from '@domain/entities/plugin.entity';
 import { ToolSchema, type ToolType } from '@domain/entities/tool.entity';
@@ -11,6 +15,8 @@ import type { I18nLangType } from '@domain/value-objects/i18n-string.vo';
 import {
   ExternalDatasetManifestSchema,
   type ExternalDatasetManifestType,
+  ModelPresetManifestSchema,
+  type ModelPresetManifestType,
   ModerationManifestSchema,
   type ModerationManifestType,
   PluginManifestBaseSchema,
@@ -66,7 +72,11 @@ const resolveCommonAssets = async ({
   availableFiles,
   getAccessURL
 }: Omit<LoadPluginParams, 'manifest' | 'etag'> & {
-  manifest: ToolManifestType | ModerationManifestType | ExternalDatasetManifestType;
+  manifest:
+    | ToolManifestType
+    | ModerationManifestType
+    | ExternalDatasetManifestType
+    | ModelPresetManifestType;
 }): Promise<
   Result<{
     icon: string;
@@ -208,6 +218,43 @@ const loadModeration = async ({
   }
 };
 
+const loadModelPreset = async ({
+  manifest,
+  etag,
+  availableFiles,
+  getAccessURL
+}: Omit<LoadPluginParams, 'manifest'> & {
+  manifest: ModelPresetManifestType;
+}): Promise<Result<ModelPresetPluginType>> => {
+  try {
+    const [assets, assetsErr] = await resolveCommonAssets({
+      manifest,
+      availableFiles,
+      getAccessURL
+    });
+
+    if (assetsErr) {
+      return failureResult(
+        {
+          en: 'resolve model preset plugin assets failed',
+          'zh-CN': '解析模型预设插件资源失败'
+        },
+        assetsErr
+      );
+    }
+
+    return successResult(ModelPresetPluginSchema.parse({ ...manifest, etag, ...assets }));
+  } catch (err) {
+    return failureResult(
+      {
+        en: 'parse model preset plugin failed',
+        'zh-CN': '解析模型预设插件失败'
+      },
+      err
+    );
+  }
+};
+
 const loadTool = async ({
   manifest,
   etag,
@@ -323,7 +370,11 @@ export const loadPlugin = async (params: LoadPluginParams): Promise<Result<Plugi
           ...params,
           manifest: ExternalDatasetManifestSchema.parse(manifest)
         });
-      // case 'model':
+      case 'model':
+        return await loadModelPreset({
+          ...params,
+          manifest: ModelPresetManifestSchema.parse(manifest)
+        });
       // case 'workflow':
       // case 'dataset':
       default:

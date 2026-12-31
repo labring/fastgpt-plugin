@@ -1,0 +1,65 @@
+name: Publish Model Presets
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'packages/infrastructure/src/static-data/models/**'
+      - 'packages/infrastructure/src/model/model-preset-builder.ts'
+      - 'scripts/publish-model-presets.ts'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Force upload all provider packages regardless of ETag'
+        required: false
+        default: 'false'
+        type: boolean
+      provider:
+        description: 'Optional comma-separated provider filter (e.g. OpenAI,Claude)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-model-presets
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build & Publish Changed Model Preset Packages
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.2
+
+      - name: Enable pnpm
+        run: corepack enable pnpm
+
+      - name: Install dependencies
+        env:
+          HUSKY: 0
+        run: pnpm install --frozen-lockfile
+
+      - name: Publish changed model preset packages to Marketplace
+        env:
+          MARKETPLACE_URL: ${{ secrets.MARKETPLACE_URL }}
+          MARKETPLACE_AUTH_TOKEN: ${{ secrets.MARKETPLACE_AUTH_TOKEN }}
+        run: |
+          ARGS=""
+          if [ "${{ inputs.force }}" = "true" ]; then
+            ARGS="$ARGS --force"
+          fi
+          if [ -n "${{ inputs.provider }}" ]; then
+            ARGS="$ARGS --provider ${{ inputs.provider }}"
+          fi
+          pnpm run publish:model-presets -- $ARGS

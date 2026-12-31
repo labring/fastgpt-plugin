@@ -10,6 +10,7 @@ import {
 
 import {
   localFileStorageRepo,
+  modelPresetStore,
   mongoClient,
   pluginRepo,
   pluginRuntimeManager,
@@ -42,7 +43,8 @@ export const init = async () => {
         redisClient,
         s3Clients: s3PublicClients
       }),
-      initWorkflowTemplates()
+      initWorkflowTemplates(),
+      modelPresetStore.init()
     ]);
   } catch (error) {
     logger.error('Init static data failed', { error });
