@@ -37,6 +37,7 @@ type Input = {
 
 type UploadFailure = {
   fileName?: string;
+  code?: string;
   reason: I18nStringType;
 };
 
@@ -134,6 +135,7 @@ const processUploadedFile = async (
   if (readErr) {
     failed.push({
       fileName: uploadedFile.fileName,
+      ...(readErr.code ? { code: readErr.code } : {}),
       reason: readErr.reason
     });
     return { plugins, failed };
@@ -149,6 +151,7 @@ const processUploadedFile = async (
       if (entryErr) {
         failed.push({
           fileName: entryFileName,
+          ...(entryErr.code ? { code: entryErr.code } : {}),
           reason: entryErr.reason
         });
         return;
@@ -160,6 +163,7 @@ const processUploadedFile = async (
       if (uploadErr) {
         failed.push({
           fileName,
+          ...(uploadErr.code ? { code: uploadErr.code } : {}),
           reason: uploadErr.reason
         });
         return;
@@ -178,6 +182,7 @@ const processUploadedFile = async (
   if (extractErr) {
     failed.push({
       fileName: uploadedFile.fileName,
+      ...(extractErr.code ? { code: extractErr.code } : {}),
       reason: extractErr.reason
     });
   }

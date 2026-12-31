@@ -14,6 +14,7 @@
     "build": "tsdown"
   },
   "devDependencies": {
+    "@types/tar-stream": "^3.1.5",
     "tsdown": "catalog:",
     "undici": "^7.29.1"
   },
@@ -42,6 +43,8 @@
   },
   "license": "MIT",
   "dependencies": {
-    "openai": "catalog:"
+    "openai": "catalog:",
+    "tar-stream": "^3.2.2",
+    "tsdown": "catalog:"
   }
 }

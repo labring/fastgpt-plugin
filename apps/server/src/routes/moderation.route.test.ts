@@ -122,4 +122,43 @@ describe('moderation route', () => {
 
     expect(response.status).toBe(404);
   });
+
+  it.each([undefined, ''])('accepts omitted or empty systemVar.invokeToken on /moderation/check (%s)', async (invokeToken) => {
+    const check = vi.fn().mockResolvedValue(successResult(MODERATION_RESULT));
+    const app = createRoute(check);
+    const systemVar: Record<string, unknown> = {
+      app: { id: 'app', name: 'app' },
+      chat: { chatId: 'chat' },
+      time: '2026-01-01T00:00:00Z'
+    };
+    if (invokeToken !== undefined) {
+      systemVar.invokeToken = invokeToken;
+    }
+
+    const response = await app.request('/moderation/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(checkBody({ systemVar }))
+    });
+
+    expect(response.status).toBe(200);
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps pluginRuntimeClusterUnavailable to HTTP 503 on /moderation/check', async () => {
+    const app = createRoute(
+      vi.fn().mockResolvedValue(failureResult(createError(ErrorCode.pluginRuntimeClusterUnavailable)))
+    );
+
+    const response = await app.request('/moderation/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(checkBody())
+    });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: { code: ErrorCode.pluginRuntimeClusterUnavailable }
+    });
+  });
 });

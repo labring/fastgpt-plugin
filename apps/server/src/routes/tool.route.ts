@@ -14,7 +14,8 @@ import {
   createClientClosedResponse,
   createOpenAPIHono,
   createRoute,
-  R
+  R,
+  resolveErrorHttpStatus
 } from '@infrastructure/hono/utils/response';
 import { bindAbortListener, linkAbortController } from '@shared/utils/abort';
 import { getErrText } from '@shared/utils/err';
@@ -153,7 +154,7 @@ export const makeToolRoute = (deps: ToolRouteDeps) => {
         if (abortController.signal.aborted) {
           return createClientClosedResponse();
         }
-        return R.fail(c, 400, err.error);
+        return R.fail(c, resolveErrorHttpStatus(err.error, 400), err.error);
       }
 
       if (abortController.signal.aborted) {

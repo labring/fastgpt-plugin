@@ -241,4 +241,78 @@ describe('buildPluginPackage', () => {
     }
   });
 
+  it('resolves fastgptPlugin.build.alias entries from package.json and forwards them to tsdown', async () => {
+    const stubDir = path.join(entryDir, 'src', 'stubs');
+    await mkdir(stubDir, { recursive: true });
+    const stubPath = path.join(stubDir, 'azure-identity.cjs');
+    await writeFile(stubPath, 'module.exports = {};\n', 'utf-8');
+    await writeFile(
+      path.join(entryDir, 'package.json'),
+      JSON.stringify({
+        name: 'alias-test-plugin',
+        fastgptPlugin: {
+          build: {
+            alias: {
+              '@azure/identity': './src/stubs/azure-identity.cjs',
+              'legacy-pkg': 'modern-pkg'
+            }
+          }
+        }
+      }),
+      'utf-8'
+    );
+
+    const tsdownMod = await import('tsdown');
+    vi.mocked(tsdownMod.build).mockClear();
+
+    await buildPluginPackage({ entry: entryDir, output: outputDir, minify: false, format: 'esm' });
+
+    expect(tsdownMod.build).toHaveBeenCalledWith(
+      expect.objectContaining({
+        alias: {
+          '@azure/identity': stubPath,
+          'legacy-pkg': 'modern-pkg'
+        }
+      })
+    );
+  });
+
+  it('rejects absolute, escaping, or missing relative paths in fastgptPlugin.build.alias', async () => {
+    await writeFile(
+      path.join(entryDir, 'package.json'),
+      JSON.stringify({
+        name: 'alias-bad-abs',
+        fastgptPlugin: { build: { alias: { foo: '/etc/hosts' } } }
+      }),
+      'utf-8'
+    );
+    await expect(
+      buildPluginPackage({ entry: entryDir, output: outputDir, minify: false, format: 'esm' })
+    ).rejects.toThrow(/不允许使用绝对路径/);
+
+    await writeFile(
+      path.join(entryDir, 'package.json'),
+      JSON.stringify({
+        name: 'alias-bad-escape',
+        fastgptPlugin: { build: { alias: { foo: '../outside.cjs' } } }
+      }),
+      'utf-8'
+    );
+    await expect(
+      buildPluginPackage({ entry: entryDir, output: outputDir, minify: false, format: 'esm' })
+    ).rejects.toThrow(/指向了插件目录之外的路径/);
+
+    await writeFile(
+      path.join(entryDir, 'package.json'),
+      JSON.stringify({
+        name: 'alias-bad-missing',
+        fastgptPlugin: { build: { alias: { foo: './src/stubs/missing.cjs' } } }
+      }),
+      'utf-8'
+    );
+    await expect(
+      buildPluginPackage({ entry: entryDir, output: outputDir, minify: false, format: 'esm' })
+    ).rejects.toThrow(/指向的文件不存在/);
+  });
+
 });

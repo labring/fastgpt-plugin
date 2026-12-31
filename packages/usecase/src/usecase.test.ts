@@ -2500,7 +2500,10 @@ describe('makePluginDeleteUC', () => {
     expect(err).toBeNull();
     expect(result).toEqual({});
     expect(deps.pluginRepo.deletePluginInstallation).toHaveBeenCalledWith(input);
-    expect(deps.pluginRuntimeManager.unregister).toHaveBeenCalledWith(uniqueId);
+    expect(deps.pluginRuntimeManager.unregister).toHaveBeenCalledWith(uniqueId, {
+      source: input.source,
+      fullyDisabled: true
+    });
   });
 
   it('returns failure when plugin cannot be resolved', async () => {
@@ -2528,7 +2531,7 @@ describe('makePluginDeleteUC', () => {
     expect(deps.pluginRuntimeManager.unregister).not.toHaveBeenCalled();
   });
 
-  it('keeps runtime registered when another source still references the plugin', async () => {
+  it('unregisters the deleted source runtime with fullyDisabled false when another source still references the plugin', async () => {
     const deps = makeDeps({
       pluginRepo: basePluginRepo({
         deletePluginInstallation: vi
@@ -2541,7 +2544,10 @@ describe('makePluginDeleteUC', () => {
 
     expect(err).toBeNull();
     expect(result).toEqual({});
-    expect(deps.pluginRuntimeManager.unregister).not.toHaveBeenCalled();
+    expect(deps.pluginRuntimeManager.unregister).toHaveBeenCalledWith(uniqueId, {
+      source: input.source,
+      fullyDisabled: false
+    });
   });
 
   it('logs unregister failures after disabling runnable plugins', async () => {
@@ -2560,6 +2566,7 @@ describe('makePluginDeleteUC', () => {
     expect(appLogger.error).toHaveBeenCalledWith('Failed to unregister deleted plugin runtime', {
       pluginId: uniqueId.pluginId,
       source: input.source,
+      disabled: true,
       version: uniqueId.version,
       etag: uniqueId.etag,
       error: expect.objectContaining({
@@ -2585,6 +2592,7 @@ describe('makePluginDeleteUC', () => {
     expect(appLogger.error).toHaveBeenCalledWith('Failed to unregister deleted plugin runtime', {
       pluginId: uniqueId.pluginId,
       source: input.source,
+      disabled: true,
       version: uniqueId.version,
       etag: uniqueId.etag,
       error: expect.objectContaining({
@@ -2667,12 +2675,22 @@ describe('makePluginDeleteUC', () => {
     expect(err).toBeNull();
     expect(result).toEqual({});
     expect(deps.pluginRuntimeManager.unregister).toHaveBeenCalledTimes(2);
-    expect(deps.pluginRuntimeManager.unregister).toHaveBeenNthCalledWith(1, uniqueId);
-    expect(deps.pluginRuntimeManager.unregister).toHaveBeenNthCalledWith(2, {
-      pluginId: secondPlugin.pluginId,
-      version: secondPlugin.version,
-      etag: secondPlugin.etag
+    expect(deps.pluginRuntimeManager.unregister).toHaveBeenNthCalledWith(1, uniqueId, {
+      source: 'team-a',
+      fullyDisabled: true
     });
+    expect(deps.pluginRuntimeManager.unregister).toHaveBeenNthCalledWith(
+      2,
+      {
+        pluginId: secondPlugin.pluginId,
+        version: secondPlugin.version,
+        etag: secondPlugin.etag
+      },
+      {
+        source: 'team-a',
+        fullyDisabled: true
+      }
+    );
   });
 });
 

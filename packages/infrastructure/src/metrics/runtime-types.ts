@@ -2,7 +2,7 @@ import type { GatewayMetrics } from '@fastgpt-plugin/connection-gateway-protocol
 
 import type { GlobalMetrics } from '@infrastructure/plugin/plugin-runtime/drivers/local-pool/types';
 
-export type RuntimeMode = 'localPool' | 'serverless';
+export type RuntimeMode = 'localPool' | 'serverless' | 'coworkerd';
 
 export type RuntimeFailureKind =
   | 'queue_timeout'
@@ -12,6 +12,12 @@ export type RuntimeFailureKind =
   | 'startup_blocked'
   | 'pod_invoke_error'
   | 'pod_crash'
+  | 'cpu_limit_exceeded'
+  | 'memory_limit_exceeded'
+  | 'trial_load_failed'
+  | 'circuit_breaker_open'
+  | 'cluster_unavailable'
+  | 'tenant_required'
   | 'unknown';
 
 export type RuntimeMetricAttributes = {

@@ -1,4 +1,5 @@
 import type { ToolType } from '@domain/entities/tool.entity';
+import type { InternalPluginInvokeTokenIssuerPort } from '@domain/ports/plugin/internal-plugin-invoke-token.port';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
 import type { PluginRuntimeManagerPort } from '@domain/ports/plugin/plugin-runtime-manager.port';
 import {
@@ -28,6 +29,8 @@ export type ToolManagerDeps = {
   pluginRepo: PluginRepoPort;
   pluginRuntimeManager: PluginRuntimeManagerPort;
   fastgptBaseUrl: string;
+  internalInvokeGatewayUrl?: string;
+  internalInvokeTokenService?: InternalPluginInvokeTokenIssuerPort;
 };
 
 export type PluginToolRunPayloadType = {
@@ -252,7 +255,10 @@ export class ToolManager implements ToolManagerPort {
       systemVar,
       source,
       fastgptBaseUrl: this.deps.fastgptBaseUrl,
-      signal: runOptions?.signal
+      signal: runOptions?.signal,
+      pluginId: plugin.pluginId,
+      internalInvokeTokenService: this.deps.internalInvokeTokenService,
+      internalInvokeGatewayUrl: this.deps.internalInvokeGatewayUrl
     });
 
     const [invokeRes, invokeErr] = await this.deps.pluginRuntimeManager.invoke<

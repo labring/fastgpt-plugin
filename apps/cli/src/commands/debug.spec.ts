@@ -3,8 +3,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import * as cliBuild from '@fastgpt-plugin/cli/build';
 import { connectDebugGateway } from '@fastgpt-plugin/cli/debug/gateway';
 import { loadDebugSession } from '@fastgpt-plugin/cli/debug/session';
+import * as localRunner from '@fastgpt-plugin/cli/runtime/coworkerd-local-runner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { run } from '../cmd';
@@ -113,6 +115,44 @@ describe('debug command', () => {
     expect(toolsetOutput).toContain('--lang en');
     expect(loggerSpy.error).not.toHaveBeenCalled();
     expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it('在 --runtime coworkerd 模式下应先通过 bundlePluginIndex 打包依赖与 build.alias 再传 bundledInput: true', async () => {
+    const bundleSpy = vi
+      .spyOn(cliBuild, 'bundlePluginIndex')
+      .mockImplementation(async ({ outDir }) => ({
+        indexPath: path.join(outDir, 'index.js'),
+        copyDurationMs: 1,
+        buildDurationMs: 2
+      }));
+    const closeMock = vi.fn().mockResolvedValue(undefined);
+    const runnerSpy = vi
+      .spyOn(localRunner, 'startLocalCoworkerdRunner')
+      .mockResolvedValue({
+        bundleBytes: 2048,
+        loadDurationMs: 15,
+        warnings: [],
+        invoke: vi.fn(),
+        close: closeMock
+      });
+
+    await run([process.execPath, 'cli', 'debug', GETTIME_TOOL_DIR, '--runtime', 'coworkerd']);
+
+    expect(bundleSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entryDir: path.resolve(GETTIME_TOOL_DIR),
+        format: 'esm',
+        minify: false
+      })
+    );
+    expect(runnerSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entry: expect.stringMatching(/fastgpt-debug-coworkerd-.*\/index\.js$/),
+        bundledInput: true
+      })
+    );
+    expect(closeMock).toHaveBeenCalledTimes(1);
+    expect(loggerSpy.error).not.toHaveBeenCalled();
   });
 
   it('指定语言缺失时回退到英文', async () => {

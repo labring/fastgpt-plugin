@@ -2,8 +2,10 @@ import { Readable } from 'node:stream';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { createError } from '@domain/value-objects/error.vo';
 import type { FileObject } from '@domain/value-objects/file/file-object.vo';
-import { successResult } from '@domain/value-objects/result.vo';
+import { failureResult, successResult } from '@domain/value-objects/result.vo';
+import { ErrorCode } from '@infrastructure/errors/error.registry';
 
 import { makePluginRoute, type PluginRouteDeps } from './plugin.route';
 
@@ -187,5 +189,76 @@ describe('plugin route upload and install memory-bounded flows', () => {
       'download:https://example.com/6.pkg',
       'parse:6.pkg'
     ]);
+  });
+
+  it('preserves structured error code on failed upload entries', async () => {
+    const app = createRoute({
+      pluginRepo: {
+        getPendingPluginIds: vi.fn().mockResolvedValue(successResult([])),
+        createPlugin: vi
+          .fn()
+          .mockResolvedValue(failureResult(createError(ErrorCode.pluginRuntimeArtifactBuildFailed))),
+        deletePendingPlugin: vi.fn().mockResolvedValue(successResult({}))
+      } as unknown as PluginRouteDeps['pluginRepo'],
+      pluginPKGFileResolver: {
+        forEachPluginZipPkg: vi.fn(),
+        parsePluginPkg: vi.fn(async (pkgFile: FileObject) =>
+          successResult({
+            info: {
+              pluginId: 'bad-plugin',
+              version: '1.0.0',
+              etag: 'etag-bad',
+              type: 'tool',
+              name: { en: 'Bad', 'zh-CN': '坏' },
+              icon: 'logo.svg',
+              description: { en: 'Bad', 'zh-CN': '坏' },
+              source: 'system'
+            },
+            files: { index: pkgFile, manifest: pkgFile }
+          })
+        )
+      } as unknown as PluginRouteDeps['pluginPKGFileResolver']
+    });
+
+    const formData = new FormData();
+    formData.append('files', new File(['pkg-bytes'], 'bad.pkg', { type: 'application/zip' }));
+
+    const response = await app.request('/plugin/upload', { method: 'POST', body: formData });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { data: { failed?: { code?: string }[] } };
+    expect(body.data.failed?.[0]?.code).toBe(ErrorCode.pluginRuntimeArtifactBuildFailed);
+  });
+
+  it('maps pluginRuntimeConfigInvalid to HTTP 400 on /plugin/runtime-config/set and /reset', async () => {
+    const app = createRoute({
+      pluginRuntimeManager: {
+        updateConfig: vi
+          .fn()
+          .mockResolvedValue(failureResult(createError(ErrorCode.pluginRuntimeConfigInvalid))),
+        resetConfig: vi
+          .fn()
+          .mockResolvedValue(failureResult(createError(ErrorCode.pluginRuntimeConfigInvalid)))
+      } as unknown as PluginRouteDeps['pluginRuntimeManager']
+    });
+
+    const setRes = await app.request('/plugin/runtime-config/set', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        pluginId: 'demo',
+        config: { tenantId: 'other', limits: { cpuMs: 1000, memoryMiB: 128 } }
+      })
+    });
+    expect(setRes.status).toBe(400);
+    expect(await setRes.json()).toMatchObject({
+      error: { code: ErrorCode.pluginRuntimeConfigInvalid }
+    });
+
+    const resetRes = await app.request('/plugin/runtime-config/reset', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pluginId: 'demo' })
+    });
+    expect(resetRes.status).toBe(400);
   });
 });

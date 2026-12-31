@@ -35,7 +35,7 @@ export const makePluginDeleteUC =
     }
 
     for (const { plugin, disabled } of deleteResult.plugins) {
-      if (!disabled || !isRunnablePluginType(plugin.type)) continue;
+      if (!isRunnablePluginType(plugin.type)) continue;
       const uniqueId = PluginUniqueIdSchema.parse(plugin);
       await unregisterPluginRuntimeBestEffort(
         {
@@ -44,8 +44,12 @@ export const makePluginDeleteUC =
         },
         {
           uniqueId,
+          options: {
+            source: input.source,
+            fullyDisabled: disabled
+          },
           logMessage: 'Failed to unregister deleted plugin runtime',
-          context: { source: input.source }
+          context: { source: input.source, disabled }
         }
       );
     }

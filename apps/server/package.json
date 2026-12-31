@@ -10,7 +10,6 @@
     "@types/express": "^5.0.1",
     "@types/semver": "^7.7.1",
     "@types/turndown": "^5.0.6",
-    "tsdown": "catalog:",
     "tsx": "^4.23.15"
   },
   "peerDependencies": {
@@ -21,6 +20,7 @@
     "@fastgpt-plugin/domain": "workspace:*",
     "@fastgpt-plugin/infrastructure": "workspace:*",
     "@fastgpt-plugin/interface-adapter": "workspace:*",
+    "@fastgpt-plugin/sdk-factory": "workspace:*",
     "@fastgpt-plugin/usecase": "workspace:*",
     "@fastgpt-sdk/invoke": "catalog:",
     "@fastgpt-sdk/storage": "catalog:",
@@ -31,6 +31,8 @@
     "glob": "^14.0.6",
     "hono": "^4.13.26",
     "openai": "catalog:",
+    "tar-stream": "^3.2.2",
+    "tsdown": "catalog:",
     "zod": "catalog:"
   }
 }

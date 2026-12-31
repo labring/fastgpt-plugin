@@ -71,6 +71,80 @@ type BuildPlan = {
  *   dist/README.md（可选）
  *   dist/assets/**（可选）
  */
+/**
+ * 将插件源码（应用 fastgptPlugin.build.alias 并内联除 SDK 外的依赖）打包为单个 index.js。
+ * 供 `cli build` 与 `cli debug --runtime coworkerd` 共同复用。
+ */
+export async function bundlePluginIndex(options: {
+  entryDir: string;
+  outDir: string;
+  format?: 'esm' | 'cjs';
+  minify?: boolean;
+  /** 可选临时源码复制目录；默认放在系统临时目录，避免污染插件源码目录。 */
+  tempDir?: string;
+}): Promise<{ indexPath: string; copyDurationMs: number; buildDurationMs: number }> {
+  const entryDir = path.resolve(options.entryDir);
+  const outDir = path.resolve(options.outDir);
+  const indexEntryPath = path.join(entryDir, 'index.ts');
+
+  await assertPathExists(entryDir, `入口目录不存在: ${entryDir}`);
+  await assertPathExists(indexEntryPath, `找不到 index.ts 文件: ${indexEntryPath}`);
+
+  const buildAlias = await loadPluginBuildAlias(entryDir);
+  // Keep temp source copy inside entryDir so dependency resolution finds plugin/workspace node_modules.
+  const tempDir = options.tempDir
+    ? path.resolve(options.tempDir)
+    : path.join(entryDir, '.build-temp');
+
+  try {
+    await resetDir(tempDir);
+
+    const tCopyStart = Date.now();
+    await copySourceFiles(entryDir, tempDir);
+    const copyDurationMs = Date.now() - tCopyStart;
+
+    await resetDir(outDir);
+
+    const tempIndexPath = path.join(tempDir, 'index.ts');
+    const tBuildStart = Date.now();
+    await tsdownBuild({
+      config: false,
+      ...(buildAlias ? { alias: buildAlias } : {}),
+      deps: {
+        alwaysBundle: (id) => !isSdkFactoryImport(id),
+        neverBundle: [SDK_FACTORY_PACKAGE, `${SDK_FACTORY_PACKAGE}/*`]
+      },
+      entry: { index: tempIndexPath },
+      outDir,
+      format: [options.format ?? 'esm'],
+      clean: true,
+      minify: options.minify ?? false,
+      nodeProtocol: true,
+      platform: 'node',
+      target: 'node22',
+      dts: false,
+      treeshake: true,
+      outExtensions: () => ({ dts: '.d.ts', js: '.js' }),
+      outputOptions: {
+        codeSplitting: false
+      }
+    });
+    const buildDurationMs = Date.now() - tBuildStart;
+
+    return {
+      indexPath: path.join(outDir, 'index.js'),
+      copyDurationMs,
+      buildDurationMs
+    };
+  } finally {
+    try {
+      await fs.rm(tempDir, { recursive: true, force: true });
+    } catch {
+      // noop
+    }
+  }
+}
+
 export async function buildPluginPackage(options: PluginBuildOptions): Promise<PluginBuildResult> {
   const entryDir = path.resolve(options.entry);
   const outputDir = path.resolve(options.output);
@@ -83,83 +157,45 @@ export async function buildPluginPackage(options: PluginBuildOptions): Promise<P
   const readmeFiles = await findReadmeFiles(entryDir);
 
   const tStart = Date.now();
-  let tCopy = 0;
-  let tBuild = 0;
-  let tAssemble = 0;
-
-  try {
-    await resetDir(tempDir);
-
-    const tCopyStart = Date.now();
-    await copySourceFiles(entryDir, tempDir);
-    tCopy = Date.now() - tCopyStart;
-
-    await resetDir(outputDir);
-
-    const tempIndexPath = path.join(tempDir, 'index.ts');
-    const tBuildStart = Date.now();
-    await tsdownBuild({
-      config: false,
-      deps: {
-        alwaysBundle: (id) => !isSdkFactoryImport(id),
-        neverBundle: [SDK_FACTORY_PACKAGE, `${SDK_FACTORY_PACKAGE}/*`]
-      },
-      entry: { index: tempIndexPath },
-      outDir: outputDir,
-      format: [options.format],
-      clean: true,
-      minify: options.minify,
-      nodeProtocol: true,
-      platform: 'node',
-      target: 'node22',
-      dts: false,
-      treeshake: true,
-      // noExternal: ['*'],
-      outExtensions: () => ({ dts: '.d.ts', js: '.js' }),
-      outputOptions: {
-        codeSplitting: false
-      }
-    });
-    tBuild = Date.now() - tBuildStart;
-
-    const tAssembleStart = Date.now();
-    const indexJsPath = path.join(outputDir, 'index.js');
-    const toolExport = await loadPackablePlugin(indexJsPath);
-    const plan = await createBuildPlan(entryDir, toolExport);
-    await fs.writeFile(
-      path.join(outputDir, 'manifest.json'),
-      JSON.stringify(plan.manifest, null, 2),
-      'utf-8'
-    );
-    await copyLogoFiles(outputDir, plan.logoFiles);
-    await copyOptionalStaticFiles(entryDir, outputDir, readmeFiles);
-    tAssemble = Date.now() - tAssembleStart;
-
-    const files = await collectRelativeFiles(outputDir);
-    const tTotal = Date.now() - tStart;
-
-    logger.info(
-      [
-        '构建阶段耗时统计：',
-        `• 源码复制:      ${formatDuration(tCopy)}`,
-        `• tsdown 构建:   ${formatDuration(tBuild)}`,
-        `• 产物组装:      ${formatDuration(tAssemble)}`,
-        `• 总耗时:        ${formatDuration(tTotal)}`
-      ].join('\n')
-    );
-
-    return {
+  const { indexPath: indexJsPath, copyDurationMs: tCopy, buildDurationMs: tBuild } =
+    await bundlePluginIndex({
       entryDir,
-      outputDir,
-      files
-    };
-  } finally {
-    try {
-      await fs.rm(tempDir, { recursive: true, force: true });
-    } catch {
-      // noop
-    }
-  }
+      outDir: outputDir,
+      format: options.format,
+      minify: options.minify,
+      tempDir
+    });
+
+  const tAssembleStart = Date.now();
+  const toolExport = await loadPackablePlugin(indexJsPath);
+  const plan = await createBuildPlan(entryDir, toolExport);
+  await fs.writeFile(
+    path.join(outputDir, 'manifest.json'),
+    JSON.stringify(plan.manifest, null, 2),
+    'utf-8'
+  );
+  await copyLogoFiles(outputDir, plan.logoFiles);
+  await copyOptionalStaticFiles(entryDir, outputDir, readmeFiles);
+  const tAssemble = Date.now() - tAssembleStart;
+
+  const files = await collectRelativeFiles(outputDir);
+  const tTotal = Date.now() - tStart;
+
+  logger.info(
+    [
+      '构建阶段耗时统计：',
+      `• 源码复制:      ${formatDuration(tCopy)}`,
+      `• tsdown 构建:   ${formatDuration(tBuild)}`,
+      `• 产物组装:      ${formatDuration(tAssemble)}`,
+      `• 总耗时:        ${formatDuration(tTotal)}`
+    ].join('\n')
+  );
+
+  return {
+    entryDir,
+    outputDir,
+    files
+  };
 }
 
 const PLUGIN_BUILD_GUARD_GLOBAL_KEY = '__FASTGPT_PLUGIN_BUILD_MODE__';
@@ -458,6 +494,77 @@ export function toManifestJsonSchema(schema: unknown): unknown {
 
   return normalized;
 }
+const PluginPackageBuildConfigSchema = z.object({
+  fastgptPlugin: z
+    .object({
+      build: z
+        .object({
+          alias: z.record(z.string().min(1), z.string().min(1)).optional()
+        })
+        .optional()
+    })
+    .optional()
+});
+
+async function loadPluginBuildAlias(
+  entryDir: string
+): Promise<Record<string, string> | undefined> {
+  const packageJsonPath = path.join(entryDir, 'package.json');
+  if (!(await pathExists(packageJsonPath))) {
+    return undefined;
+  }
+
+  let rawJson: unknown;
+  try {
+    rawJson = JSON.parse(await fs.readFile(packageJsonPath, 'utf-8'));
+  } catch (error) {
+    throw new Error(
+      `无法解析插件 package.json (${packageJsonPath}): ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+
+  const parsed = PluginPackageBuildConfigSchema.safeParse(rawJson);
+  if (!parsed.success) {
+    throw new Error(
+      `插件 package.json 中的 fastgptPlugin.build.alias 配置无效: ${parsed.error.message}`
+    );
+  }
+
+  const aliasConfig = parsed.data.fastgptPlugin?.build?.alias;
+  if (!aliasConfig || Object.keys(aliasConfig).length === 0) {
+    return undefined;
+  }
+
+  const resolvedAlias: Record<string, string> = {};
+  for (const [specifier, target] of Object.entries(aliasConfig)) {
+    if (path.isAbsolute(target)) {
+      throw new Error(
+        `fastgptPlugin.build.alias["${specifier}"] 不允许使用绝对路径: ${target}`
+      );
+    }
+
+    if (target.startsWith('./') || target.startsWith('../')) {
+      const resolvedTarget = path.resolve(entryDir, target);
+      const relativeTarget = path.relative(entryDir, resolvedTarget);
+      if (relativeTarget.startsWith('..') || path.isAbsolute(relativeTarget)) {
+        throw new Error(
+          `fastgptPlugin.build.alias["${specifier}"] 指向了插件目录之外的路径: ${target}`
+        );
+      }
+
+      await assertPathExists(
+        resolvedTarget,
+        `fastgptPlugin.build.alias["${specifier}"] 指向的文件不存在: ${resolvedTarget}`
+      );
+      resolvedAlias[specifier] = resolvedTarget;
+    } else {
+      resolvedAlias[specifier] = target;
+    }
+  }
+
+  return resolvedAlias;
+}
+
 function isSdkFactoryImport(id: string): boolean {
   return id === SDK_FACTORY_PACKAGE || id.startsWith(`${SDK_FACTORY_PACKAGE}/`);
 }

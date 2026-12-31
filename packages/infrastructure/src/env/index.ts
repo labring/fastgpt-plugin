@@ -9,9 +9,7 @@ import { z } from 'zod';
 
 import { BoolStringSchema, PositiveIntSchema } from '@domain/value-objects/baisc.vo';
 import {
-  PluginRuntimeModeEnum,
-  PluginRuntimeModeSchema,
-  type PluginRuntimeModeType
+  PluginRuntimeModeEnum
 } from '@domain/value-objects/plugin.vo';
 
 const DEV_AUTH_TOKEN = 'token';
@@ -272,6 +270,14 @@ const ServerEnvShape = {
   AUTH_TOKEN: AuthTokenSchema,
   JWT_SECRET: JwtSecretSchema,
 
+  // Coworkerd control/data plane. Management credentials remain server-side only.
+  COWORKERD_API_SERVER_URL: z.url().optional(),
+  COWORKERD_INGRESS_URL: z.url().optional(),
+  COWORKERD_MANAGEMENT_TOKEN: z.string().min(1).optional(),
+  COWORKERD_COMPATIBILITY_DATE: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default('2026-11-29'),
+  COWORKERD_DEFAULT_CPU_MS: PositiveIntSchema.default(30_000),
+  COWORKERD_DEFAULT_MEMORY_MIB: PositiveIntSchema.default(128),
+
   // Connection Gateway client 配置
   CONNECTION_GATEWAY_BASE_URL: z.url().optional(),
   CONNECTION_GATEWAY_PUBLIC_URL: z.string().default('ws://localhost:3011/connection-gateway/v1'),
@@ -280,12 +286,22 @@ const ServerEnvShape = {
   CONNECTION_GATEWAY_DEBUG_TICKET_TTL_MS: PositiveIntSchema.default(5 * 60_000),
   CONNECTION_GATEWAY_DEBUG_REQUEST_TIMEOUT_MS: PositiveIntSchema.default(120_000),
 
+  // Coworkerd Worker reverse-invoke gateway
+  INTERNAL_PLUGIN_INVOKE_GATEWAY_URL: z.url().refine((value) => {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
+  }, 'Internal invoke gateway URL must use HTTP(S) without credentials, query or fragment').optional(),
+  INTERNAL_PLUGIN_INVOKE_SECRET: z.string().min(32).optional(),
+  INTERNAL_PLUGIN_INVOKE_TOKEN_TTL_MS: PositiveIntSchema.max(30_000).default(30_000),
+
   // 安全配置
   ALLOWED_INSTALL_HOSTS: z.string().optional().default('*.fastgpt.cn'),
   DISABLE_SSRF_CHECK: BoolStringSchema.default(false),
 
   // 插件运行配置
-  PLUGIN_RUNTIME_MODE: PluginRuntimeModeSchema.default(PluginRuntimeModeEnum['localPool']),
+  PLUGIN_RUNTIME_MODE: z
+    .enum([PluginRuntimeModeEnum.localPool, PluginRuntimeModeEnum.coworkerd])
+    .default(PluginRuntimeModeEnum.localPool),
   PLUGIN_REGISTER_CONCURRENCY: PositiveIntSchema.default(4),
 
   // 进程池配置（插件级配置可被 MongoDB 中的 pluginConfig 覆盖）
@@ -353,6 +369,18 @@ const ServerEnvShape = {
 const ServerEnvSchema = z
   .object(ServerEnvShape)
   .superRefine((env, ctx) => {
+    if (env.PLUGIN_RUNTIME_MODE === 'coworkerd') {
+      for (const key of ['COWORKERD_API_SERVER_URL', 'COWORKERD_INGRESS_URL', 'COWORKERD_MANAGEMENT_TOKEN', 'INTERNAL_PLUGIN_INVOKE_GATEWAY_URL', 'INTERNAL_PLUGIN_INVOKE_SECRET'] as const) {
+        if (!env[key]) ctx.addIssue({ code: 'custom', path: [key], message: `${key} is required when PLUGIN_RUNTIME_MODE=coworkerd` });
+      }
+    }
+    if (env.INTERNAL_PLUGIN_INVOKE_GATEWAY_URL && !env.INTERNAL_PLUGIN_INVOKE_SECRET) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['INTERNAL_PLUGIN_INVOKE_SECRET'],
+        message: 'INTERNAL_PLUGIN_INVOKE_SECRET is required when the internal invoke gateway is enabled'
+      });
+    }
     if (!env.CONNECTION_GATEWAY_BASE_URL || env.NODE_ENV !== 'production') {
       return;
     }
@@ -426,12 +454,21 @@ export type ServerEnv = {
   AUTH_TOKEN: string;
   JWT_SECRET: string;
   REMOTE_DEBUG_ENABLED: boolean;
+  COWORKERD_API_SERVER_URL?: string;
+  COWORKERD_INGRESS_URL?: string;
+  COWORKERD_MANAGEMENT_TOKEN?: string;
+  COWORKERD_COMPATIBILITY_DATE: string;
+  COWORKERD_DEFAULT_CPU_MS: number;
+  COWORKERD_DEFAULT_MEMORY_MIB: number;
   CONNECTION_GATEWAY_BASE_URL?: string;
   CONNECTION_GATEWAY_PUBLIC_URL: string;
   CONNECTION_GATEWAY_AUTH_TOKEN?: string;
   CONNECTION_GATEWAY_DEBUG_SESSION_TTL_MS: number;
   CONNECTION_GATEWAY_DEBUG_TICKET_TTL_MS: number;
   CONNECTION_GATEWAY_DEBUG_REQUEST_TIMEOUT_MS: number;
+  INTERNAL_PLUGIN_INVOKE_GATEWAY_URL?: string;
+  INTERNAL_PLUGIN_INVOKE_SECRET?: string;
+  INTERNAL_PLUGIN_INVOKE_TOKEN_TTL_MS: number;
   HTTP_PROXY?: string;
   HTTPS_PROXY?: string;
   NO_PROXY?: string;
@@ -458,7 +495,7 @@ export type ServerEnv = {
   DEPLOYMENT_ENVIRONMENT?: string;
   ALLOWED_INSTALL_HOSTS?: string;
   DISABLE_SSRF_CHECK: boolean;
-  PLUGIN_RUNTIME_MODE: PluginRuntimeModeType;
+  PLUGIN_RUNTIME_MODE: 'localPool' | 'coworkerd';
   PLUGIN_REGISTER_CONCURRENCY: number;
   POOL_HEALTH_CHECK_INTERVAL: number;
   POOL_MAX_TOTAL_PODS: number;

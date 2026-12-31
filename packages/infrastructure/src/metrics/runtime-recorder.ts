@@ -370,7 +370,7 @@ function parseRuntimeId(
 
   return {
     runtimeMode:
-      runtimeMode === 'localPool' || runtimeMode === 'serverless'
+      runtimeMode === 'localPool' || runtimeMode === 'serverless' || runtimeMode === 'coworkerd'
         ? runtimeMode
         : fallbackRuntimeMode,
     pluginId,

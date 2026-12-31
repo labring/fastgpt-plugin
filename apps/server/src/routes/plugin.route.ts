@@ -17,7 +17,12 @@ import { makePluginPruneDisabledUC } from '@usecase/plugin/plugin-prune-disabled
 import { makePluginTagListUC } from '@usecase/plugin/plugin-tag-list.uc';
 import { makePluginUploadUC } from '@usecase/plugin/plugin-upload.uc';
 import { makePluginVersionsUC } from '@usecase/plugin/plugin-versions.uc';
-import { createOpenAPIHono, createRoute, R } from '@infrastructure/hono/utils/response';
+import {
+  createOpenAPIHono,
+  createRoute,
+  R,
+  resolveErrorHttpStatus
+} from '@infrastructure/hono/utils/response';
 import { getLogger, mod } from '@infrastructure/logger';
 
 export type PluginRouteDeps = {
@@ -414,7 +419,7 @@ export const makePluginRoute = (deps: PluginRouteDeps) => {
       });
 
       if (err) {
-        return R.fail(c, 500, err.error);
+        return R.fail(c, resolveErrorHttpStatus(err.error, 500), err.error);
       }
 
       return R.empty(c);
@@ -455,7 +460,7 @@ export const makePluginRoute = (deps: PluginRouteDeps) => {
       });
 
       if (err) {
-        return R.fail(c, 500, err.error);
+        return R.fail(c, resolveErrorHttpStatus(err.error, 500), err.error);
       }
 
       return R.empty(c);

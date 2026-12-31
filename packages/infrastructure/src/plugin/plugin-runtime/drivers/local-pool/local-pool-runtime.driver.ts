@@ -549,8 +549,15 @@ export class LocalPoolPluginRuntimeManager
    */
   async unregister(
     uniqueId: PluginUniqueIdType,
-    options?: { replacementUniqueId?: PluginUniqueIdType }
+    options?: {
+      replacementUniqueId?: PluginUniqueIdType;
+      source?: string;
+      fullyDisabled?: boolean;
+    }
   ): Promise<Result> {
+    if (options?.fullyDisabled === false) {
+      return successResult({});
+    }
     const id = this.getRuntimeId(uniqueId);
 
     const record = this.plugins.get(id);
