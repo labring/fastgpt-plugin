@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { ModelTypeEnum, type ProviderConfigType } from '../type';
+import {
+  ConfigModelItemSchema,
+  ModelTypeEnum,
+  ProviderConfigSchema,
+  type ProviderConfigType
+} from '../type';
 
 declare global {
   interface ImportMeta {
@@ -20,6 +25,37 @@ const typeRank: Record<string, number> = {
   [ModelTypeEnum.tts]: 3,
   [ModelTypeEnum.stt]: 4
 };
+
+describe('static model preset fields', () => {
+  const presets = providerConfigs.flatMap(({ list }) => list);
+
+  it('accepts all registered provider presets', () => {
+    for (const config of providerConfigs) {
+      expect(ProviderConfigSchema.safeParse(config).success).toBe(true);
+    }
+  });
+
+  it('requires maxToken only for embeddings and keeps the LLM maxTokens field distinct', () => {
+    const embedding = { type: 'embedding', model: 'embed', defaultToken: 512 };
+    expect(ConfigModelItemSchema.safeParse(embedding).success).toBe(false);
+    expect(ConfigModelItemSchema.safeParse({ ...embedding, maxToken: 8192 }).success).toBe(true);
+    expect(ConfigModelItemSchema.safeParse({ type: 'rerank', model: 'rank' }).success).toBe(true);
+    const llm = presets.find(({ type }) => type === 'llm');
+    expect(ConfigModelItemSchema.safeParse({ ...llm, maxTokens: undefined }).success).toBe(false);
+  });
+
+  it.each([
+    ['llm', 'maxToken'],
+    ['embedding', 'maxBatchToken'],
+    ['rerank', 'maxTokens'],
+    ['tts', 'batchSize'],
+    ['stt', 'maxToken']
+  ])('accepts %s presets and strips the unrelated %s field', (type, key) => {
+    const preset = presets.find((item) => item.type === type);
+    expect(preset).toBeDefined();
+    expect(ConfigModelItemSchema.parse({ ...preset, [key]: 64 })).not.toHaveProperty(key);
+  });
+});
 
 describe('static model provider ordering', () => {
   it.each(providerConfigs)(
@@ -99,7 +135,10 @@ describe('static model provider ordering', () => {
   it('places the newest Ant Ling model first', () => {
     const antling = providerConfigs.find(({ provider }) => provider === 'AntLing');
 
-    expect(antling?.list[0]?.model).toBe('Ling-3.2-flash');
+    expect(antling?.list.slice(0, 2).map(({ model }) => model)).toEqual([
+      'Ling-3.3-flash',
+      'Ling-3.2-flash'
+    ]);
   });
 
   it('places Groq-hosted Qwen models in descending version order', () => {

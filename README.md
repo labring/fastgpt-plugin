@@ -75,6 +75,7 @@ npx @fastgpt-plugin/cli create dx-hello --type tool --dependency-mode catalog
 - [Architecture](./docs/dev/architecture.md)
 - [Plugin System Design](./docs/dev/design.md)
 - [Connection Gateway Design](./docs/dev/connection-gateway-design.md)
+- [Connection Gateway v2 Upgrade Guide](./docs/upgrade/connection-gateway-v2.md)
 - [System Plugin Development Guide](./docs/dev/how-to-devlop-plugin.en.md)
 - [Local Pool Runtime Design](./docs/dev/process-pool-design.md)
 - [Runtime Metrics OpenTelemetry](./docs/dev/runtime-metrics-otel.md)

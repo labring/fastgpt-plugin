@@ -92,7 +92,6 @@ describe('workflow static data', () => {
     expect(TemplateItemSchema.parse(template)).toEqual(template);
   });
 
-
   beforeEach(() => {
     vi.clearAllMocks();
     redisStore.clear();
@@ -119,48 +118,35 @@ describe('workflow static data', () => {
       });
       expect(workflows[0]?.workflow.nodes[0]?.inputs?.[0]?.value).toBe('machine-value');
       expect(workflows[0]?.workflow.chatConfig).toEqual({ model: 'machine-model' });
+      const [template] = await attachWorkflowAvatarUrls(workflows, {
+        getAccessUrl: async (key: string): Promise<[string, null]> => [`url:${key}`, null]
+      });
+      expect(template?.avatar).toBe('url:workflow/templates/sample-template/logo');
+      expect(template?.workflow).toEqual(workflowTemplateFields.workflow);
     } finally {
       await rm(templateDirectory, { recursive: true, force: true });
     }
   });
 
-  it('loads template directories and injects only workflow-level avatar URLs', async () => {
+  it('initializes the bundled catalog and uploads each logo only once, including empty catalogs', async () => {
     await initWorkflowTemplates();
+    const initAssets = () =>
+      initStaticWorkflowAssets({
+        redisClient: redisClient as any,
+        s3Clients: s3Clients as any
+      });
 
-    const workflowTemplates = await attachWorkflowAvatarUrls(workflows, {
-      getAccessUrl: vi.fn(async (key: string): Promise<[string, null]> => [`url:${key}`, null])
-    });
-    const chinese = workflowTemplates.find((item) => item.templateId === 'Chinese');
+    await initAssets();
+    await initAssets();
 
-    expect(workflowTemplates).toHaveLength(10);
-    for (const template of workflowTemplates) {
-      expect(typeof template.name).toBe('string');
-      expect(typeof template.intro).toBe('string');
+    expect(redisClient.getClient.set).toHaveBeenCalledTimes(1);
+    expect(s3Clients.internalClient.uploadObject).toHaveBeenCalledTimes(workflows.length);
+    for (const { templateId } of workflows) {
+      expect(s3Clients.internalClient.uploadObject).toHaveBeenCalledWith(
+        expect.objectContaining({
+          key: `${env.S3_FILE_BASE_PATH}/workflow/templates/${templateId}/logo`
+        })
+      );
     }
-    expect(chinese?.avatar).toBe('url:workflow/templates/Chinese/logo');
-    expect(chinese?.workflow.nodes[0]?.avatar).toBe('core/workflow/template/systemConfig');
-  });
-
-  it('uploads workflow logos once per static data digest', async () => {
-    await initStaticWorkflowAssets({
-      redisClient: redisClient as any,
-      s3Clients: s3Clients as any
-    });
-
-    expect(s3Clients.internalClient.uploadObject).toHaveBeenCalledTimes(10);
-    expect(s3Clients.internalClient.uploadObject).toHaveBeenCalledWith(
-      expect.objectContaining({
-        key: `${env.S3_FILE_BASE_PATH}/workflow/templates/Chinese/logo`,
-        contentType: 'image/svg+xml',
-        contentDisposition: 'inline; filename="logo.svg"'
-      })
-    );
-
-    await initStaticWorkflowAssets({
-      redisClient: redisClient as any,
-      s3Clients: s3Clients as any
-    });
-
-    expect(s3Clients.internalClient.uploadObject).toHaveBeenCalledTimes(10);
   });
 });

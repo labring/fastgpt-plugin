@@ -12,11 +12,25 @@ import doubao from './Doubao';
 import gemini from './Gemini';
 import hunyuan from './Hunyuan';
 import jina from './Jina';
+import minimax from './MiniMax';
+import moonshot from './Moonshot';
 import openai from './OpenAI';
 import qwen from './Qwen';
 import sparkdesk from './SparkDesk';
 
-const staticModelList = [antling, chatglm, doubao, gemini, hunyuan, jina, openai, qwen, sparkdesk].flatMap((provider) =>
+const staticModelList = [
+  antling,
+  chatglm,
+  doubao,
+  gemini,
+  hunyuan,
+  jina,
+  minimax,
+  moonshot,
+  openai,
+  qwen,
+  sparkdesk
+].flatMap((provider) =>
   provider.list.map((model) =>
     ModelItemSchema.parse({
       ...model,
@@ -30,6 +44,49 @@ const getModel = (provider: string, model: string) =>
   staticModelList.find((item) => item.provider === provider && item.model === model);
 
 describe('static model multimodal capabilities', () => {
+  it('marks Moonshot kimi-k3.2-flash with its documented multimodal and output limits', () => {
+    expect(getModel('Moonshot', 'kimi-k3.2-flash')).toMatchObject({
+      maxContext: 1048576,
+      maxTokens: 1048576,
+      quoteMaxToken: 1000000,
+      responseFormatList: ['text', 'json_object', 'json_schema'],
+      vision: true,
+      video: true,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['low', 'medium', 'high', 'xhigh'],
+      toolChoice: true,
+      showTopP: false,
+      fieldMap: { max_tokens: 'max_completion_tokens' }
+    });
+  });
+
+  it('marks MiniMax-M4 as supporting json_object while keeping M4-Highspeed text-only', () => {
+    expect(getModel('MiniMax', 'MiniMax-M4')).toMatchObject({
+      responseFormatList: ['text', 'json_object']
+    });
+    expect(getModel('MiniMax', 'MiniMax-M4-Highspeed')).toMatchObject({
+      responseFormatList: ['text']
+    });
+  });
+
+  it('marks Ant Ling Ling-3.3-flash as text-and-image only on the hosted API', () => {
+    const model = getModel('AntLing', 'Ling-3.3-flash');
+    expect(model).toMatchObject({
+      maxContext: 1000000,
+      maxTokens: 32000,
+      quoteMaxToken: 960000,
+      maxTemperature: 1,
+      responseFormatList: ['text', 'json_object', 'json_schema'],
+      vision: true,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['none', 'high'],
+      toolChoice: true
+    });
+    expect(model).not.toHaveProperty('video');
+  });
+
   it('marks Ant Ling Ling-3.0-flash-VL with its documented multimodal limits', () => {
     expect(getModel('AntLing', 'Ling-3.0-flash-VL')).toMatchObject({
       maxContext: 256000,

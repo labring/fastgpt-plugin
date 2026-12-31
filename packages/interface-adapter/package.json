@@ -9,6 +9,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@fastgpt-plugin/connection-gateway-protocol": "workspace:*",
     "zod": "catalog:"
   },
   "devDependencies": {

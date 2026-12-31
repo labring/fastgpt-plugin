@@ -1,4 +1,5 @@
-import type { ConnectionGatewayMetrics } from '@domain/value-objects/connection-gateway.vo';
+import type { GatewayMetrics } from '@fastgpt-plugin/connection-gateway-protocol';
+
 import type { GlobalMetrics } from '@infrastructure/plugin/plugin-runtime/drivers/local-pool/types';
 
 export type RuntimeMode = 'localPool' | 'serverless';
@@ -26,7 +27,7 @@ export type RuntimeGaugeSource = {
 };
 
 export type ConnectionGatewayGaugeSource = {
-  getConnectionGatewayMetrics: () => ConnectionGatewayMetrics;
+  getConnectionGatewayMetrics: () => GatewayMetrics;
 };
 
 export type RuntimeMetricsRecorder = {

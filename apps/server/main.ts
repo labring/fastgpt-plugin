@@ -13,6 +13,7 @@ import deps from './src/deps';
 import { init } from './src/init';
 import { makeDebugSessionRoute } from './src/routes/debug-session.route';
 import { makeExternalDatasetRoute } from './src/routes/external-dataset.route';
+import { makeGatewayEventsRoute } from './src/routes/gateway-events.route';
 import { makeModelRoute } from './src/routes/model.route';
 import { makeModerationRoute } from './src/routes/moderation.route';
 import { makePluginRoute } from './src/routes/plugin.route';
@@ -28,6 +29,7 @@ logger.debug(serverEnv);
 
 const modelRoute = makeModelRoute(deps);
 const debugSessionRoute = makeDebugSessionRoute(deps);
+const gatewayEventsRoute = makeGatewayEventsRoute(deps);
 const pluginRoute = makePluginRoute(deps);
 const pluginServiceFeatureRoute = makePluginServiceFeatureRoute();
 const runtimeRoute = makeRuntimeRoute(deps);
@@ -49,6 +51,7 @@ app.openAPIRegistry.registerComponent('securitySchemes', 'bearerAuth', {
 
 app.route('/api', modelRoute);
 app.route('/api', debugSessionRoute);
+app.route('/api', gatewayEventsRoute);
 app.route('/api', pluginRoute);
 app.route('/api', pluginServiceFeatureRoute);
 app.route('/api', runtimeRoute);
