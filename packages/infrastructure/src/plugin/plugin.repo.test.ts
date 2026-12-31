@@ -1576,6 +1576,85 @@ describe('PluginRepo.listToolSummaries', () => {
       })
     ]);
   });
+
+  it('prefers the most recently updated etag when multiple disabled installations share the same version', async () => {
+    (PluginRepo as any)._instance = undefined;
+
+    const installedPlugins = [
+      {
+        source: 'system',
+        status: 'disabled',
+        pluginId: 'maxkb-dataset',
+        version: '1.0.0',
+        etag: 'old-etag',
+        createAt: new Date('2026-01-01T00:00:00Z'),
+        updatedAt: new Date('2026-01-01T01:00:00Z')
+      },
+      {
+        source: 'system',
+        status: 'disabled',
+        pluginId: 'maxkb-dataset',
+        version: '1.0.0',
+        etag: 'new-etag',
+        createAt: new Date('2026-01-02T00:00:00Z'),
+        updatedAt: new Date('2026-01-02T01:00:00Z')
+      }
+    ];
+    const pluginRecords = [
+      {
+        _id: 'old-id',
+        pluginId: 'maxkb-dataset',
+        version: '1.0.0',
+        etag: 'old-etag',
+        type: 'externalDataset',
+        name: { en: 'MaxKB Old' },
+        icon: 'https://example.com/icon.svg',
+        description: { en: 'Old build' },
+        status: 'disabled'
+      },
+      {
+        _id: 'new-id',
+        pluginId: 'maxkb-dataset',
+        version: '1.0.0',
+        etag: 'new-etag',
+        type: 'externalDataset',
+        name: { en: 'MaxKB New' },
+        icon: 'https://example.com/icon.svg',
+        description: { en: 'New build' },
+        status: 'disabled'
+      }
+    ];
+    const pluginInstallationModel = {
+      find: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue(installedPlugins)
+      })
+    };
+    const pluginModel = {
+      find: vi.fn().mockReturnValue({
+        lean: vi.fn().mockResolvedValue(pluginRecords)
+      })
+    };
+    const repo = PluginRepo.getInstance({
+      mongoClient: {
+        getModel: vi.fn((modelName: string) =>
+          modelName === 'pluginInstallation' ? pluginInstallationModel : pluginModel
+        )
+      }
+    } as unknown as PluginRepoDeps);
+
+    const [plugins, err] = await repo.list({ includeDisabled: true, sources: ['system'] });
+
+    expect(err).toBeNull();
+    expect(plugins).toHaveLength(1);
+    expect(plugins?.[0]).toEqual(
+      expect.objectContaining({
+        pluginId: 'maxkb-dataset',
+        version: '1.0.0',
+        etag: 'new-etag',
+        installationStatus: 'disabled'
+      })
+    );
+  });
 });
 
 describe('PluginRepo.rollbackPluginActivation', () => {

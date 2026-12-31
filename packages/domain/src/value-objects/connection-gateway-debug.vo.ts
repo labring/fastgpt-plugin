@@ -32,6 +32,8 @@ export const DebugPluginMetadataSchema = z.object({
   tags: z.array(z.string()).optional(),
   permissions: z.array(z.string()).optional(),
   secretSchema: z.record(z.string(), z.unknown()).optional(),
+  inputSchema: z.record(z.string(), z.unknown()).optional(),
+  supportedEvents: z.array(z.string()).optional(),
   meta: z.record(z.string(), z.unknown()).optional(),
   isToolSet: z.boolean(),
   tools: z.array(DebugToolMetadataSchema)
@@ -54,7 +56,8 @@ export const ConnectionGatewayPluginDebugRequestPayloadSchema = z.object({
   eventName: PluginInvokeEventnameSchema,
   payload: z.object({
     pluginId: z.string().min(1).optional(),
-    input: z.record(z.string(), z.unknown()),
+    input: z.record(z.string(), z.unknown()).optional(),
+    remoteDatasetId: z.string().optional(),
     secrets: z.record(z.string(), z.unknown()).optional(),
     systemVar: SystemVarSchema,
     source: z.string().optional(),

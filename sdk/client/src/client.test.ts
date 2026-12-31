@@ -416,3 +416,44 @@ describe('sdk-client permission re-exports', () => {
     });
   });
 });
+
+describe('FastGPTPluginClient external dataset chunks', () => {
+  it('posts one batch with independent results and rejects invalid sizes before transport', async () => {
+    const items = [{ documentId: 'doc', chunkId: 'one' }, { chunkId: 'two' }];
+    const result = {
+      items: [
+        { ...items[0], status: 'ok', content: 'text' },
+        { ...items[1], status: 'not_found' }
+      ]
+    };
+    const { client, fetchMock } = createClient(result);
+    const params = {
+      pluginId: 'example-dataset',
+      remoteDatasetId: 'remote',
+      systemVar: {
+        app: { id: 'app', name: 'test' },
+        chat: { chatId: 'chat' },
+        invokeToken: '',
+        time: 'now'
+      },
+      input: { items }
+    };
+    await expect(client.getExternalDatasetChunks(params)).resolves.toEqual(result);
+    expect(getRequest(fetchMock)).toMatchObject({
+      url: 'https://plugin.local/api/external-dataset/get-chunks',
+      method: 'POST',
+      body: { input: { items } }
+    });
+    for (const size of [1, 100]) {
+      const batch = Array.from({ length: size }, (_, i) => ({ chunkId: String(i) }));
+      await client.getExternalDatasetChunks({ ...params, input: { items: batch } });
+      expect(getRequest(fetchMock).body).toMatchObject({ input: { items: batch } });
+    }
+    for (const invalid of [[], Array(101).fill(items[0])]) {
+      await expect(
+        client.getExternalDatasetChunks({ ...params, input: { items: invalid } })
+      ).rejects.toThrow();
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+});

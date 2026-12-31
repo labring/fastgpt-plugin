@@ -4,6 +4,28 @@ export type {
   AIProxyChannelItemType as AiproxyMapProviderItemType,
   ClientRequestOptions,
   EmbeddingModelItemType,
+  ExternalDatasetChunkType,
+  ExternalDatasetDetailType,
+  ExternalDatasetDocumentChunkType,
+  ExternalDatasetEventNameType,
+  ExternalDatasetGetChunksInputType,
+  ExternalDatasetGetChunksParamsType,
+  ExternalDatasetGetChunksResultType,
+  ExternalDatasetGetDocumentInputType,
+  ExternalDatasetGetDocumentParamsType,
+  ExternalDatasetGetDocumentResultType,
+  ExternalDatasetGetParamsType,
+  ExternalDatasetListDatasetsInputType,
+  ExternalDatasetListDatasetsParamsType,
+  ExternalDatasetListDatasetsResultType,
+  ExternalDatasetMetaType,
+  ExternalDatasetRemoteItemType,
+  ExternalDatasetSearchInputType,
+  ExternalDatasetSearchParamsType,
+  ExternalDatasetSearchResultType,
+  ExternalDatasetType,
+  ExternalDatasetValidateParamsType,
+  ExternalDatasetValidateResultType,
   FastGPTPluginClientOptions,
   I18nStringStrictType,
   I18nStringType,
@@ -93,6 +115,41 @@ export {
   ModerationResultSchema,
   ModerationVerdictSchema
 } from '@domain/value-objects/moderation.vo';
+
+/**
+ * 第三方知识库（externalDataset）标准结构的运行时 zod schema。
+ */
+export {
+  ExternalDatasetEventNameSchema,
+  ExternalDatasetMetaSchema,
+  ExternalDatasetSchema
+} from '@domain/entities/external-dataset.entity';
+export { ExternalDatasetDetailSchema } from '@domain/ports/plugin/external-dataset.port';
+export {
+  ExternalDatasetChunkSchema,
+  ExternalDatasetDocumentChunkSchema,
+  ExternalDatasetGetChunksInputSchema,
+  ExternalDatasetGetChunksPayloadSchema,
+  ExternalDatasetGetChunksResultSchema,
+  ExternalDatasetGetChunksRunInputSchema,
+  ExternalDatasetGetDocumentInputSchema,
+  ExternalDatasetGetDocumentPayloadSchema,
+  ExternalDatasetGetDocumentResultSchema,
+  ExternalDatasetGetDocumentRunInputSchema,
+  ExternalDatasetListDatasetsInputSchema,
+  ExternalDatasetListDatasetsPayloadSchema,
+  ExternalDatasetListDatasetsResultSchema,
+  ExternalDatasetListDatasetsRunInputSchema,
+  ExternalDatasetRemoteItemSchema,
+  ExternalDatasetSearchInputSchema,
+  ExternalDatasetSearchPayloadSchema,
+  ExternalDatasetSearchResultSchema,
+  ExternalDatasetSearchRunInputSchema,
+  ExternalDatasetValidatePayloadSchema,
+  ExternalDatasetValidateResultSchema,
+  ExternalDatasetValidateRunInputSchema,
+  MAX_EXTERNAL_DATASET_CHUNK_BATCH_SIZE
+} from '@domain/value-objects/external-dataset.vo';
 
 // PKG 解析
 export type {

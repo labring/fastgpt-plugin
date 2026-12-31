@@ -595,6 +595,7 @@ async function handleStreamOpen({
       toolId: request.payload.childId,
       eventName: request.eventName,
       input: request.payload.input,
+      remoteDatasetId: request.payload.remoteDatasetId,
       secrets: request.payload.secrets,
       systemVar: request.payload.systemVar,
       requestId: streamId,
@@ -645,6 +646,10 @@ function makePluginDebugMetadataTargets(targets: DebugGatewayTarget[], source?: 
     tags: target.snapshot.tags,
     permissions: target.snapshot.permissions,
     secretSchema: target.snapshot.secretSchema,
+    ...(target.snapshot.inputSchema ? { inputSchema: target.snapshot.inputSchema } : {}),
+    ...(target.snapshot.supportedEvents
+      ? { supportedEvents: target.snapshot.supportedEvents }
+      : {}),
     ...(target.snapshot.meta ? { meta: target.snapshot.meta } : {}),
     isToolSet: target.snapshot.isToolSet,
     tools: target.snapshot.tools
@@ -715,4 +720,3 @@ function parseWsServerMessage(data: unknown): GatewayWsServerMessage {
 
   return GatewayWsServerMessageSchema.parse(JSON.parse(text));
 }
-

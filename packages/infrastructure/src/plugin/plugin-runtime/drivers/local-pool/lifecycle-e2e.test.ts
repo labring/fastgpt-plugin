@@ -59,7 +59,9 @@ async function setupRuntimeWorkspace() {
   };
 }
 
-function createFakeManagerDeps(pluginEntries: Record<string, { path: string; type: 'tool' | 'moderation' }>) {
+function createFakeManagerDeps(
+  pluginEntries: Record<string, { path: string; type: 'tool' | 'moderation' | 'externalDataset' }>
+) {
   const redisStore = new Map<string, string>();
   const redisClient = {
     getClient: {
@@ -101,7 +103,12 @@ function createFakeManagerDeps(pluginEntries: Record<string, { path: string; typ
           pluginId,
           version,
           etag,
-          type: entry.type === 'moderation' ? PluginTypeEnum.moderation : PluginTypeEnum.tool,
+          type:
+            entry.type === 'moderation'
+              ? PluginTypeEnum.moderation
+              : entry.type === 'externalDataset'
+                ? PluginTypeEnum.externalDataset
+                : PluginTypeEnum.tool,
           name: { en: pluginId },
           icon: 'logo.svg',
           description: { en: pluginId }
@@ -413,6 +420,196 @@ describe.skipIf(process.platform === 'win32')('localPool plugin lifecycle E2E', 
       expect(failErr?.reason.en).toContain(
         'Pod startup failed 3 times consecutively; pod creation has been disabled'
       );
+    } finally {
+      await manager.shutdown();
+    }
+  }, 20_000);
+
+  it('supports defineExternalDataset startup/search/validate/listDatasets/getDocument with stripped systemVar and graceful shutdown', async () => {
+    const { cacheRoot, LocalPoolPluginRuntimeManager, PluginPod } = await setupRuntimeWorkspace();
+    const extDir = path.join(cacheRoot, 'plugin', 'lifecycle-ext', '1.0.0', 'etag-ext');
+    const extPath = path.join(extDir, 'index.mjs');
+    await mkdir(extDir, { recursive: true });
+
+    await writeFile(
+      extPath,
+      [
+        `import z from 'zod';`,
+        `import { defineExternalDataset, defineExternalDatasetManifest } from '@fastgpt-plugin/sdk-factory';`,
+        `export default defineExternalDataset({`,
+        `  manifest: defineExternalDatasetManifest({`,
+        `    pluginId: 'lifecycle-ext',`,
+        `    version: '1.0.0',`,
+        `    name: { en: 'Lifecycle Ext', 'zh-CN': '生命周期外部库' },`,
+        `    description: { en: 'Lifecycle Ext', 'zh-CN': '生命周期外部库' },`,
+        `    meta: { provider: 'e2e-ext' }`,
+        `  }),`,
+        `  secretSchema: z.object({ apiKey: z.string().min(1) }),`,
+        `  startup: async () => ({ tag: 'warm-ext-pod' }),`,
+        `  shutdown: async (appState) => {`,
+        `    process.stdout.write('SHUTDOWN_EXT:' + appState.tag + '\\n');`,
+        `  },`,
+        `  provider: {`,
+        `    search: async (input, ctx) => {`,
+        `      if ('invokeToken' in ctx.systemVar || 'teamId' in ctx.systemVar) {`,
+        `        throw new Error('control-plane fields leaked into externalDataset systemVar');`,
+        `      }`,
+        `      return {`,
+        `        chunks: [{ id: 'c1', documentId: 'doc-1', content: ctx.appState.tag + ':' + ctx.remoteDatasetId + ':' + input.query, score: 0.92 }]`,
+        `      };`,
+        `    },`,
+        `    validate: async (ctx) => ({ ok: true, message: ctx.appState.tag + ':' + ctx.secrets.apiKey }),`,
+        `    listDatasets: async () => ({ datasets: [{ id: 'rd-1', name: 'Remote KB' }], hasMore: false }),`,
+        `    getDocument: async (input, ctx) => ({`,
+        `      kind: 'text',`,
+        `      documentId: input.documentId,`,
+        `      content: ctx.appState.tag + ':' + ctx.remoteDatasetId + ':' + input.documentId`,
+        `    })`,
+        `  }`,
+        `});`
+      ].join('\n'),
+      'utf8'
+    );
+
+    (LocalPoolPluginRuntimeManager as any).instance = undefined;
+    const deps = createFakeManagerDeps({
+      'lifecycle-ext': { path: extPath, type: 'externalDataset' }
+    });
+    const manager = LocalPoolPluginRuntimeManager.getInstance(deps as any);
+    const uniqueId = { pluginId: 'lifecycle-ext', version: '1.0.0', etag: 'etag-ext' };
+    const fullSystemVar = {
+      app: { id: 'app-1', name: 'App' },
+      chat: { chatId: 'chat-1' },
+      invokeToken: 'must-be-stripped',
+      teamId: 'team-x',
+      time: '2026-01-01T00:00:00.000Z'
+    };
+
+    try {
+      const [, regErr] = await manager.register(uniqueId);
+      expect(regErr).toBeNull();
+
+      const [searchStream, searchErr] = await manager.invoke<
+        'search',
+        unknown,
+        PluginStreamMessageType,
+        true
+      >({
+        uniqueId,
+        eventName: 'search',
+        payload: {
+          input: { query: 'hello' },
+          remoteDatasetId: 'rd-1',
+          secrets: { apiKey: 'secret-1' },
+          systemVar: fullSystemVar
+        },
+        returnStream: true,
+        options: { source: 'system' }
+      });
+      expect(searchErr).toBeNull();
+      const searchMsgs = await collectStreamMessages(searchStream!);
+      expect(searchMsgs[0]).toMatchObject({
+        type: 'response',
+        data: {
+          chunks: [{ id: 'c1', documentId: 'doc-1', content: 'warm-ext-pod:rd-1:hello', score: 0.92 }]
+        }
+      });
+
+      const [valStream, valErr] = await manager.invoke<
+        'validate',
+        unknown,
+        PluginStreamMessageType,
+        true
+      >({
+        uniqueId,
+        eventName: 'validate',
+        payload: {
+          remoteDatasetId: 'rd-1',
+          secrets: { apiKey: 'secret-1' },
+          systemVar: fullSystemVar
+        },
+        returnStream: true,
+        options: { source: 'system' }
+      });
+      expect(valErr).toBeNull();
+      const valMsgs = await collectStreamMessages(valStream!);
+      expect(valMsgs[0]).toMatchObject({
+        type: 'response',
+        data: { ok: true, message: 'warm-ext-pod:secret-1' }
+      });
+
+      const [listStream, listErr] = await manager.invoke<
+        'listDatasets',
+        unknown,
+        PluginStreamMessageType,
+        true
+      >({
+        uniqueId,
+        eventName: 'listDatasets',
+        payload: {
+          input: { page: 1, pageSize: 10 },
+          secrets: { apiKey: 'secret-1' },
+          systemVar: fullSystemVar
+        },
+        returnStream: true,
+        options: { source: 'system' }
+      });
+      expect(listErr).toBeNull();
+      const listMsgs = await collectStreamMessages(listStream!);
+      expect(listMsgs[0]).toMatchObject({
+        type: 'response',
+        data: { datasets: [{ id: 'rd-1', name: 'Remote KB' }], hasMore: false }
+      });
+
+      const [docStream, docErr] = await manager.invoke<
+        'getDocument',
+        unknown,
+        PluginStreamMessageType,
+        true
+      >({
+        uniqueId,
+        eventName: 'getDocument',
+        payload: {
+          input: { documentId: 'doc-1' },
+          remoteDatasetId: 'rd-1',
+          secrets: { apiKey: 'secret-1' },
+          systemVar: fullSystemVar
+        },
+        returnStream: true,
+        options: { source: 'system' }
+      });
+      expect(docErr).toBeNull();
+      const docMsgs = await collectStreamMessages(docStream!);
+      expect(docMsgs[0]).toMatchObject({
+        type: 'response',
+        data: { kind: 'text', documentId: 'doc-1', content: 'warm-ext-pod:rd-1:doc-1' }
+      });
+
+      // Verify direct Pod graceful shutdown invokes shutdown(appState)
+      const stdoutChunks: string[] = [];
+      let resolveExit!: (payload: { signal: string | null }) => void;
+      const exited = new Promise<{ signal: string | null }>((resolve) => {
+        resolveExit = resolve;
+      });
+      const pod = new PluginPod('e2e-ext-shutdown-pod', {
+        pluginPath: extPath,
+        podTimeout: 5_000,
+        maxRequests: 10,
+        maxConcurrentRequests: 1,
+        terminationGracePeriod: 2_000,
+        startupTimeoutMs: 5_000,
+        pluginPermissions: [],
+        getInvokeSession: () => undefined,
+        callbacks: {
+          onStdout: (chunk) => stdoutChunks.push(chunk),
+          onExit: ({ signal }) => resolveExit({ signal })
+        }
+      });
+      await pod.start();
+      pod.kill('SIGTERM');
+      const exit = await exited;
+      expect(stdoutChunks.join('')).toContain('SHUTDOWN_EXT:warm-ext-pod');
+      expect(exit.signal).toBe('SIGTERM');
     } finally {
       await manager.shutdown();
     }

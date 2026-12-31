@@ -5,6 +5,7 @@ import {
   ConnectionGatewayHttpError
 } from '@fastgpt-plugin/connection-gateway-protocol';
 
+import { ExternalDatasetSchema } from '@domain/entities/external-dataset.entity';
 import { ModerationSchema } from '@domain/entities/moderation.entity';
 import { type PluginType, PluginTypeEnum } from '@domain/entities/plugin.entity';
 import { ToolSchema } from '@domain/entities/tool.entity';
@@ -388,6 +389,25 @@ function truncateText(value: string, maxLength: number): string {
 }
 
 function toPlugin(metadata: DebugPluginMetadata, source: string): PluginType {
+  if (metadata.type === 'externalDataset') {
+    return ExternalDatasetSchema.parse({
+      pluginId: metadata.pluginId,
+      version: metadata.version,
+      etag: toDebugEtag(source, metadata),
+      type: PluginTypeEnum.externalDataset,
+      author: metadata.author,
+      name: toI18n(metadata.name),
+      icon: '',
+      description: toI18n(metadata.description),
+      tags: metadata.tags,
+      permission: metadata.permissions,
+      secretSchema: metadata.secretSchema,
+      inputSchema: metadata.inputSchema,
+      supportedEvents: metadata.supportedEvents,
+      ...(metadata.meta ? { meta: metadata.meta } : {})
+    });
+  }
+
   if (metadata.type === 'moderation') {
     return ModerationSchema.parse({
       pluginId: metadata.pluginId,
@@ -511,6 +531,8 @@ function toDebugEtag(source: string, metadata: DebugPluginMetadata): string {
         tags: metadata.tags,
         permissions: metadata.permissions,
         secretSchema: metadata.secretSchema,
+        inputSchema: metadata.inputSchema,
+        supportedEvents: metadata.supportedEvents,
         meta: metadata.meta,
         isToolSet: metadata.isToolSet,
         tools: metadata.tools.map(({ id, name, description, inputSchema, outputSchema }) => ({

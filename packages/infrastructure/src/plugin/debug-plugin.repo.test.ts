@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PluginTypeEnum } from '@domain/entities/plugin.entity';
 import type { PluginRepoPort } from '@domain/ports/plugin/plugin-repo.port';
-import type { DebugPluginMetadata } from '@domain/value-objects/connection-gateway-debug.vo';
+import {
+  type DebugPluginMetadata,
+  PluginDebugMetadataFrameSchema
+} from '@domain/value-objects/connection-gateway-debug.vo';
 import { successResult } from '@domain/value-objects/result.vo';
 import { ErrorCode } from '@infrastructure/errors/error.registry';
 
@@ -240,6 +243,78 @@ describe('DebugPluginRepoOverlay', () => {
 
     expect(err).toBeNull();
     expect(tools?.map((tool) => tool.pluginId)).toEqual(['getTime']);
+  });
+
+  it('preserves externalDataset inputSchema, supportedEvents, and meta through frame parsing', async () => {
+    const inputSchema = {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        topK: { type: 'number' }
+      }
+    };
+    const supportedEvents = ['search', 'validate', 'getChunks'];
+    const meta = {
+      provider: 'dify',
+      docUrl: 'https://docs.example.com/external-dataset'
+    };
+    const frame = PluginDebugMetadataFrameSchema.parse({
+      kind: 'plugin-debug.metadata',
+      targets: [
+        {
+          source: 'debug:user:u1',
+          pluginId: 'ext-kb',
+          version: '1.0.0',
+          type: PluginTypeEnum.externalDataset,
+          name: 'External KB',
+          description: 'External KB description',
+          tags: ['dataset'],
+          permissions: [],
+          secretSchema: {},
+          inputSchema,
+          supportedEvents,
+          meta,
+          isToolSet: false,
+          tools: []
+        }
+      ]
+    });
+
+    expect(frame.targets[0]?.inputSchema).toEqual(inputSchema);
+    expect(frame.targets[0]?.supportedEvents).toEqual(supportedEvents);
+    expect(frame.targets[0]?.meta).toEqual(meta);
+
+    const store = new InMemoryPluginDebugConnectionStore();
+    await store.registerPending({
+      connId: 'conn-a',
+      tmbId: 'u1',
+      source: 'debug:user:u1',
+      ttlMs: 60_000
+    });
+    await store.activate({ connId: 'conn-a' });
+    await store.updateMetadata({
+      connId: 'conn-a',
+      metadata: {
+        targets: frame.targets
+      }
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(makeConnectionStatus()));
+    const repo = createRepo({ store });
+
+    const [plugin, err] = await repo.getPluginByUserPluginId({
+      pluginId: 'ext-kb',
+      source: 'debug:user:u1'
+    });
+
+    expect(err).toBeNull();
+    expect(plugin).toMatchObject({
+      pluginId: 'ext-kb',
+      version: '1.0.0',
+      type: PluginTypeEnum.externalDataset,
+      inputSchema,
+      supportedEvents,
+      meta
+    });
   });
 
   it('returns pluginRuntimePluginNotFound when requested debug pluginId is absent', async () => {
