@@ -113,10 +113,13 @@ describe('RerankModelItemSchema', () => {
     expect(RerankModelItemSchema.parse(model)).toStrictEqual(model);
   });
 
-  it.each(['batchSize', 'maxBatchToken'])('requires a positive integer for %s', (key) => {
-    for (const value of [0, -1, 1.5, '64']) {
-      const model = { ...base, maxToken: 8192, [key]: value };
-      expect(RerankModelItemSchema.safeParse(model).success).toBe(false);
+  it.each(['batchSize', 'maxBatchToken', 'maxToken'])(
+    'requires a positive integer for %s when provided',
+    (key) => {
+      expect(RerankModelItemSchema.parse({ ...base, [key]: 1 })).toHaveProperty(key, 1);
+      for (const value of [0, -1, 1.5, '64']) {
+        expect(RerankModelItemSchema.safeParse({ ...base, [key]: value }).success).toBe(false);
+      }
     }
-  });
+  );
 });

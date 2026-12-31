@@ -39,7 +39,7 @@ import stepfun from './provider/StepFun';
 import tokendance from './provider/TokenDance';
 import yi from './provider/Yi';
 import { aiproxyChannels, ModelProviderMap, ModelProviders } from './providers';
-import { ProviderConfigSchema, type ProviderConfigType } from './type';
+import type { ProviderConfigType } from './type';
 
 export const staticModelDataDir = fileURLToPath(new URL('./', import.meta.url));
 export const staticModelProviderDir = fileURLToPath(new URL('./provider/', import.meta.url));
@@ -83,7 +83,7 @@ export const staticModelProviderConfigs: ProviderConfigType[] = [
   stepfun,
   tokendance,
   yi
-].map((provider) => ProviderConfigSchema.parse(provider));
+];
 
 const fallbackProviderName = (provider: string): I18nStringStrictType => ({
   en: provider,

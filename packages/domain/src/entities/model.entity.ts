@@ -86,18 +86,20 @@ export const EmbeddingModelItemSchema = z.object({
 
 export type EmbeddingModelItemType = z.infer<typeof EmbeddingModelItemSchema>;
 
+const RerankLimitSchema = z.number().int().positive().optional();
+
 // Rerank 模型类型 schema
 export const RerankModelItemSchema = z.object({
   ...PriceSchema.shape,
   ...BaseModelItemSchema.shape,
   type: z.literal(ModelTypeEnum.rerank),
-  batchSize: z.number().int().positive().optional().meta({
+  batchSize: RerankLimitSchema.meta({
     description: '单次重排请求的最大片段数，按切分后的文档计数'
   }),
-  maxBatchToken: z.number().int().positive().optional().meta({
+  maxBatchToken: RerankLimitSchema.meta({
     description: '单次重排请求的总 Token 上限，包含一次查询和本批所有片段'
   }),
-  maxToken: z.number().optional().meta({
+  maxToken: RerankLimitSchema.meta({
     description: '查询与单个文档片段合计的 Token 上限'
   })
 });
