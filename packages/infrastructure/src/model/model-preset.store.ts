@@ -64,6 +64,7 @@ export type ResolvedProviderRecord = {
   provider: string;
   value: I18nStringStrictType;
   avatarFileKey?: string;
+  avatarUrl?: string;
   order: number;
 };
 
@@ -157,7 +158,7 @@ export const buildModelPresetSnapshot = ({
     providerMap.set(item.provider, {
       provider: item.provider,
       value: item.value,
-      order: item.provider === 'Other' ? OTHER_PROVIDER_DEFAULT_ORDER : index
+      order: item.provider === 'Other' ? OTHER_PROVIDER_DEFAULT_ORDER : index + 1
     });
   });
 
@@ -178,7 +179,7 @@ export const buildModelPresetSnapshot = ({
       name: channel.name,
       avatar: channel.avatar,
       website: channel.website,
-      order: index
+      order: index + 1
     });
   });
 
@@ -200,10 +201,22 @@ export const buildModelPresetSnapshot = ({
       existingProvider?.order ??
       (record.provider === 'Other' ? OTHER_PROVIDER_DEFAULT_ORDER : nextExtraProviderOrder++);
 
+    const externalAvatarUrl = /^https?:\/\//i.test(record.presets.provider.avatar)
+      ? record.presets.provider.avatar
+      : undefined;
+
     providerMap.set(record.provider, {
       provider: record.provider,
       value: record.presets.provider.value,
-      avatarFileKey: record.avatarFileKey ?? existingProvider?.avatarFileKey,
+      ...(record.avatarFileKey
+        ? { avatarFileKey: record.avatarFileKey }
+        : externalAvatarUrl
+          ? { avatarUrl: externalAvatarUrl }
+          : existingProvider?.avatarFileKey
+            ? { avatarFileKey: existingProvider.avatarFileKey }
+            : existingProvider?.avatarUrl
+              ? { avatarUrl: existingProvider.avatarUrl }
+              : {}),
       order: resolvedOrder
     });
 
@@ -339,7 +352,9 @@ export class ModelPresetStore {
       snapshot.providers.map(async (provider) => {
         const avatar = provider.avatarFileKey
           ? await this.resolveFileKeyUrl(provider.avatarFileKey, publicRemoteFileStorageRepo)
-          : await getModelAvatarUrl(provider.provider, publicRemoteFileStorageRepo);
+          : provider.avatarUrl
+            ? provider.avatarUrl
+            : await getModelAvatarUrl(provider.provider, publicRemoteFileStorageRepo);
 
         return {
           provider: provider.provider,
@@ -416,6 +431,23 @@ export class ModelPresetStore {
       return failureResult(validateErr);
     }
 
+    const modelPresetModel = this.deps.mongoClient.getModel('modelPreset');
+    const incomingByPluginId = new Map(
+      validatedPkgs.map((item) => [item.info.pluginId, item.presets.provider.provider])
+    );
+    const existingPluginIdDocs = await modelPresetModel
+      .find({ pluginId: { $in: [...incomingByPluginId.keys()] } })
+      .lean();
+    for (const doc of existingPluginIdDocs) {
+      const targetProvider = incomingByPluginId.get(doc.pluginId);
+      if (targetProvider && doc.provider !== targetProvider) {
+        return failureResult({
+          en: `Model preset pluginId "${doc.pluginId}" is already assigned to provider "${doc.provider}" (cannot reassign to "${targetProvider}")`,
+          'zh-CN': `模型预设包 ID "${doc.pluginId}" 已被提供商 "${doc.provider}" 占用，不能分配给 "${targetProvider}"`
+        });
+      }
+    }
+
     const now = new Date();
     const recordsToUpsert: StoredModelPresetRecord[] = [];
 
@@ -459,28 +491,43 @@ export class ModelPresetStore {
       });
     }
 
-    const modelPresetModel = this.deps.mongoClient.getModel('modelPreset');
     await modelPresetModel.bulkWrite(
-      recordsToUpsert.map((record) => ({
-        updateOne: {
-          filter: { provider: record.provider },
-          update: {
-            $set: {
-              pluginId: record.pluginId,
-              provider: record.provider,
-              version: record.version,
-              etag: record.etag,
-              source: record.source,
-              order: record.order,
-              avatarFileKey: record.avatarFileKey,
-              channelAvatarFileKeys: record.channelAvatarFileKeys,
-              presets: record.presets,
-              updatedAt: record.updatedAt
-            }
-          },
-          upsert: true
+      recordsToUpsert.map((record) => {
+        const setFields: Record<string, unknown> = {
+          pluginId: record.pluginId,
+          provider: record.provider,
+          version: record.version,
+          etag: record.etag,
+          source: record.source,
+          order: record.order,
+          presets: record.presets,
+          updatedAt: record.updatedAt
+        };
+        const unsetFields: Record<string, ''> = {};
+
+        if (record.avatarFileKey !== undefined) {
+          setFields.avatarFileKey = record.avatarFileKey;
+        } else {
+          unsetFields.avatarFileKey = '';
         }
-      })),
+
+        if (record.channelAvatarFileKeys !== undefined) {
+          setFields.channelAvatarFileKeys = record.channelAvatarFileKeys;
+        } else {
+          unsetFields.channelAvatarFileKeys = '';
+        }
+
+        return {
+          updateOne: {
+            filter: { provider: record.provider },
+            update: {
+              $set: setFields,
+              ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {})
+            },
+            upsert: true
+          }
+        };
+      }),
       { ordered: true }
     );
 
@@ -777,6 +824,7 @@ export class ModelPresetStore {
 
   private async reloadFromDb(): Promise<ModelPresetSnapshot> {
     let dbRecords: StoredModelPresetRecord[] = [];
+    let dbLoaded = false;
     try {
       const modelPresetModel = this.deps.mongoClient.getModel('modelPreset');
       const rawDocs = await modelPresetModel.find({}).lean();
@@ -809,6 +857,7 @@ export class ModelPresetStore {
           } satisfies StoredModelPresetRecord;
         })
         .filter((item): item is StoredModelPresetRecord => item !== null);
+      dbLoaded = true;
     } catch (error) {
       logger.warn('Failed to load model presets from Mongo, falling back to builtin static data', {
         error
@@ -818,17 +867,21 @@ export class ModelPresetStore {
       }
     }
 
-    try {
-      await this.versionKeyStore.syncVersionKey(SNAPSHOT_VERSION_KEY);
-    } catch (error) {
-      logger.warn('Failed to sync model preset version key in Redis', { error });
-    }
-
     const nextSnapshot = buildModelPresetSnapshot({
       records: dbRecords,
       providerPriority: this.deps.providerPriority?.() ?? env.MODEL_PROVIDER_PRIORITY,
       channelPriority: this.deps.channelPriority?.() ?? env.MODEL_CHANNEL_PRIORITY
     });
+
+    if (!dbLoaded) {
+      return nextSnapshot;
+    }
+
+    try {
+      await this.versionKeyStore.syncVersionKey(SNAPSHOT_VERSION_KEY);
+    } catch (error) {
+      logger.warn('Failed to sync model preset version key in Redis', { error });
+    }
 
     this.snapshot = nextSnapshot;
     return nextSnapshot;

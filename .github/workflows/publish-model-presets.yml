@@ -51,15 +51,22 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Publish changed model preset packages to Marketplace
+        shell: bash
         env:
           MARKETPLACE_URL: ${{ secrets.MARKETPLACE_URL }}
           MARKETPLACE_AUTH_TOKEN: ${{ secrets.MARKETPLACE_AUTH_TOKEN }}
+          INPUT_FORCE: ${{ inputs.force }}
+          INPUT_PROVIDER: ${{ inputs.provider }}
         run: |
-          ARGS=""
-          if [ "${{ inputs.force }}" = "true" ]; then
-            ARGS="$ARGS --force"
+          ARGS=()
+          if [ "$INPUT_FORCE" = "true" ]; then
+            ARGS+=(--force)
           fi
-          if [ -n "${{ inputs.provider }}" ]; then
-            ARGS="$ARGS --provider ${{ inputs.provider }}"
+          if [ -n "$INPUT_PROVIDER" ]; then
+            ARGS+=(--provider "$INPUT_PROVIDER")
           fi
-          pnpm run publish:model-presets -- $ARGS
+          if [ ${#ARGS[@]} -gt 0 ]; then
+            pnpm run publish:model-presets -- "${ARGS[@]}"
+          else
+            pnpm run publish:model-presets
+          fi
