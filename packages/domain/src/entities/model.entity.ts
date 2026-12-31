@@ -91,9 +91,15 @@ export const RerankModelItemSchema = z.object({
   ...PriceSchema.shape,
   ...BaseModelItemSchema.shape,
   type: z.literal(ModelTypeEnum.rerank),
-  batchSize: z.number().int().positive().optional(), // 单次请求的最大片段数
-  maxBatchToken: z.number().int().positive().optional(), // 查询与本批所有片段的总上限
-  maxToken: z.number().optional() // 查询与单个片段的上限
+  batchSize: z.number().int().positive().optional().meta({
+    description: '单次重排请求的最大片段数，按切分后的文档计数'
+  }),
+  maxBatchToken: z.number().int().positive().optional().meta({
+    description: '单次重排请求的总 Token 上限，包含一次查询和本批所有片段'
+  }),
+  maxToken: z.number().optional().meta({
+    description: '查询与单个文档片段合计的 Token 上限'
+  })
 });
 
 export type RerankModelItemType = z.infer<typeof RerankModelItemSchema>;
