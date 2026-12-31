@@ -153,6 +153,35 @@ describe('static model multimodal capabilities', () => {
     expect(getModel('Qwen', 'qwen3-max')).toMatchObject({ vision: false });
   });
 
+  it('marks Ark-hosted Kimi K3.2 Flash and DeepSeek V4.1 Flash 261214 variants with documented limits', () => {
+    expect(getModel('Doubao', 'kimi-k3-2-flash-261221')).toMatchObject({
+      maxContext: 1048576,
+      maxTokens: 1048576,
+      quoteMaxToken: 1000000,
+      maxTemperature: 1,
+      vision: true,
+      video: true,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['low', 'medium', 'high', 'xhigh'],
+      toolChoice: true
+    });
+    for (const model of ['deepseek-v4-1-flash-261214', 'deepseek-v4-1-flash-economy-261214']) {
+      expect(getModel('Doubao', model)).toMatchObject({
+        maxContext: 1024000,
+        maxTokens: 384000,
+        quoteMaxToken: 1024000,
+        maxTemperature: 1,
+        vision: true,
+        video: true,
+        reasoning: true,
+        reasoningEffort: true,
+        reasoningEffortList: ['none', 'low', 'high'],
+        toolChoice: true
+      });
+    }
+  });
+
   it('distinguishes Doubao audio-capable versions from video-only versions', () => {
     expect(getModel('Doubao', 'doubao-seed-evolving')).toMatchObject({
       vision: true,

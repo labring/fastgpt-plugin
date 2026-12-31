@@ -165,6 +165,20 @@ const models: ProviderConfigType = {
     },
     {
       type: ModelTypeEnum.llm,
+      model: 'kimi-k3-2-flash-261221',
+      maxContext: 1048576,
+      maxTokens: 1048576,
+      quoteMaxToken: 1000000,
+      maxTemperature: 1,
+      vision: true,
+      video: true,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['low', 'medium', 'high', 'xhigh'],
+      toolChoice: true
+    },
+    {
+      type: ModelTypeEnum.llm,
       model: 'kimi-k3-1-pro-261024',
       maxContext: 1024000,
       maxTokens: 1024000,
@@ -175,6 +189,34 @@ const models: ProviderConfigType = {
       reasoning: true,
       reasoningEffort: true,
       reasoningEffortList: ['none', 'high'],
+      toolChoice: true
+    },
+    {
+      type: ModelTypeEnum.llm,
+      model: 'deepseek-v4-1-flash-261214',
+      maxContext: 1024000,
+      maxTokens: 384000,
+      quoteMaxToken: 1024000,
+      maxTemperature: 1,
+      vision: true,
+      video: true,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['none', 'low', 'high'],
+      toolChoice: true
+    },
+    {
+      type: ModelTypeEnum.llm,
+      model: 'deepseek-v4-1-flash-economy-261214',
+      maxContext: 1024000,
+      maxTokens: 384000,
+      quoteMaxToken: 1024000,
+      maxTemperature: 1,
+      vision: true,
+      video: true,
+      reasoning: true,
+      reasoningEffort: true,
+      reasoningEffortList: ['none', 'low', 'high'],
       toolChoice: true
     },
     {
