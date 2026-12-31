@@ -457,3 +457,83 @@ describe('FastGPTPluginClient external dataset chunks', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });
+
+describe('FastGPTPluginClient model presets', () => {
+  it('fetches model preset meta', async () => {
+    const fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: {
+            updatedAt: '2026-12-29T12:00:00.000Z',
+            modelCount: 12,
+            providerCount: 3,
+            providers: [
+              {
+                pluginId: 'model-provider-openai',
+                provider: 'OpenAI',
+                version: '1.0.0',
+                etag: 'abcd1234',
+                source: 'marketplace',
+                modelCount: 12,
+                updatedAt: '2026-12-29T12:00:00.000Z'
+              }
+            ]
+          }
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+    const client = new FastGPTPluginClient({
+      baseUrl: 'https://plugin.example.com',
+      token: 'secret',
+      fetch: fetch as unknown as typeof globalThis.fetch
+    });
+
+    const meta = await client.getModelPresetMeta();
+
+    expect(meta.modelCount).toBe(12);
+    expect(meta.providers).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledWith(
+      'https://plugin.example.com/api/models/presets/meta',
+      expect.objectContaining({ method: 'GET' })
+    );
+  });
+
+  it('installs model preset files via multipart form data', async () => {
+    const fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: {
+            updatedProviders: ['OpenAI'],
+            meta: {
+              updatedAt: '2026-12-29T12:00:00.000Z',
+              modelCount: 12,
+              providerCount: 1,
+              providers: []
+            }
+          }
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+    const client = new FastGPTPluginClient({
+      baseUrl: 'https://plugin.example.com',
+      token: 'secret',
+      fetch: fetch as unknown as typeof globalThis.fetch
+    });
+
+    const res = await client.installModelPresets(
+      [{ file: new Blob(['zip-bytes']), filename: 'model-provider-openai.pkg' }],
+      { source: 'marketplace' }
+    );
+
+    expect(res.updatedProviders).toEqual(['OpenAI']);
+    const [url, init] = fetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://plugin.example.com/api/models/presets/install');
+    expect(init.method).toBe('POST');
+    expect(init.body).toBeInstanceOf(FormData);
+    const form = init.body as FormData;
+    expect(form.get('source')).toBe('marketplace');
+    expect(form.getAll('files')).toHaveLength(1);
+  });
+});

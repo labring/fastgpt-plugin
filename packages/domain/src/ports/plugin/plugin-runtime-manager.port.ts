@@ -116,6 +116,7 @@ export const PluginTypeEventNames = {
   tool: ['run'],
   moderation: ['check'],
   externalDataset: ['search', 'validate', 'listDatasets', 'getDocument', 'getChunks'],
+  model: [],
   unknown: []
 } as const satisfies Record<PluginTypeType, readonly PluginInvokeEventNameType[]>;
 

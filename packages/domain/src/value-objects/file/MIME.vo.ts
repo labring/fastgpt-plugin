@@ -130,14 +130,29 @@ export function detectMimeTypeFromContent(
     return 'audio/wav';
   }
 
-  const text = buffer.subarray(0, Math.min(buffer.length, 256)).toString('utf8').trimStart();
+  const text = buffer
+    .subarray(0, Math.min(buffer.length, 1024))
+    .toString('utf8')
+    .replace(/^\uFEFF/, '')
+    .trimStart();
 
   if (text.startsWith('{') || text.startsWith('[')) {
     return 'application/json';
   }
 
-  if (text.startsWith('<svg') || text.startsWith('<?xml')) {
-    return text.startsWith('<svg') ? 'image/svg+xml' : 'application/xml';
+  const normalizedXmlHead = text.replace(/^(?:<!--[\s\S]*?-->\s*)+/, '');
+  if (
+    normalizedXmlHead.startsWith('<svg') ||
+    normalizedXmlHead.startsWith('<?xml') ||
+    /^<!DOCTYPE\s+svg\b/i.test(normalizedXmlHead)
+  ) {
+    if (
+      normalizedXmlHead.startsWith('<svg') ||
+      /<!DOCTYPE\s+svg\b|<svg[\s>]/i.test(normalizedXmlHead)
+    ) {
+      return 'image/svg+xml';
+    }
+    return 'application/xml';
   }
 
   if (text.startsWith('<!DOCTYPE html') || text.startsWith('<html')) {

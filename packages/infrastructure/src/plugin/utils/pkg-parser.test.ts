@@ -151,9 +151,145 @@ describe('parsePkg', () => {
     });
 
     expect(err).toBeNull();
-    expect(parsed?.files.index.size).toBe(Buffer.byteLength(largeIndex));
-    expect(parsed?.files.index.buffer.toString('utf8')).toBe(largeIndex);
+    expect(parsed?.files.index?.size).toBe(Buffer.byteLength(largeIndex));
+    expect(parsed?.files.index?.buffer.toString('utf8')).toBe(largeIndex);
     expect(parsed?.files.readme?.buffer.toString('utf8')).toBe('# readme\n');
+  });
+
+  it('parses a type: model preset package without index.js and resolves nested channel assets', async () => {
+    const manifest = {
+      pluginId: 'model-provider-openai',
+      version: '1.0.0',
+      type: 'model',
+      name: { en: 'OpenAI', 'zh-CN': 'OpenAI', 'zh-Hant': 'OpenAI' },
+      description: { en: 'OpenAI model presets', 'zh-CN': 'OpenAI 模型预设' },
+      icon: 'logo.svg',
+      meta: {
+        schemaVersion: 1,
+        provider: 'OpenAI',
+        order: 1,
+        modelCount: 1,
+        models: [
+          {
+            model: 'gpt-6.3-astra',
+            name: 'gpt-6.3-astra',
+            type: 'llm',
+            maxContext: 1050000,
+            vision: true,
+            reasoning: true,
+            toolChoice: false
+          }
+        ]
+      }
+    };
+    const presets = {
+      schemaVersion: 1,
+      provider: {
+        provider: 'OpenAI',
+        value: { en: 'OpenAI', 'zh-CN': 'OpenAI', 'zh-Hant': 'OpenAI' },
+        avatar: 'logo.svg',
+        order: 1
+      },
+      aiproxyChannels: [
+        {
+          channelId: 1,
+          name: { en: 'OpenAI', 'zh-CN': 'OpenAI', 'zh-Hant': 'OpenAI' },
+          avatar: 'openai',
+          avatarFile: 'assets/channels/openai.svg',
+          website: 'https://openai.com',
+          order: 1
+        }
+      ],
+      models: [
+        {
+          type: 'llm',
+          provider: 'OpenAI',
+          model: 'gpt-6.3-astra',
+          name: 'gpt-6.3-astra',
+          maxContext: 1050000,
+          maxTokens: 128000,
+          quoteMaxToken: 922000,
+          vision: true,
+          reasoning: true,
+          reasoningEffort: true,
+          toolChoice: false
+        }
+      ]
+    };
+
+    const writer = new ZipWriter(new BlobWriter('application/zip'));
+    await writer.add('manifest.json', new Uint8ArrayReader(Buffer.from(JSON.stringify(manifest))));
+    await writer.add('presets.json', new Uint8ArrayReader(Buffer.from(JSON.stringify(presets))));
+    await writer.add(
+      'logo.svg',
+      new Uint8ArrayReader(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'))
+    );
+    await writer.add(
+      'assets/channels/openai.svg',
+      new Uint8ArrayReader(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'))
+    );
+    const pkgBuffer = Buffer.from(await (await writer.close()).arrayBuffer());
+
+    const [parsed, err] = await parsePkg({
+      input: pkgBuffer,
+      getAccessURL: async ({ filePath }) =>
+        successResult(`https://cdn.example.com/${filePath.join('/')}`)
+    });
+
+    expect(err).toBeNull();
+    expect(parsed?.info.type).toBe('model');
+    if (parsed?.info.type !== 'model') throw new Error('expected model preset plugin');
+    expect(parsed.info.icon).toBe('https://cdn.example.com/logo.svg');
+    expect(parsed.info.meta.provider).toBe('OpenAI');
+    expect(parsed.info.meta.modelCount).toBe(1);
+    expect(parsed.files.index).toBeUndefined();
+    expect(parsed.files.presets).toBeDefined();
+    expect(parsed.files.logos?.map((file) => file.filename)).toEqual(['logo.svg']);
+    expect(parsed.files.assets?.map((file) => file.filename)).toEqual([
+      'assets/channels/openai.svg'
+    ]);
+  });
+
+  it('rejects a model preset package missing presets.json or containing path traversal entries', async () => {
+    const missingPresetsWriter = new ZipWriter(new BlobWriter('application/zip'));
+    await missingPresetsWriter.add(
+      'manifest.json',
+      new Uint8ArrayReader(
+        Buffer.from(
+          JSON.stringify({
+            pluginId: 'model-provider-openai',
+            version: '1.0.0',
+            type: 'model',
+            name: { en: 'OpenAI', 'zh-CN': 'OpenAI' },
+            description: { en: 'OpenAI', 'zh-CN': 'OpenAI' },
+            icon: 'logo.svg',
+            meta: {
+              schemaVersion: 1,
+              provider: 'OpenAI',
+              modelCount: 0,
+              models: []
+            }
+          })
+        )
+      )
+    );
+    await missingPresetsWriter.add(
+      'logo.svg',
+      new Uint8ArrayReader(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'))
+    );
+    const missingPresetsPkg = Buffer.from(await (await missingPresetsWriter.close()).arrayBuffer());
+
+    const [missingParsed, missingErr] = await parsePkg({ input: missingPresetsPkg });
+    expect(missingParsed).toBeNull();
+    expect(missingErr?.reason.en).toContain('presets.json');
+
+    const traversalWriter = new ZipWriter(new BlobWriter('application/zip'));
+    await traversalWriter.add('../evil.txt', new Uint8ArrayReader(Buffer.from('bad')));
+    const traversalPkg = Buffer.from(await (await traversalWriter.close()).arrayBuffer());
+
+    const [traversalParsed, traversalErr] = await parsePkg({ input: traversalPkg });
+    expect(traversalParsed).toBeNull();
+    expect(traversalErr?.reason.en).toContain('Invalid file path');
   });
 
   it('returns failureResult when the input stream fails', async () => {

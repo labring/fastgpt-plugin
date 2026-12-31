@@ -27,9 +27,9 @@ const rawPluginTypeSchema = z.enum([
   'tool',
   'moderation',
   'externalDataset',
+  'model',
   'unknown'
   /** unimplemented */
-  // 'model',
   // 'workflow',
   // 'dataset'
 ]);

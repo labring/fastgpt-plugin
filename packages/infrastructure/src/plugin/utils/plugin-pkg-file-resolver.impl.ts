@@ -160,6 +160,13 @@ export class PluginPKFFileResolver implements PluginPKGFilePort {
       );
     }
 
+    if (parsed.info.type === 'model' || !parsed.files.index) {
+      return failureResult({
+        en: 'Model preset packages cannot be uploaded via runnable plugin API',
+        'zh-CN': '模型预设包不能通过插件上传接口安装，请使用模型预设接口'
+      });
+    }
+
     const result: PkgContentFileObjects = {
       index: createParsedFileObject(parsed.files.index),
       manifest: createParsedFileObject(parsed.files.manifest)

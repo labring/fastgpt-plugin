@@ -1,6 +1,10 @@
 import z from 'zod';
 
 import { ExternalDatasetSchema, type ExternalDatasetType } from './external-dataset.entity';
+import {
+  ModelPresetPluginSchema,
+  type ModelPresetPluginType
+} from './model-preset.entity';
 import { ModerationSchema, type ModerationType } from './moderation.entity';
 import { PluginTypeEnum, type PluginTypeType } from './plugin-base.entity';
 import { ToolSchema, type ToolType } from './tool.entity';
@@ -24,10 +28,11 @@ export type PluginRuntimeConfigType = object;
 export const PluginSchema = z.discriminatedUnion('type', [
   ToolSchema,
   ModerationSchema,
-  ExternalDatasetSchema
+  ExternalDatasetSchema,
+  ModelPresetPluginSchema
 ]);
 
-export type PluginType = ToolType | ModerationType | ExternalDatasetType;
+export type PluginType = ToolType | ModerationType | ExternalDatasetType | ModelPresetPluginType;
 
 /** 需要注册到运行时并接受 invoke 的插件类型 */
 export const RunnablePluginTypes = [

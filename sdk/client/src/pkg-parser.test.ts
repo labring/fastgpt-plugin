@@ -20,8 +20,10 @@ describe('sdk/client parsePkg exports', () => {
     const [fromStream, streamErr] = await parsePkg(streamParams);
     expect(streamErr).toBeNull();
 
-    const indexFromBuffer: ParsedPkgFile = fromBuffer!.files.index;
-    const indexFromStream: ParsedPkgFile = fromStream!.files.index;
+    expect(fromBuffer?.files.index).toBeDefined();
+    expect(fromStream?.files.index).toBeDefined();
+    const indexFromBuffer: ParsedPkgFile = fromBuffer!.files.index!;
+    const indexFromStream: ParsedPkgFile = fromStream!.files.index!;
 
     expect(Buffer.isBuffer(indexFromBuffer.buffer)).toBe(true);
     expect(indexFromBuffer.size).toBe(indexFromBuffer.buffer.length);

@@ -33,6 +33,14 @@ export type {
   LLMModelItemType,
   ModelItemType,
   ModelListType,
+  ModelPresetDataType,
+  ModelPresetInstallResultType,
+  ModelPresetMetaType,
+  ModelPresetModelSummaryType,
+  ModelPresetPluginType,
+  ModelPresetProviderMetaItemType,
+  ModelPresetRuntimeMetaType,
+  ModelPresetSourceType,
   ModelProviderItemType,
   ModelProviderListType,
   ModerationCheckParamsType,
@@ -104,6 +112,15 @@ export { pluginTagList } from './types';
  * 这里额外导出 schema（而不只是 type），是因为宿主（FastGPT）需要在 API 边界用 `parse` 做运行时
  * 校验；只导出 type 会让宿主不得不手写一份同构 schema，两份契约会漂移。
  */
+export {
+  ModelPresetAIProxyChannelSchema,
+  ModelPresetDataSchema,
+  ModelPresetMetaSchema,
+  ModelPresetModelSummarySchema,
+  ModelPresetPluginSchema,
+  ModelPresetProviderSchema,
+  ModelPresetSourceSchema
+} from '@domain/entities/model-preset.entity';
 export { ModerationDetailSchema } from '@domain/ports/plugin/moderation.port';
 export type { ModerationCheckInputType } from '@domain/value-objects/moderation.vo';
 export {

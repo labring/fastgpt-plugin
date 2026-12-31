@@ -7,6 +7,7 @@ import { serverEnv } from '@infrastructure/env';
 import { LocalFileStorageRepo } from '@infrastructure/file-storage/local-file-storage.repo';
 import { RemoteFileStorageRepo } from '@infrastructure/file-storage/remote-file-storage.repo';
 import { FileTTLManager } from '@infrastructure/file-ttl/file-ttl.impl';
+import { ModelPresetStore } from '@infrastructure/model/model-preset.store';
 import { RedisPluginDebugConnectionStore } from '@infrastructure/plugin/debug-connection.store';
 import { DebugPluginRepoOverlay } from '@infrastructure/plugin/debug-plugin.repo';
 import { RedisPluginDebugSessionRepo } from '@infrastructure/plugin/debug-session.repo';
@@ -122,6 +123,12 @@ export const pluginDebugSessionRepo = new RedisPluginDebugSessionRepo(
   serverEnv.JWT_SECRET
 );
 
+export const modelPresetStore = new ModelPresetStore({
+  mongoClient,
+  redisClient,
+  s3PublicClients
+});
+
 const deps = {
   pluginPKGFileResolver,
   urlFileFetcher,
@@ -137,7 +144,8 @@ const deps = {
   pluginDebugSessionRepo,
   pluginDebugConnectionStore,
   gatewayClient,
-  gatewayTokenSigner
+  gatewayTokenSigner,
+  modelPresetStore
 };
 
 export default deps;

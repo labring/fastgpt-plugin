@@ -1,6 +1,7 @@
 import type { Schema } from 'mongoose';
 import z from 'zod';
 
+import modelPresetModel from './model-preset.model';
 import pluginModel from './plugin.model';
 import pluginInstallationModel from './plugin-installation.model';
 import pluginPendingInstallationModel from './plugin-pending-installation.model';
@@ -12,7 +13,8 @@ const ModelEnumSchema = z.enum([
   's3ttl',
   'pluginRuntimeConfig',
   'pluginInstallation',
-  'pluginPendingInstallation'
+  'pluginPendingInstallation',
+  'modelPreset'
 ]);
 export const ModelEnum = ModelEnumSchema.enum;
 export type ModelEnumType = z.infer<typeof ModelEnumSchema>;
@@ -23,7 +25,8 @@ export const ModelSchemaMap = {
   pluginRuntimeConfig: pluginRuntimeConfig,
   pluginInstallation: pluginInstallationModel,
   // legacy collection remains registered for TTL cleanup of old production data.
-  pluginPendingInstallation: pluginPendingInstallationModel
+  pluginPendingInstallation: pluginPendingInstallationModel,
+  modelPreset: modelPresetModel
 } as const satisfies Record<ModelEnumType, { name: string; schema: Schema }>;
 
 export const models = Object.values(ModelSchemaMap);
